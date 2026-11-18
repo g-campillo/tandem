@@ -334,3 +334,36 @@ fn appearance_component_state_contrast() {
         }
     }
 }
+
+#[test]
+fn appearance_palette_is_grey_apart_from_the_status_colours() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let p = palette(mode);
+        for (color, role) in [
+            (p.content, "content"),
+            (p.surface, "surface"),
+            (p.chrome, "chrome"),
+            (p.glass, "glass"),
+            (p.glass_border, "glass border"),
+            (p.glass_shadow, "glass shadow"),
+            (p.foreground, "foreground"),
+            (p.secondary_foreground, "secondary foreground"),
+            (p.border, "border"),
+            (p.accent, "accent"),
+            (p.focus, "focus"),
+            (p.accent_foreground, "accent foreground"),
+            (p.selected, "selected"),
+            (p.selected_foreground, "selected foreground"),
+            (p.hover(), "hover"),
+            (p.pressed(), "pressed"),
+            (p.accent_hover(), "accent hover"),
+            (p.accent_pressed(), "accent pressed"),
+        ] {
+            assert!(
+                color.s < 0.05,
+                "{mode:?} {role} has saturation {:.2}",
+                color.s
+            );
+        }
+    }
+}
