@@ -3,9 +3,11 @@
 use super::Workspace;
 use super::complete::{CompletionState, ROW_HEIGHT, VISIBLE_ROWS};
 use super::icons::completion_icon;
-use crate::appearance::{RADIUS_CONTROL, palette};
+use crate::appearance::{
+    RADIUS_CONTROL, card_line_height, palette, popup_code_size, row_height, ui_fonts,
+};
 use crate::scrolling::VerticalOnly as _;
-use crate::workspace::fonts::Face;
+use crate::workspace::fonts::{Face, FaceStyle as _};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
@@ -24,7 +26,8 @@ const EDGE: f32 = 8.;
 
 /// The list over `editor` below its word, or `None` while that word is not laid out. The
 /// window is at least 900 px wide, so the list and its details always fit beside each
-/// other.
+/// other. The entries are in the editor's font (`face`) and their descriptions in the
+/// interface's.
 pub(super) fn completion_list(
     list: &CompletionState,
     editor: &Entity<EditorState>,
@@ -35,7 +38,8 @@ pub(super) fn completion_list(
         .read(cx)
         .range_to_bounds(&(list.word_start..list.word_start))?;
     let p = palette(cx.theme().mode);
-    let mono = cx.theme().mono_font_family.clone();
+    let interface = ui_fonts(cx).interface.clone();
+    let height = row_height(ROW_HEIGHT, face.size);
     let rows = list
         .ranked
         .iter()
@@ -59,7 +63,7 @@ pub(super) fn completion_list(
                 .with_highlights(row.matches.iter().map(|range| (range.clone(), matched)));
             div()
                 .id(("completion-row", index))
-                .h(px(ROW_HEIGHT))
+                .h(px(height))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -82,8 +86,7 @@ pub(super) fn completion_list(
                         .flex_shrink_0()
                         .max_w(px(LIST_WIDTH * 0.6))
                         .truncate()
-                        .font_family(mono.clone())
-                        .font_features(face.features.clone())
+                        .face(face)
                         .when(candidate.deprecated, |label| label.line_through())
                         .child(label),
                 )
@@ -91,7 +94,7 @@ pub(super) fn completion_list(
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(mono.clone())
+                        .face(face)
                         .text_color(muted)
                         .child(detail)
                 }))
@@ -126,12 +129,11 @@ pub(super) fn completion_list(
         .border_color(p.border)
         .bg(p.surface)
         .shadow_lg()
-        .text_size(px(13.))
-        .font_family(cx.theme().font_family.clone())
+        .face(&interface)
         .children(rows)
-        .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+        .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
             cx.stop_propagation();
-            view.scroll_completion(event.delta.pixel_delta(px(ROW_HEIGHT)).y, cx);
+            view.scroll_completion(event.delta.pixel_delta(px(height)).y, px(height), cx);
         }));
     let selected = list
         .ranked
@@ -140,7 +142,7 @@ pub(super) fn completion_list(
     let details = selected.and_then(|(candidate, entry)| match entry.source {
         Source::Server(item) => list
             .item(item)
-            .and_then(|item| details(item, list.serial, candidate, cx)),
+            .and_then(|item| details(item, list.serial, candidate, face, cx)),
         _ => None,
     });
     let popup = div()
@@ -165,11 +167,20 @@ pub(super) fn completion_list(
 
 /// The details of a server entry beside the list, when it has any: its `detail` in a well
 /// of the editor's background and its documentation below, styled like the hover card.
-fn details(item: &CompletionItem, serial: u64, candidate: usize, cx: &App) -> Option<AnyElement> {
+/// Code is in the `editor`'s font, prose in the interface's.
+fn details(
+    item: &CompletionItem,
+    serial: u64,
+    candidate: usize,
+    editor: &Face,
+    cx: &App,
+) -> Option<AnyElement> {
     if item.detail.is_none() && item.documentation.is_none() {
         return None;
     }
     let p = palette(cx.theme().mode);
+    let interface = &ui_fonts(cx).interface;
+    let code_size = popup_code_size(editor);
     let mut style = TextViewStyle::default()
         .paragraph_gap(rems(0.5))
         .heading_font_size(|_, base| base)
@@ -178,7 +189,7 @@ fn details(item: &CompletionItem, serial: u64, candidate: usize, cx: &App) -> Op
                 .bg(p.content)
                 .p_2()
                 .rounded(px(RADIUS_CONTROL))
-                .text_size(px(12.)),
+                .face_sized(editor, code_size),
         );
     // The editor's highlight theme, so code has the editor's colours.
     style.highlight_theme = cx.theme().highlight_theme.clone();
@@ -190,13 +201,13 @@ fn details(item: &CompletionItem, serial: u64, candidate: usize, cx: &App) -> Op
             .py_2()
             .rounded(px(RADIUS_CONTROL))
             .bg(p.content)
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_size(px(12.))
+            .face_sized(editor, code_size)
             .child(detail)
     });
     let documentation = item.documentation.as_ref().map(|documentation| {
         TextView::markdown(id("documentation"), documentation_markdown(documentation))
             .style(style)
+            .inline_code_style(StyleRefinement::default().face_family(editor))
             .selectable(true)
     });
     Some(
@@ -215,9 +226,8 @@ fn details(item: &CompletionItem, serial: u64, candidate: usize, cx: &App) -> Op
             .border_color(p.border)
             .bg(p.surface)
             .shadow_lg()
-            .font_family(cx.theme().font_family.clone())
-            .text_size(px(13.))
-            .line_height(px(19.))
+            .face(interface)
+            .line_height(px(card_line_height(interface.size)))
             .text_color(p.foreground)
             .children(detail)
             .children(documentation)

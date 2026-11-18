@@ -56,6 +56,17 @@ pub(super) fn window_background(backend: BlurBackend, blur: u8) -> WindowBackgro
     }
 }
 
+/// The terminal area of `fonts` as the terminal view takes it: its family, size and
+/// ligature features.
+fn terminal_font(fonts: &Fonts) -> tandem_terminal::TerminalFont {
+    let face = &fonts.terminal;
+    tandem_terminal::TerminalFont {
+        family: face.family.clone(),
+        size: face.size,
+        features: face.features.clone(),
+    }
+}
+
 /// A change to one value of a default font, made in Settings.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum FieldChange {
@@ -207,7 +218,8 @@ impl Workspace {
     /// Resolves the saved fonts against the installed families and puts them on screen.
     /// The panes read `self.look.fonts` when they are drawn and everything else
     /// `appearance::ui_fonts`; the toolkit draws its own text in the interface font and its
-    /// own code (hover signatures, Markdown code, the diff view) in the code default.
+    /// own code in the code default. The editor, the diff view and the cards over the
+    /// editor (completion, signature help, hover, rename) set the editor's font themselves.
     pub(super) fn apply_fonts(&mut self, cx: &mut Context<Self>) {
         self.look.fonts = Fonts::resolve(&self.look.prefs.fonts, &self.look.installed);
         crate::appearance::set_fonts(cx, &self.look.fonts);
@@ -238,12 +250,7 @@ impl Workspace {
 
     /// The terminal's font as the terminal view takes it.
     pub(super) fn terminal_font(&self) -> tandem_terminal::TerminalFont {
-        let face = &self.look.fonts.terminal;
-        tandem_terminal::TerminalFont {
-            family: face.family.clone(),
-            size: face.size,
-            features: face.features.clone(),
-        }
+        terminal_font(&self.look.fonts)
     }
 
     /// Writes the appearance to the store when it differs from what the store holds. A
@@ -273,14 +280,36 @@ mod tests {
     use super::{
         AreaFieldChange, BlurBackend, FieldChange, FontChange, area_family_entry,
         area_family_of_entry, blur_label, default_entry, font_size_label, opacity_label,
-        window_background, with_font_change,
+        terminal_font, window_background, with_font_change,
     };
-    use crate::workspace::fonts::FontArea;
+    use crate::workspace::fonts::{FontArea, Fonts, features};
     use gpui_kit::WindowBackgroundAppearance;
     use tandem_core::appearance::{AppearancePrefs, AreaFont, DefaultFont, SYSTEM_FONT};
 
     fn area(area: FontArea, field: AreaFieldChange) -> FontChange {
         FontChange::Area { area, field }
+    }
+
+    #[test]
+    fn the_terminal_takes_its_areas_family_size_and_ligature_setting() {
+        let installed = ["FiraCode Nerd Font".to_owned(), "Menlo".to_owned()];
+        let prefs = with_font_change(
+            &AppearancePrefs::default(),
+            area(FontArea::Terminal, AreaFieldChange::Ligatures(Some(false))),
+        );
+        let prefs = with_font_change(
+            &prefs,
+            area(FontArea::Terminal, AreaFieldChange::Size(Some(15.))),
+        );
+        let font = terminal_font(&Fonts::resolve(&prefs.fonts, &installed));
+        assert_eq!(font.family.as_ref(), "FiraCode Nerd Font");
+        assert_eq!(font.size, 15.);
+        assert_eq!(font.features, features(false));
+        let font = terminal_font(&Fonts::resolve(
+            &AppearancePrefs::default().fonts,
+            &installed,
+        ));
+        assert_eq!(font.features, features(true));
     }
 
     #[test]

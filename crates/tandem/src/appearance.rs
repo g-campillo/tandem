@@ -55,17 +55,38 @@ pub fn interface_text(delta: f32, cx: &App) -> Div {
     div().face_sized(face, face.size + delta)
 }
 
+/// The height of a row that is `base` pixels high with the default 13 px text and grows
+/// pixel for pixel with text of `size` pixels, so larger text never overflows it.
+pub fn row_height(base: f32, size: f32) -> f32 {
+    (base + size - 13.).max(base)
+}
+
+/// The size of code in a card over the editor (completion details, signature help, the
+/// hover card): one pixel smaller than the `editor`'s text, and never under 10 px.
+pub fn popup_code_size(editor: &Face) -> f32 {
+    (editor.size - 1.).max(10.)
+}
+
+/// The line height of prose of `size` pixels in a card over the editor: 19 px at 13 px.
+pub fn card_line_height(size: f32) -> f32 {
+    (size * 19. / 13.).round()
+}
+
 /// Toolkit buttons retain their keyboard/accessibility behavior; a child label
 /// in the interface face keeps chrome type independent of the toolkit's spacing basis.
 pub fn compact_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
+    compact_button_in(button, label, &ui_fonts(cx).interface)
+}
+
+/// A `compact_button` with its label in `face`, for a pane drawn in an area's own font.
+pub fn compact_button_in(button: Button, label: impl Into<SharedString>, face: &Face) -> Button {
     let label = label.into();
-    let size = ui_fonts(cx).interface.size;
     button
         .small()
-        .h(px((size + 15.).max(28.)))
+        .h(px(row_height(28., face.size)))
         .rounded(px(RADIUS_CONTROL))
         .accessibility_label(label.clone())
-        .child(interface_text(0., cx).child(label))
+        .child(div().face(face).child(label))
 }
 
 /// A clickable item of the status bar: 20 px high with text one pixel smaller than the
@@ -76,7 +97,7 @@ pub fn status_item(button: Button, label: impl Into<SharedString>, cx: &App) -> 
     button
         .ghost()
         .xsmall()
-        .h(px((size + 7.).max(20.)))
+        .h(px(row_height(20., size)))
         .px_1()
         .rounded(px(4.))
         .accessibility_label(label.clone())
@@ -85,6 +106,11 @@ pub fn status_item(button: Button, label: impl Into<SharedString>, cx: &App) -> 
 
 /// Long paths stay visible and retain their complete accessible name.
 pub fn path_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
+    path_button_in(button, label, &ui_fonts(cx).interface)
+}
+
+/// A `path_button` with its label in `face`, for a pane drawn in an area's own font.
+pub fn path_button_in(button: Button, label: impl Into<SharedString>, face: &Face) -> Button {
     let label = label.into();
     button
         .small()
@@ -97,7 +123,8 @@ pub fn path_button(button: Button, label: impl Into<SharedString>, cx: &App) -> 
         .rounded(px(RADIUS_CONTROL))
         .accessibility_label(label.clone())
         .child(
-            interface_text(0., cx)
+            div()
+                .face(face)
                 .w_full()
                 .min_w_0()
                 .whitespace_normal()
@@ -391,6 +418,14 @@ fn rem_size(size: f32) -> f32 {
 }
 
 /// Pure: the toolkit draws its text in the interface font and its code in the code default.
+///
+/// The theme has no font features, so the interface's ligature setting reaches toolkit
+/// text only by inheritance: menus and popovers inherit it from where they are declared.
+/// Toolkit limits: the tooltips of toolkit controls (`Button::tooltip`) are drawn at the
+/// window's root and cannot be styled, so they keep the family's own features; the
+/// editor's find panel is in the interface family but inherits the editor's features.
+/// Tooltips Tandem builds itself (`Tooltip::new`) and its dialogs, which are drawn outside
+/// the workspace, set the interface's features explicitly.
 fn project_fonts(theme: &mut Theme, fonts: &Fonts) {
     theme.font_family = fonts.interface.family.clone();
     theme.font_size = px(rem_size(fonts.interface.size));

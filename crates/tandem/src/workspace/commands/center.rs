@@ -3,6 +3,7 @@
 //! finds the symbols of the project when it starts with `#` (Go to Symbol in Workspace,
 //! ⌘T).
 use super::*;
+use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::ide::icons::symbol_icon;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::command::{Command as Palette, CommandItem, CommandState};
@@ -159,6 +160,8 @@ impl Workspace {
         self.reset_workspace_symbols();
         let weak = cx.entity().downgrade();
         let first = Cell::new(true);
+        // Dialogs are drawn outside the workspace, so they do not inherit its font features.
+        let face = self.look.fonts.interface.clone();
         // What each row on screen does, for `on_confirm`, which is given a row's index.
         let shown: Rc<RefCell<Vec<CenterEntry>>> = Rc::default();
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -215,6 +218,7 @@ impl Workspace {
             let (weak, shown) = (weak.clone(), shown.clone());
             dialog.close_button(false).w(px(560.)).p_0().child(
                 Palette::new(&state)
+                    .face_family(&face)
                     .bordered(false)
                     .filterable(false)
                     .placeholder("Search files by name · > commands · # symbols")

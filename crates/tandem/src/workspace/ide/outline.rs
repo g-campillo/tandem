@@ -6,6 +6,7 @@ use super::*;
 use crate::appearance::{navigation_button, palette, tree_button};
 use crate::scrolling::VerticalOnly as _;
 use crate::workspace::breadcrumbs::OutlineSymbol;
+use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
@@ -42,6 +43,7 @@ impl Workspace {
             return None;
         }
         let p = palette(cx.theme().mode);
+        let face = &self.look.fonts.explorer;
         let open = !self.ide.outline_collapsed;
         let header = div().flex_shrink_0().px_1().py(px(2.)).child(
             Button::new("outline-toggle")
@@ -64,7 +66,7 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(11.))
+                        .face_sized(face, face.size - 2.)
                         .font_semibold()
                         .text_color(p.secondary_foreground)
                         .child("OUTLINE"),
@@ -95,11 +97,12 @@ impl Workspace {
     fn outline_body(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.active.and_then(|index| self.tabs.get(index))?;
         let p = palette(cx.theme().mode);
+        let face = &self.look.fonts.explorer;
         let message = |text: &'static str| {
             div()
                 .px_3()
                 .pb_2()
-                .text_size(px(12.))
+                .face_sized(face, face.size - 1.)
                 .text_color(p.secondary_foreground)
                 .child(text)
                 .into_any_element()
@@ -113,7 +116,6 @@ impl Workspace {
         if self.dev.outline.is_empty() {
             return Some(message("No symbols in this file."));
         }
-        let face = &self.look.fonts.explorer;
         let cursor_line = tab.editor.read(cx).cursor_position().line;
         let selected = current_symbol(&self.dev.outline, cursor_line);
         let rows = self
