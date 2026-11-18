@@ -1291,20 +1291,6 @@ fn effort_menu(
         .into_any_element()
 }
 
-/// The permissions picker: Ask, Auto or Bypass. Bypass is shown in the warning colour.
-pub(super) fn permission_menu(
-    id: impl Into<ElementId>,
-    state: &ChatState,
-    weak: &WeakEntity<Workspace>,
-    cx: &App,
-) -> AnyElement {
-    permission_menu_with(
-        |label| compact_button(Button::new(id), label, cx),
-        state,
-        weak,
-    )
-}
-
 /// The permissions picker on a button the caller styles: `button` gets the picker's
 /// label and returns the button; the tooltip, the warning colour for Bypass and the
 /// menu are added here.

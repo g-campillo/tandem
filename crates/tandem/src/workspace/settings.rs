@@ -1,27 +1,40 @@
-//! The Settings view, shown in a window of its own (see `settings_window`): Claude, help
-//! levels, layout, appearance, fonts, the editor, language tools, and app and recovery
-//! information.
+//! The Settings view, shown in a window of its own (see `settings_window`): the toolkit's
+//! settings layout, with a sidebar that searches the settings and lists the pages (Claude,
+//! Appearance, Fonts, Editor, Language tools, About), and each page a column of cards with
+//! one setting per row. The helpers here build the rows and controls the pages share.
 use super::chat_logic::help_languages;
-use super::chat_view::{copy_button, help_level_menu, permission_menu};
+use super::chat_view::copy_button;
 use super::panels::{code_note, note};
 use super::*;
-use crate::appearance::{
-    palette, panel_body, panel_error, panel_heading, panel_metadata, panel_warning, path_button,
+use crate::appearance::{palette, panel_error, panel_warning};
+use crate::scrolling::side_scroll;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::group_box::GroupBoxVariant;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::setting::{
+    RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use crate::scrolling::{VerticalOnly as _, side_scroll};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
+use std::rc::Rc;
 use tandem_claude::{Connection, HelperInstall, view};
+use tandem_core::chat::{HelpLevel, PermissionMode};
 
-const USE_MY_SETUP_NOTE: &str = "On: Claude loads your Claude Code settings, CLAUDE.md files, MCP servers, skills and plugins, and this project's .claude folder, exactly as running claude in this folder would. Turn it off for projects you do not trust.";
-const PERMISSIONS_NOTE: &str = "Ask: Claude asks before a command Tandem does not allow by itself. Auto: Claude Code's safety check decides and asks only about risky actions. Bypass: nothing asks, and Claude may also edit project files outside a takeover. Outside a takeover there is no snapshot, so Undo cannot reverse what a command changed or, in Bypass, what Claude edited. Switching to or from Bypass reopens the Claude session and waits until Claude is idle.";
 const SUBSCRIPTION_NOTE: &str = "Tandem uses your Claude subscription through Claude Code. It never asks for or stores an API key.";
-const HELP_LEVEL_NOTE: &str = "Every level explains why. Beginner gives the full code, explains each part when you point at it, and takes you to the line; Intermediate gives pseudocode and says where the change goes; Expert gives a short description and says where.";
-const LAYOUT_NOTE: &str = "Drag the divider between the editor and the file tree or the chat to resize that pane; double-click the divider for its default width. View → Swap File Tree and Chat does the same as this switch.";
-const LIMITS_NOTE: &str = "Local ad hoc macOS build. Not notarized; other Macs and Windows are untested. UTF-8 files ≤2 MiB; 32 open tabs. Buffer undo is per session.";
+const USE_MY_SETUP_NOTE: &str = "Loads your Claude Code settings, CLAUDE.md files, MCP servers, skills, plugins and this project's .claude folder, as running claude here would. Turn it off for projects you do not trust.";
+const PERMISSIONS_NOTE: &str = "Ask asks before commands Tandem does not allow, Auto asks only about risky ones, and Bypass never asks and lets Claude edit files outside a takeover. Undo cannot reverse what runs outside a takeover.";
+const HELP_LEVEL_NOTE: &str = "Every level explains why. Beginner shows the full code, Intermediate pseudocode, and Expert a short description.";
+const LIMITS_NOTE: &str = "A local ad hoc macOS build: not notarized, and untested on other Macs and on Windows. It opens UTF-8 files up to 2 MiB in at most 32 tabs, and undo lasts one session.";
+
+/// What a search for the Claude connection matches.
+const ACCOUNT_KEYWORDS: &[&str] = &["account", "sign in", "login", "subscription", "connection"];
+/// What a search for the Node.js and helper paths matches.
+const RUNTIME_KEYWORDS: &[&str] = &["runtime", "node", "helper", "path"];
+/// What a search for the version and recovery rows matches.
+const ABOUT_KEYWORDS: &[&str] = &["about", "version", "release", "helper", "node"];
 
 #[derive(Default)]
 pub(super) struct SettingsUi {
@@ -33,7 +46,6 @@ pub(super) struct SettingsUi {
     pub lines: Vec<String>,
     /// The app bundle's `Contents/Resources` folder when the helper is bundled.
     pub resources: Option<PathBuf>,
-    pub scroll: ScrollHandle,
 }
 
 /// What `tandem --runtime-status` prints: the Claude helper and the Node.js that would run it.
@@ -57,7 +69,7 @@ fn runtime_line(helper: &HelperInstall) -> Result<String> {
     ))
 }
 
-/// The status lines at the top of "App and recovery", and the bundle resources folder.
+/// The status lines at the top of About, and the bundle resources folder.
 fn settings_lines() -> (Vec<String>, Option<PathBuf>) {
     let mut lines = vec![format!(
         "Tandem {} · macOS Apple Silicon",
@@ -97,9 +109,350 @@ fn release_line(resources: &std::path::Path) -> Option<String> {
     ))
 }
 
+/// The state of the Claude connection in one line: "Connected · Max · Claude Code
+/// 2.1.325", or the title of what the chat shows instead of the composer, then its
+/// explanation.
+fn connection_status(connection: &Connection) -> String {
+    if let Connection::Ready {
+        subscription,
+        claude_code,
+    } = connection
+    {
+        return format!("Connected · {subscription} · Claude Code {claude_code}");
+    }
+    match view::connection_notice(connection) {
+        Some(notice) if notice.body.is_empty() => notice.title,
+        Some(notice) => format!("{}. {}", notice.title, notice.body),
+        None => String::new(),
+    }
+}
+
+/// A page of Settings with its sidebar icon and a heading larger than its rows.
+pub(super) fn settings_page(title: &'static str, icon: Lucide) -> SettingPage {
+    SettingPage::new(title).icon(Icon::new(icon)).header_style(
+        &StyleRefinement::default()
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD),
+    )
+}
+
+/// One entry of a settings menu.
+pub(super) struct Choice<T> {
+    value: T,
+    label: SharedString,
+    /// What the menu's button shows while this entry is chosen, when not the label.
+    short: Option<SharedString>,
+    enabled: bool,
+    /// Whether the button is drawn as a warning while this entry is chosen.
+    warning: bool,
+}
+
+impl<T> Choice<T> {
+    pub fn new(value: T, label: impl Into<SharedString>) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            short: None,
+            enabled: true,
+            warning: false,
+        }
+    }
+
+    pub fn short(mut self, short: impl Into<SharedString>) -> Self {
+        self.short = Some(short.into());
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn warning(mut self, warning: bool) -> Self {
+        self.warning = warning;
+        self
+    }
+}
+
+/// What picking an entry of a settings menu does with its value.
+type Pick<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
+/// A button that shows the entry of `choices` equal to `current` and opens a menu of all
+/// of them, the current one checked; picking one calls `pick` with its value. `name` is
+/// the setting's name, which the button's accessible name starts with.
+fn menu_button<T: Clone + PartialEq + 'static>(
+    id: ElementId,
+    name: &SharedString,
+    choices: &Rc<Vec<Choice<T>>>,
+    current: &T,
+    options: &RenderOptions,
+    pick: &Pick<T>,
+) -> impl IntoElement + use<T> {
+    let chosen = choices.iter().find(|choice| choice.value == *current);
+    let shown = chosen
+        .map(|choice| choice.short.clone().unwrap_or_else(|| choice.label.clone()))
+        .unwrap_or_default();
+    let warning = chosen.is_some_and(|choice| choice.warning);
+    let (choices, current, pick) = (choices.clone(), current.clone(), pick.clone());
+    Button::new(id)
+        .label(shown.clone())
+        .dropdown_caret(true)
+        .map(|button| {
+            if warning {
+                button.warning()
+            } else {
+                button.outline()
+            }
+        })
+        .with_size(options.size())
+        .disabled(options.is_disabled())
+        .when(options.layout().is_vertical(), |button| button.w_full())
+        .accessibility_label(format!("{name}: {shown}"))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            choices
+                .iter()
+                .fold(menu, |menu, choice| {
+                    let (value, pick) = (choice.value.clone(), pick.clone());
+                    menu.item(
+                        PopupMenuItem::new(choice.label.clone())
+                            .checked(choice.value == current)
+                            .disabled(!choice.enabled)
+                            .on_click(move |_, window, cx| pick(value.clone(), window, cx)),
+                    )
+                })
+                .scrollable(true)
+        })
+}
+
+/// A setting's menu (see `menu_button`).
+pub(super) fn menu_field<T: Clone + PartialEq + 'static>(
+    name: impl Into<SharedString>,
+    choices: Vec<Choice<T>>,
+    current: T,
+    pick: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let name = name.into();
+    let choices = Rc::new(choices);
+    let pick: Pick<T> = Rc::new(pick);
+    SettingField::render(move |options, _, _| {
+        menu_button("menu".into(), &name, &choices, &current, options, &pick)
+    })
+}
+
+/// A setting's switch, named `name` and on when `checked`; flipping it calls `toggle` with
+/// its new state.
+pub(super) fn switch_field(
+    name: impl Into<SharedString>,
+    checked: bool,
+    toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let name = name.into();
+    let toggle = Rc::new(toggle);
+    SettingField::render(move |options, _, _| {
+        let toggle = toggle.clone();
+        Switch::new("switch")
+            .accessibility_label(name.clone())
+            .checked(checked)
+            .disabled(options.is_disabled())
+            .with_size(options.size())
+            .on_click(move |checked, window, cx| toggle(*checked, window, cx))
+    })
+}
+
+/// A button that runs `action` on the workspace.
+pub(super) fn action_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<Lucide>,
+    options: &RenderOptions,
+    weak: &WeakEntity<Workspace>,
+    action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> Button {
+    let label = label.into();
+    let weak = weak.clone();
+    Button::new(id)
+        .label(label.clone())
+        .accessibility_label(label)
+        .when_some(icon, |button, icon| button.icon(Icon::new(icon)))
+        .outline()
+        .with_size(options.size())
+        .disabled(options.is_disabled())
+        .when(options.layout().is_vertical(), |button| button.w_full())
+        .on_click(move |_, window, cx| {
+            let _ = weak.update(cx, |view, cx| action(view, window, cx));
+        })
+}
+
+/// A setting's button (see `action_button`).
+pub(super) fn action_field(
+    label: impl Into<SharedString>,
+    icon: Option<Lucide>,
+    weak: &WeakEntity<Workspace>,
+    action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> SettingField<SharedString> {
+    let (label, weak) = (label.into(), weak.clone());
+    let action = Rc::new(action);
+    SettingField::render(move |options, _, _| {
+        let action = action.clone();
+        action_button(
+            "action",
+            label.clone(),
+            icon,
+            options,
+            &weak,
+            move |view, window, cx| action(view, window, cx),
+        )
+    })
+}
+
+/// A setting with nothing to change: its row only shows its title and description.
+pub(super) fn no_field() -> SettingField<SharedString> {
+    SettingField::render(|_, _, _| div())
+}
+
+/// A row laid out like the toolkit's own: `title` and `detail` at the start, `control` at
+/// the end, or all stacked when the page is narrow.
+pub(super) fn custom_row(
+    options: &RenderOptions,
+    title: impl Into<SharedString>,
+    detail: Option<AnyElement>,
+    control: Option<AnyElement>,
+) -> Div {
+    let horizontal = options.layout().is_horizontal();
+    div()
+        .w_full()
+        .min_w_0()
+        .gap_3()
+        .map(|row| {
+            if horizontal {
+                row.h_flex().justify_between().items_center()
+            } else {
+                row.v_flex()
+            }
+        })
+        .child(
+            v_flex()
+                .min_w_0()
+                .when(horizontal, |column| column.flex_1())
+                .child(Label::new(title.into()).text_sm())
+                .children(detail),
+        )
+        .children(control.map(|control| div().flex_none().child(control)))
+}
+
+/// A setting whose control is wider than a switch or a menu, such as a slider or a font
+/// list, in a row laid out by `custom_row`. The toolkit's own row keeps a long description
+/// at three fifths of the row, which pushes a wide control out of the card; here the
+/// description gives way instead. A search finds it by its title, its description or any
+/// of `keywords`.
+pub(super) fn wide_item(
+    title: impl Into<SharedString>,
+    description: Option<&'static str>,
+    keywords: &[&'static str],
+    control: impl Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement + 'static,
+) -> SettingItem {
+    let title = title.into();
+    let search: Vec<SharedString> = std::iter::once(title.clone())
+        .chain(description.map(SharedString::from))
+        .chain(keywords.iter().map(|keyword| SharedString::from(*keyword)))
+        .collect();
+    SettingItem::render(move |options, window, cx| {
+        let p = palette(cx.theme().mode);
+        let detail = description.map(|text| {
+            div()
+                .text_sm()
+                .text_color(p.secondary_foreground)
+                .child(text)
+                .into_any_element()
+        });
+        let control = control(options, window, cx);
+        custom_row(options, title.clone(), detail, Some(control))
+    })
+    .keywords(search)
+}
+
+/// A row titled `title` that shows `text` (a path or a command) in the code font, scrolled
+/// sideways when it is wider than the row.
+pub(super) fn code_row(
+    id: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    keywords: &[&'static str],
+) -> SettingItem {
+    let (id, title, text) = (id.into(), title.into(), text.into());
+    SettingItem::render(move |options, _, cx| {
+        custom_row(
+            options,
+            title.clone(),
+            Some(
+                code_note(id.clone(), text.clone(), cx)
+                    .mt_1()
+                    .into_any_element(),
+            ),
+            None,
+        )
+    })
+    .keywords(keywords.iter().copied())
+}
+
+/// Muted text in a row of its own.
+pub(super) fn text_row(text: impl Into<SharedString>, keywords: &[&'static str]) -> SettingItem {
+    let text = text.into();
+    SettingItem::render(move |_, _, cx| {
+        let p = palette(cx.theme().mode);
+        div()
+            .min_w_0()
+            .text_sm()
+            .text_color(p.secondary_foreground)
+            .child(note(text.clone()))
+    })
+    .keywords(keywords.iter().copied())
+}
+
+/// A line of muted text in a row of its own, scrolled sideways when it is wider than the
+/// row: for lines with paths in them.
+pub(super) fn line_row(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    keywords: &[&'static str],
+) -> SettingItem {
+    let (id, text) = (id.into(), text.into());
+    SettingItem::render(move |_, _, cx| {
+        let p = palette(cx.theme().mode);
+        side_scroll(id.clone()).min_w_0().child(
+            div()
+                .flex_none()
+                .w_auto()
+                .min_w_full()
+                .text_sm()
+                .text_color(p.secondary_foreground)
+                .child(note(text.clone())),
+        )
+    })
+    .keywords(keywords.iter().copied())
+}
+
+/// A warning, or an error when `error`, in a row of its own.
+pub(super) fn notice_row(
+    text: impl Into<SharedString>,
+    error: bool,
+    keywords: &[&'static str],
+) -> SettingItem {
+    let text = text.into();
+    SettingItem::render(move |_, _, cx| {
+        let content = div().text_sm().child(note(text.clone()));
+        if error {
+            panel_error(content, cx)
+        } else {
+            panel_warning(content, cx)
+        }
+    })
+    .keywords(keywords.iter().copied())
+}
+
 impl Workspace {
-    /// Opens the Settings window, scrolled to the top, or brings it to the front when it
-    /// is open. Either way the status lines are checked again.
+    /// Opens the Settings window, or brings it to the front when it is open. Either way
+    /// the status lines are checked again.
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.refresh_settings(cx);
         if let Some(handle) = self.settings.window
@@ -114,7 +467,6 @@ impl Workspace {
             return;
         }
         self.settings.opening = true;
-        self.settings.scroll.set_offset(point(px(0.0), px(0.0)));
         let workspace = cx.entity();
         // The new window renders from this view, so it opens once this update is over.
         cx.defer(move |cx| {
@@ -167,318 +519,304 @@ impl Workspace {
         }
     }
 
+    /// The Settings view: a sidebar with the search box and the pages, and the open page.
+    /// It is built again each time the window is drawn, so it always shows the settings
+    /// as they are.
     pub(super) fn settings_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx.theme().mode);
-        div()
-            .id("settings-view")
-            .track_scroll(&self.settings.scroll)
-            .flex_1()
-            .w_full()
-            .min_w_0()
-            .min_h_0()
-            .vertical_only()
-            .p_4()
-            .bg(p.surface)
-            .child(
-                panel_body(cx)
-                    .max_w(px(760.))
-                    .child(self.claude_settings(cx))
-                    .child(self.help_level_settings(cx))
-                    .child(self.layout_settings(cx))
-                    .child(self.appearance_settings(cx))
-                    .child(self.font_settings(cx))
-                    .child(self.editor_settings(cx))
-                    .child(self.language_settings(cx))
-                    .child(self.app_settings(cx)),
-            )
+        Settings::new("settings")
+            .with_group_variant(GroupBoxVariant::Outline)
+            .sidebar_width(px(220.))
+            .sidebar_size_range(px(170.)..px(320.))
+            .pages([
+                self.claude_page(cx),
+                self.appearance_page(cx),
+                self.fonts_page(cx),
+                self.editor_page(cx),
+                self.language_page(cx),
+                self.about_page(cx),
+            ])
             .into_any_element()
     }
 
-    fn claude_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let section = panel_body(cx).child(panel_heading(note("Claude"), cx));
+    /// Settings → Claude: the account, how Claude works in this project, the help level
+    /// of each language, and the Node.js and helper in use.
+    fn claude_page(&self, cx: &mut Context<Self>) -> SettingPage {
+        let page = settings_page("Claude", Lucide::Sparkles);
+        let account = SettingGroup::new()
+            .title("Account")
+            .description(SUBSCRIPTION_NOTE);
         let Some(state) = self.chat_state() else {
-            return section
-                .child(note("Open a folder to start a task with Claude."))
-                .child(note(SUBSCRIPTION_NOTE))
-                .into_any_element();
+            return page.group(
+                account.item(
+                    SettingItem::new("Connection", no_field())
+                        .description("Open a folder to start a task with Claude.")
+                        .keywords(ACCOUNT_KEYWORDS.iter().copied()),
+                ),
+            );
         };
-        let busy = state.turn.is_some();
-        let notice = view::connection_notice(&state.connection);
-        let connected = match &state.connection {
-            Connection::Ready {
-                subscription,
-                claude_code,
-            } => Some(format!(
-                "Connected · {subscription} · Claude Code {claude_code}"
-            )),
-            _ => None,
-        };
-        let command = notice.as_ref().and_then(|notice| notice.command.clone());
-        let use_my_setup = state.prefs.use_my_setup;
         let weak = cx.entity().downgrade();
-        let menu_weak = weak.clone();
-        section
-            .when_some(connected, |d, line| d.child(note(line)))
-            .when_some(notice, |d, notice| {
-                d.child(div().font_semibold().child(note(notice.title)))
-                    .when(!notice.body.is_empty(), |d| d.child(note(notice.body)))
-            })
-            .when_some(command, |d, command| {
-                let copied = command.clone();
-                d.child(code_note("settings-sign-in", command, cx))
-                    .child(copy_button("settings-copy-sign-in", copied))
-            })
-            .child(
-                path_button(Button::new("settings-reconnect"), "Reconnect", cx)
-                    .icon(IconName::RefreshCw)
-                    .w_auto()
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.chat_command(Command::Reconnect);
-                        this.refresh_settings(cx);
-                    })),
+        let busy = state.turn.is_some();
+        let mut account_items = vec![
+            SettingItem::new(
+                "Connection",
+                action_field(
+                    "Reconnect",
+                    Some(Lucide::RefreshCw),
+                    &weak,
+                    |view, _, cx| {
+                        view.chat_command(Command::Reconnect);
+                        view.refresh_settings(cx);
+                    },
+                ),
             )
-            .when_some(state.install.clone(), |d, install| {
-                d.child(code_note(
+            .description(connection_status(&state.connection))
+            .disabled(busy)
+            .keywords(ACCOUNT_KEYWORDS.iter().copied()),
+        ];
+        if let Some(command) = view::connection_notice(&state.connection)
+            .and_then(|notice| notice.command)
+            .map(SharedString::from)
+        {
+            account_items.push(
+                SettingItem::render(move |options, _, cx| {
+                    custom_row(
+                        options,
+                        "Sign-in command",
+                        Some(
+                            code_note("sign-in", command.clone(), cx)
+                                .mt_1()
+                                .into_any_element(),
+                        ),
+                        Some(copy_button("copy-sign-in", command.to_string()).into_any_element()),
+                    )
+                })
+                .keywords(ACCOUNT_KEYWORDS.iter().copied()),
+            );
+        }
+
+        let setup_weak = weak.clone();
+        let picker = view::permission_picker(&state);
+        let permissions = picker
+            .choices
+            .iter()
+            .map(|choice| {
+                Choice::new(choice.mode, choice.label)
+                    .short(choice.mode.label())
+                    .enabled(choice.enabled)
+                    .warning(choice.mode == PermissionMode::Bypass)
+            })
+            .collect();
+        let permissions_weak = weak.clone();
+        let behaviour = SettingGroup::new().title("Behaviour").items([
+            SettingItem::new(
+                "Use my Claude Code setup",
+                switch_field(
+                    "Use my Claude Code setup",
+                    state.prefs.use_my_setup,
+                    move |on, _, cx| {
+                        let _ = setup_weak
+                            .update(cx, |view, _| view.chat_command(Command::SetUseMySetup(on)));
+                    },
+                ),
+            )
+            .description(USE_MY_SETUP_NOTE)
+            .disabled(busy)
+            .keywords(["claude.md", "mcp", "skills", "plugins", "trust"]),
+            SettingItem::new(
+                "Permissions",
+                menu_field(
+                    "Permissions",
+                    permissions,
+                    state.prefs.permission_mode,
+                    move |mode, _, cx| {
+                        let _ = permissions_weak.update(cx, |view, _| {
+                            view.chat_command(Command::SetPermissionMode(mode))
+                        });
+                    },
+                ),
+            )
+            .description(PERMISSIONS_NOTE)
+            .keywords(["ask", "auto", "bypass", "approve", "mode"]),
+        ]);
+
+        let levels = help_languages(state.prefs.help_levels.keys().map(String::as_str))
+            .into_iter()
+            .map(|(language, label)| {
+                let level = view::level_for(&state, &language);
+                let weak = weak.clone();
+                let choices = HelpLevel::ALL
+                    .iter()
+                    .map(|level| Choice::new(*level, level.label()))
+                    .collect();
+                SettingItem::new(
+                    label.clone(),
+                    menu_field(
+                        format!("Help level for {label}"),
+                        choices,
+                        level,
+                        move |level, _, cx| {
+                            let language = language.clone();
+                            let _ = weak.update(cx, |view, _| {
+                                view.chat_command(Command::SetHelpLevel { language, level })
+                            });
+                        },
+                    ),
+                )
+                .keywords([
+                    "help level",
+                    "beginner",
+                    "intermediate",
+                    "expert",
+                    "guidance",
+                ])
+            });
+        let help = SettingGroup::new()
+            .title("Help level")
+            .description(HELP_LEVEL_NOTE)
+            .items(levels);
+
+        let mut groups = vec![account.items(account_items), behaviour, help];
+        if let Some(install) = state.install.clone() {
+            groups.push(SettingGroup::new().title("Runtime").items([
+                code_row(
                     "settings-node",
+                    "Node.js",
                     format!("Node {} · {}", install.node_version, install.node_path),
-                    cx,
-                ))
-                .child(code_note(
+                    RUNTIME_KEYWORDS,
+                ),
+                code_row(
                     "settings-helper",
+                    "Claude helper",
                     format!(
-                        "Claude helper {} · {}",
+                        "{} · {}",
                         if install.bundled {
-                            "bundled"
+                            "Bundled"
                         } else {
-                            "development"
+                            "Development"
                         },
                         install.helper_dir
                     ),
-                    cx,
-                ))
-            })
-            .child(
-                Switch::new("use-my-setup")
-                    .label("Use my Claude Code setup")
-                    .checked(use_my_setup)
-                    .disabled(busy)
-                    .on_click(move |checked, _, cx| {
-                        let checked = *checked;
-                        let _ = weak.update(cx, |view, _| {
-                            view.chat_command(Command::SetUseMySetup(checked))
-                        });
-                    }),
-            )
-            .child(panel_metadata(note(USE_MY_SETUP_NOTE), cx))
-            .child(
-                div()
-                    .id("settings-permissions-row")
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(div().flex_1().min_w_0().child("Permissions"))
-                    .child(permission_menu(
-                        "settings-permissions",
-                        &state,
-                        &menu_weak,
-                        cx,
-                    )),
-            )
-            .child(panel_metadata(note(PERMISSIONS_NOTE), cx))
-            .child(note(SUBSCRIPTION_NOTE))
-            .into_any_element()
+                    RUNTIME_KEYWORDS,
+                ),
+            ]));
+        }
+        page.groups(groups)
     }
 
-    /// One row per language with its help level: the common languages, then any other
-    /// language that has a saved level.
-    fn help_level_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let section = panel_body(cx)
-            .mt_3()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(panel_heading(note("Help level per language"), cx));
-        let Some(state) = self.chat_state() else {
-            return section
-                .child(note(
-                    "Open a folder to choose a help level for each language.",
-                ))
-                .child(panel_metadata(note(HELP_LEVEL_NOTE), cx))
-                .into_any_element();
-        };
+    /// Settings → About: the version, the helper and Node.js, the release, the recovery
+    /// profile and the third-party notices.
+    fn about_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let weak = cx.entity().downgrade();
-        let rows = help_languages(state.prefs.help_levels.keys().map(String::as_str))
-            .into_iter()
+        let mut lines: Vec<SettingItem> = self
+            .settings
+            .lines
+            .iter()
             .enumerate()
-            .map(|(index, (language, label))| {
-                let level = view::level_for(&state, &language);
-                div()
-                    .id(("settings-help-level-row", index))
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(div().flex_1().min_w_0().child(label))
-                    .child(help_level_menu(
-                        ("settings-help-level", index),
-                        format!("{} ▾", level.label()),
-                        language,
-                        level,
-                        true,
-                        &weak,
-                        cx,
-                    ))
-            });
-        section
-            .children(rows)
-            .child(panel_metadata(note(HELP_LEVEL_NOTE), cx))
-            .into_any_element()
-    }
+            .map(|(index, line)| {
+                line_row(
+                    format!("settings-line-{index}"),
+                    line.clone(),
+                    ABOUT_KEYWORDS,
+                )
+            })
+            .collect();
+        if self.settings.busy && lines.is_empty() {
+            lines.push(text_row("Checking the Claude helper…", ABOUT_KEYWORDS));
+        }
 
-    /// Which side the file tree and the chat are on.
-    fn layout_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let swapped = self.panes.layout.swapped;
-        let weak = cx.entity().downgrade();
-        panel_body(cx)
-            .mt_3()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(panel_heading(note("Layout"), cx))
-            .child(
-                Switch::new("swap-panes")
-                    .label("Chat on the left, file tree on the right")
-                    .checked(swapped)
-                    .on_click(move |checked, _, cx| {
-                        let checked = *checked;
-                        let _ = weak.update(cx, |view, cx| {
-                            if view.panes.layout.swapped != checked {
-                                view.swap_panes(cx);
-                            }
-                        });
-                    }),
-            )
-            .child(panel_metadata(note(LAYOUT_NOTE), cx))
-            .into_any_element()
-    }
-
-    fn language_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let enabled = self.dev.language.is_some();
-        panel_body(cx).mt_3().pt_3().border_t_1().border_color(cx.theme().border).child(panel_heading(note("Language tools"), cx))
-            .child(note("Rust tools provide ordinary symbol completion and navigation."))
-            .child(note(self.dev.health.clone()))
-            .when(self.dev.discovering,|d|d.child(note("Inspecting installed tools…")))
-            .when(!self.dev.tool_error.is_empty(),|d|d.child(panel_error(note(self.dev.tool_error.clone()), cx)))
-            .when_some(self.dev.rust.as_ref(),|d,tools|d.child(note(format!("Installed toolchain: {}",tools.label)))
-                .child(panel_warning(note("Enabling runs rust-analyzer and Cargo with your local user permissions, including the build scripts and proc macros of the project and its dependencies, as cargo build would. Open only projects you trust. Automatic Cargo checks and auto-installation stay off."), cx))
-                .child(path_button(Button::new("enable-rust"), if enabled{"Disable Rust Tools"}else{"Trust Project & Enable Rust"}, cx).disabled(self.loading||self.dev.discovering)
-                    .on_click(cx.listener(move|this,_,_,cx|if enabled{this.disable_language(cx)}else{this.authorize_language(cx)}))))
-            .when(enabled,|d|d.child(path_button(Button::new("restart-language"), "Restart Language Server", cx).on_click(cx.listener(|this,_,_,cx|{
-                if let Some(manager)=&this.dev.language{manager.restart();}this.invalidate_language(cx);cx.notify();}))))
-            .child(path_button(Button::new("rescan-tools"), "Recheck Installed Tools", cx).disabled(self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.discover_tools(cx))))
-            .child(panel_heading(note("Current file"), cx).mt_3().pt_3().border_t_1().border_color(cx.theme().border))
-            .child(path_button(Button::new("format-file"), "Format Buffer  ⇧⌥F", cx).on_click(cx.listener(|this,_,window,cx|this.format_document(window,cx))))
-            .child(note("Formatting changes the buffer only when requested and remains undoable."))
-            .child(path_button(Button::new("file-symbols"), "Symbols  ⌘⇧O", cx).on_click(cx.listener(|this,_,window,cx|this.language_action("textDocument/documentSymbol",window,cx))))
-            .child(path_button(Button::new("file-references"), "References at Cursor  ⇧F12", cx).on_click(cx.listener(|this,_,window,cx|this.language_action("textDocument/references",window,cx))))
-            .child(note("Use F12 for definitions and Control-Space for symbol completion. Hover explains a symbol. Python formatting is not provided by Pyright."))
-            .child(panel_heading(note("Python tools"), cx).mt_3().pt_3().border_t_1().border_color(cx.theme().border))
-            .child(note(self.dev.python_health.clone()))
-            .when(!self.dev.python_error.is_empty(),|d|d.child(panel_error(note(self.dev.python_error.clone()), cx)))
-            .when_some(self.dev.python.as_ref(),|d,tools|d.child(note(tools.label.clone())).child(code_note("python-interpreter", tools.interpreter.display().to_string(), cx))
-                .child(panel_warning(note("Pyright, Node and the selected interpreter run with your local user permissions. Enable them only for a trusted project/environment."), cx))
-                .child(path_button(Button::new("trust-python"), if self.dev.python_language.is_some(){"Disable Python Tools"}else{"Trust Project & Enable Python"}, cx).disabled(tools.node.is_none()||self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.authorize_python(cx)))))
-            .child(Input::new(&self.dev.python_path).aria_label("Python interpreter path"))
-            .child(path_button(Button::new("select-python"), "Select Interpreter (empty = default)", cx).disabled(self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.select_python(cx))))
-            .child(self.language_tool_rows(cx))
-            .into_any_element()
-    }
-
-    fn app_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let state = self.store.lock().unwrap().directory.clone();
-        let recovery = state.clone();
-        let notices = self
+        let directory = self.store.lock().unwrap().directory.clone();
+        let recovery = directory.display().to_string();
+        let folder_weak = weak.clone();
+        let mut recovery_items = vec![
+            SettingItem::render(move |options, _, cx| {
+                let directory = directory.clone();
+                custom_row(
+                    options,
+                    "Recovery profile",
+                    Some(
+                        code_note("recovery-profile", recovery.clone(), cx)
+                            .mt_1()
+                            .into_any_element(),
+                    ),
+                    Some(
+                        action_button(
+                            "open-recovery",
+                            "Open Recovery Folder",
+                            Some(Lucide::FolderOpen),
+                            options,
+                            &folder_weak,
+                            move |view, _, cx| view.show_local_folder(directory.clone(), cx),
+                        )
+                        .into_any_element(),
+                    ),
+                )
+            })
+            .keywords(["recovery", "state", "folder", "backup"]),
+        ];
+        if let Some(notices) = self
             .settings
             .resources
             .as_ref()
-            .map(|p| p.join("ThirdPartyNotices"))
-            .filter(|p| p.is_dir());
-        panel_body(cx)
-            .mt_3()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(panel_heading(note("App and recovery"), cx))
-            .when(self.settings.busy && self.settings.lines.is_empty(), |d| {
-                d.child(note("Checking the Claude helper…"))
-            })
-            .children(self.settings.lines.iter().enumerate().map(|(i, line)| {
-                side_scroll(("settings-line", i))
-                    .min_w_0()
-                    .child(div().flex_none().w_auto().min_w_full().child(line.clone()))
-            }))
-            .child(code_note(
-                "recovery-profile",
-                format!("Recovery profile: {}", state.display()),
-                cx,
-            ))
-            .child(
-                path_button(Button::new("open-recovery"), "Open Recovery Folder", cx)
-                    .icon(IconName::FolderOpen)
-                    .on_click(
-                        cx.listener(move |v, _, _, cx| v.show_local_folder(recovery.clone(), cx)),
+            .map(|path| path.join("ThirdPartyNotices"))
+            .filter(|path| path.is_dir())
+        {
+            recovery_items.push(
+                SettingItem::new(
+                    "Third-party notices",
+                    action_field(
+                        "Open Third-Party Notices",
+                        Some(Lucide::ExternalLink),
+                        &weak,
+                        move |view, _, cx| view.show_local_folder(notices.clone(), cx),
                     ),
-            )
-            .when_some(notices, |d, path| {
-                d.child(
-                    path_button(Button::new("open-notices"), "Open Third-Party Notices", cx)
-                        .icon(IconName::ExternalLink)
-                        .on_click(
-                            cx.listener(move |v, _, _, cx| v.show_local_folder(path.clone(), cx)),
-                        ),
                 )
-            })
-            .child(side_scroll("settings-rust").min_w_0().child(
-                div().flex_none().w_auto().min_w_full().child(note(format!(
-                    "Rust: {}",
-                    self.dev.rust.as_ref().map_or_else(
-                        || if self.dev.tool_error.is_empty() {
-                            "Open a project to inspect installed tools".into()
-                        } else {
-                            self.dev.tool_error.clone()
-                        },
-                        |t| format!("{} · {}", t.label, t.cargo.display())
-                    )
-                ))),
-            ))
-            .child(side_scroll("settings-python").min_w_0().child(
-                div().flex_none().w_auto().min_w_full().child(note(format!(
-                    "Python: {}",
-                    self.dev.python.as_ref().map_or_else(
-                        || if self.dev.python_error.is_empty() {
-                            "Open a project to inspect installed tools".into()
-                        } else {
-                            self.dev.python_error.clone()
-                        },
-                        |t| format!("{} · {}", t.label, t.interpreter.display())
-                    )
-                ))),
-            ))
-            .child(
-                panel_metadata(note(LIMITS_NOTE), cx)
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border),
-            )
-            .into_any_element()
+                .description("The licenses of the software that comes with Tandem.")
+                .keywords(["licenses", "notices", "open source"]),
+            );
+        }
+        settings_page("About", Lucide::Info).groups([
+            SettingGroup::new().title("Tandem").items(lines),
+            SettingGroup::new()
+                .title("Recovery")
+                .items(recovery_items)
+                .footer(|_, _| LIMITS_NOTE),
+        ])
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::release_line;
+    use super::{connection_status, release_line};
+    use tandem_claude::Connection;
+
+    #[test]
+    fn a_ready_connection_shows_the_subscription_and_the_claude_code_version() {
+        let connection = Connection::Ready {
+            subscription: "Max".into(),
+            claude_code: "2.1.325".into(),
+        };
+        assert_eq!(
+            connection_status(&connection),
+            "Connected · Max · Claude Code 2.1.325"
+        );
+    }
+
+    #[test]
+    fn any_other_connection_shows_its_notice_title_then_its_explanation() {
+        assert_eq!(connection_status(&Connection::Starting), "Starting Claude…");
+        assert_eq!(
+            connection_status(&Connection::SignedOut {
+                hint: "claude auth login".into()
+            }),
+            "Sign in to Claude. Tandem uses your Claude subscription through Claude Code. Run this command in a terminal, then press Reconnect."
+        );
+        assert_eq!(
+            connection_status(&Connection::Failed {
+                message: "The helper exited.".into()
+            }),
+            "Claude stopped. The helper exited."
+        );
+    }
 
     #[test]
     fn release_line_reads_a_manifest_that_lists_the_bundled_helper() {

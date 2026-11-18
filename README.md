@@ -66,7 +66,7 @@ Vue files are highlighted with the HTML grammar.
 
 ## Look and fonts
 
-Settings (⌘,) → **Appearance** has a window opacity slider (30–100%; it fades the whole window, text included, so you can see what is behind it) and a blur strength slider for what shows through (0 turns the blur off). Settings → **Fonts** has a text and a code default (the system font and FiraCode Nerd Font, both 13 px with ligatures); the interface, the editor, the terminal, chat text, chat code and the file explorer each follow one of them unless you set their own font, size or ligatures. A font that is not installed is replaced by Menlo or the system font. Everything applies to all projects.
+Settings (⌘,) opens in a resizable window of its own: a search box and the pages (**Claude**, **Appearance**, **Fonts**, **Editor**, **Language tools**, **About**) on the left, and the open page's settings in cards, one per row, on the right. **Appearance** has a window opacity slider (30–100%; it fades the whole window, text included, so you can see what is behind it) and a blur strength slider for what shows through (0 turns the blur off). **Fonts** starts with a card of two defaults, a text and a code font (the system font and FiraCode Nerd Font, both 13 px with ligatures), then has a card for each area: the interface, the editor, the terminal, chat text, chat code and the file explorer. Each area follows one of the defaults unless you set its own font, size or ligatures; the first entry of each of its menus, such as `Default (13 px)`, follows the default again, and so does **Use Defaults** under its card. A font that is not installed is replaced by Menlo or the system font. Everything applies to all projects.
 
 ## Help levels
 
