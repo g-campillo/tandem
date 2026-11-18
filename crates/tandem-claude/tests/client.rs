@@ -107,7 +107,11 @@ fn events_arrive_in_the_order_sent() {
             }),
             Incoming::Event(Event::Activity {
                 kind: "read".into(),
-                label: "src/cli.rs".into()
+                label: "src/cli.rs".into(),
+                id: None,
+                tool: None,
+                parent: None,
+                detail: None,
             }),
             Incoming::Event(Event::AssistantText {
                 text: "Here is the plan.".into()

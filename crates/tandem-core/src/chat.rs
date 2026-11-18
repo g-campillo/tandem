@@ -2,7 +2,9 @@
 use crate::breakdown::part_spans;
 use crate::{new_id, normalized_relative, now_ms};
 use anyhow::{Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -622,6 +624,199 @@ impl ActivityKind {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// One edit of a multi-edit tool call.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditChange {
+    pub old: String,
+    pub new: String,
+}
+
+/// One entry of Claude's todo list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TodoItem {
+    pub content: String,
+    /// `pending`, `in_progress` or `completed`.
+    pub status: String,
+}
+
+/// What a tool call was asked to do, in a shape per tool, as the helper sends it. Paths
+/// inside the project are relative to it. `truncated` is set when the helper cut a string
+/// (at 20 000 characters) or a list (at 100 entries).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolDetail {
+    Bash {
+        #[serde(default)]
+        command: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    Edit {
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        old: String,
+        #[serde(default)]
+        new: String,
+        #[serde(default)]
+        replace_all: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    MultiEdit {
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        edits: Vec<EditChange>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    Write {
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        content: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    Read {
+        #[serde(default)]
+        path: String,
+        /// The first line read, when not the start of the file.
+        #[serde(default)]
+        offset: Option<u64>,
+        /// How many lines were read, when not the whole file.
+        #[serde(default)]
+        limit: Option<u64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    Grep {
+        #[serde(default)]
+        pattern: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        glob: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    Glob {
+        #[serde(default)]
+        pattern: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    WebSearch {
+        #[serde(default)]
+        query: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    WebFetch {
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    TodoWrite {
+        #[serde(default)]
+        todos: Vec<TodoItem>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// A subagent (the Task or Agent tool).
+    Agent {
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        subagent_type: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// Any other tool, MCP tools included: its input as JSON text.
+    Other {
+        #[serde(default)]
+        json: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+}
+
+impl ToolDetail {
+    /// Reads a detail without failing: a known shape becomes its variant, any other JSON
+    /// object (a tool from a newer helper, or damaged fields) becomes `Other` holding that
+    /// object's JSON, and anything else is `None`.
+    pub fn from_value(value: Value) -> Option<ToolDetail> {
+        if !value.is_object() {
+            return None;
+        }
+        let json = value.to_string();
+        Some(serde_json::from_value(value).unwrap_or(ToolDetail::Other {
+            json,
+            truncated: false,
+        }))
+    }
+
+    /// Whether the helper cut a string or a list of this detail.
+    pub fn truncated(&self) -> bool {
+        match self {
+            ToolDetail::Bash { truncated, .. }
+            | ToolDetail::Edit { truncated, .. }
+            | ToolDetail::MultiEdit { truncated, .. }
+            | ToolDetail::Write { truncated, .. }
+            | ToolDetail::Read { truncated, .. }
+            | ToolDetail::Grep { truncated, .. }
+            | ToolDetail::Glob { truncated, .. }
+            | ToolDetail::WebSearch { truncated, .. }
+            | ToolDetail::WebFetch { truncated, .. }
+            | ToolDetail::TodoWrite { truncated, .. }
+            | ToolDetail::Agent { truncated, .. }
+            | ToolDetail::Other { truncated, .. } => *truncated,
+        }
+    }
+}
+
+/// What a tool call returned. Long output keeps its start and end around a line count,
+/// and `truncated` says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolResult {
+    pub output: String,
+    pub is_error: bool,
+    pub truncated: bool,
+}
+
+/// Deserializes an optional field leniently: a value of the wrong shape becomes `None`
+/// instead of an error, so one damaged field never makes a whole item or frame unreadable.
+pub fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
+/// Deserializes an optional tool detail with `ToolDetail::from_value`.
+pub fn lenient_detail<'de, D>(deserializer: D) -> Result<Option<ToolDetail>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(ToolDetail::from_value(Value::deserialize(deserializer)?))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ItemKind {
@@ -631,9 +826,34 @@ pub enum ItemKind {
     Assistant {
         text: String,
     },
+    /// A tool call. Items saved before tool calls carried details have only `kind` and
+    /// `label`; the other fields are `None` there and are left out when saving.
     Activity {
         kind: ActivityKind,
         label: String,
+        /// The tool use id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// The tool's name, such as `Bash` or `mcp__brain__brain_search`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+        /// The tool use id of the subagent call that made this call, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient_detail"
+        )]
+        detail: Option<ToolDetail>,
+        /// `None` until the call returns; it stays `None` for a call cut off by the end of
+        /// its turn.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient"
+        )]
+        result: Option<ToolResult>,
     },
     Plan {
         plan: Plan,
@@ -653,6 +873,22 @@ pub enum ItemKind {
         command: Option<String>,
         allowed: Option<bool>,
     },
+}
+
+impl ItemKind {
+    /// A tool call known only by its kind and label, as items were saved before tool calls
+    /// carried details.
+    pub fn activity(kind: ActivityKind, label: impl Into<String>) -> ItemKind {
+        ItemKind::Activity {
+            kind,
+            label: label.into(),
+            id: None,
+            tool: None,
+            parent: None,
+            detail: None,
+            result: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1543,15 +1779,168 @@ mod tests {
 
     #[test]
     fn item_kinds_serialize_with_a_snake_case_type_tag() {
-        let item = ItemKind::Activity {
-            kind: ActivityKind::WebSearch,
-            label: "clap".into(),
-        };
+        let item = ItemKind::activity(ActivityKind::WebSearch, "clap");
         let json = serde_json::to_value(&item).unwrap();
         assert_eq!(
             json,
             serde_json::json!({"type":"activity","kind":"web_search","label":"clap"})
         );
         assert_eq!(serde_json::from_value::<ItemKind>(json).unwrap(), item);
+    }
+
+    #[test]
+    fn an_activity_saved_before_tool_calls_had_details_still_decodes() {
+        let old: ItemKind =
+            serde_json::from_str(r#"{"type":"activity","kind":"read","label":"x"}"#).unwrap();
+        assert_eq!(old, ItemKind::activity(ActivityKind::Read, "x"));
+        let ItemKind::Activity {
+            id,
+            tool,
+            parent,
+            detail,
+            result,
+            ..
+        } = old
+        else {
+            panic!("not an activity");
+        };
+        assert_eq!(
+            (id, tool, parent, detail, result),
+            (None, None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn an_activity_without_tool_call_fields_saves_as_before() {
+        assert_eq!(
+            serde_json::to_value(ItemKind::activity(ActivityKind::Command, "ls")).unwrap(),
+            serde_json::json!({"type":"activity","kind":"command","label":"ls"})
+        );
+    }
+
+    fn bash_call() -> ItemKind {
+        ItemKind::Activity {
+            kind: ActivityKind::Command,
+            label: "cargo test".into(),
+            id: Some("toolu_1".into()),
+            tool: Some("Bash".into()),
+            parent: Some("toolu_0".into()),
+            detail: Some(ToolDetail::Bash {
+                command: "cargo test".into(),
+                description: Some("Run tests".into()),
+                truncated: false,
+            }),
+            result: Some(ToolResult {
+                output: "ok".into(),
+                is_error: true,
+                truncated: true,
+            }),
+        }
+    }
+
+    #[test]
+    fn an_activity_round_trips_its_tool_call_and_result() {
+        let item = bash_call();
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "activity", "kind": "command", "label": "cargo test",
+                "id": "toolu_1", "tool": "Bash", "parent": "toolu_0",
+                "detail": {"type": "bash", "command": "cargo test", "description": "Run tests"},
+                "result": {"output": "ok", "is_error": true, "truncated": true}
+            })
+        );
+        assert_eq!(serde_json::from_value::<ItemKind>(json).unwrap(), item);
+    }
+
+    #[test]
+    fn every_tool_detail_shape_round_trips() {
+        let details = [
+            serde_json::json!({"type": "bash", "command": "ls", "description": null}),
+            serde_json::json!({"type": "edit", "path": "a.rs", "old": "x", "new": "y", "replace_all": true}),
+            serde_json::json!({"type": "multi_edit", "path": "a.rs", "edits": [{"old": "x", "new": "y"}]}),
+            serde_json::json!({"type": "write", "path": "a.rs", "content": "fn main() {}"}),
+            serde_json::json!({"type": "read", "path": "a.rs", "offset": 10, "limit": 40}),
+            serde_json::json!({"type": "grep", "pattern": "fn", "path": "src", "glob": "*.rs"}),
+            serde_json::json!({"type": "glob", "pattern": "**/*.rs", "path": null}),
+            serde_json::json!({"type": "web_search", "query": "clap"}),
+            serde_json::json!({"type": "web_fetch", "url": "https://docs.rs", "prompt": "sum"}),
+            serde_json::json!({"type": "todo_write", "todos": [{"content": "Add it", "status": "in_progress"}]}),
+            serde_json::json!({"type": "agent", "description": "Find callers", "subagent_type": "explorer"}),
+            serde_json::json!({"type": "other", "json": "{\"q\":1}", "truncated": true}),
+        ];
+        for json in details {
+            let detail = ToolDetail::from_value(json.clone()).expect("a detail");
+            assert!(
+                !matches!(&detail, ToolDetail::Other { json: other, .. } if other.contains("\"type\"")),
+                "{json} fell back to Other"
+            );
+            let back = serde_json::to_value(&detail).unwrap();
+            assert_eq!(
+                ToolDetail::from_value(back).as_ref(),
+                Some(&detail),
+                "{json}"
+            );
+        }
+        assert_eq!(
+            ToolDetail::from_value(
+                serde_json::json!({"type": "write", "path": "a", "content": "b", "truncated": true})
+            )
+            .map(|detail| detail.truncated()),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_detail_of_an_unknown_or_damaged_shape_keeps_its_json() {
+        for json in [
+            serde_json::json!({"type": "notebook_edit", "path": "a.ipynb"}),
+            serde_json::json!({"type": "bash", "command": 5}),
+            serde_json::json!({"command": "ls"}),
+        ] {
+            assert_eq!(
+                ToolDetail::from_value(json.clone()),
+                Some(ToolDetail::Other {
+                    json: json.to_string(),
+                    truncated: false
+                }),
+                "{json}"
+            );
+        }
+        assert_eq!(ToolDetail::from_value(serde_json::json!("text")), None);
+        assert_eq!(ToolDetail::from_value(serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn missing_detail_fields_take_their_defaults() {
+        assert_eq!(
+            ToolDetail::from_value(serde_json::json!({"type": "edit"})),
+            Some(ToolDetail::Edit {
+                path: String::new(),
+                old: String::new(),
+                new: String::new(),
+                replace_all: false,
+                truncated: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_damaged_result_or_detail_never_makes_history_unreadable() {
+        let item: ItemKind = serde_json::from_value(serde_json::json!({
+            "type": "activity", "kind": "tool", "label": "x", "id": "toolu_1",
+            "detail": "not an object", "result": {"output": 5}
+        }))
+        .unwrap();
+        let ItemKind::Activity {
+            id, detail, result, ..
+        } = item
+        else {
+            panic!("not an activity");
+        };
+        assert_eq!(id.as_deref(), Some("toolu_1"));
+        assert_eq!(detail, None);
+        assert_eq!(result, None);
     }
 }

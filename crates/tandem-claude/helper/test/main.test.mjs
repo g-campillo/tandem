@@ -9,6 +9,8 @@ import { createFrameReader } from '../src/frames.mjs';
 const HELPER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE = path.join(HELPER_DIR, 'test', 'fixtures', 'contract.jsonl');
 const PLACEHOLDERS = new Set(['<helper>', '<node>']);
+/** Stands for any epoch time in milliseconds, such as when a request went out. */
+const TIME_PLACEHOLDER = '<ms>';
 const WAIT_MS = 5000;
 
 /** Starts main.mjs with the mock SDK and collects what it writes. */
@@ -17,6 +19,7 @@ function spawnHelper(extraEnv = {}) {
   delete env.MOCK_ACCOUNT;
   delete env.MOCK_INIT_KEY;
   delete env.MOCK_AUTO;
+  delete env.MOCK_USAGE;
   const child = spawn(process.execPath, ['main.mjs', '--sdk=test/support/mock-sdk.mjs'], {
     cwd: HELPER_DIR,
     env,
@@ -87,10 +90,16 @@ function spawnHelper(extraEnv = {}) {
   };
 }
 
-/** `expected` with each placeholder replaced by the value received, when that is a string. */
+/**
+ * `expected` with each placeholder replaced by the value received, when that is a string
+ * (or, for `<ms>`, a whole number).
+ */
 function fillPlaceholders(expected, actual) {
   if (typeof expected === 'string' && PLACEHOLDERS.has(expected)) {
     return typeof actual === 'string' ? actual : expected;
+  }
+  if (expected === TIME_PLACEHOLDER) {
+    return Number.isInteger(actual) ? actual : expected;
   }
   if (Array.isArray(expected)) {
     return expected.map((value, index) => fillPlaceholders(value, actual?.[index]));

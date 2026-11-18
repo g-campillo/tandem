@@ -52,6 +52,182 @@ function assistantText(text) {
 
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false };
 
+/** The model the `tools` scenario's responses come from. */
+export const TOOLS_MODEL = 'claude-opus-5-5';
+
+/** Usage of the `tools` scenario's two main responses and of its subagent's response. */
+export const TOOLS_USAGE = {
+  first: {
+    input_tokens: 10,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 5000,
+    cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 5000 },
+    output_tokens: 20,
+  },
+  second: {
+    input_tokens: 5,
+    cache_read_input_tokens: 5000,
+    cache_creation_input_tokens: 300,
+    cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 300 },
+    output_tokens: 40,
+  },
+  subagent: {
+    input_tokens: 900,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    output_tokens: 9,
+  },
+};
+
+/** What `getContextUsage` answers when MOCK_USAGE is `ok`. */
+export const CONTEXT_USAGE = {
+  categories: [],
+  totalTokens: 84_210,
+  maxTokens: 200_000,
+  rawMaxTokens: 200_000,
+  percentage: 42,
+  gridRows: [],
+  model: TOOLS_MODEL,
+  memoryFiles: [],
+  mcpTools: [],
+  agents: [],
+  isAutoCompactEnabled: true,
+  apiUsage: null,
+};
+
+/** What the experimental usage call answers when MOCK_USAGE is `ok`. */
+export const PLAN_USAGE = {
+  session: {},
+  subscription_type: 'max',
+  rate_limits_available: true,
+  rate_limits: {
+    five_hour: { utilization: 37, resets_at: '2026-11-18T15:40:00Z' },
+    seven_day: { utilization: 12, resets_at: '2026-11-23T09:00:00Z' },
+    model_scoped: [{ display_name: 'Fable', utilization: 64, resets_at: '2026-11-23T09:00:00Z' }],
+  },
+  behaviors: null,
+};
+
+function stream(event, parent = null) {
+  return { type: 'stream_event', parent_tool_use_id: parent, event };
+}
+
+function blockStart(block) {
+  return stream({ type: 'content_block_start', index: 0, content_block: block });
+}
+
+function assistantMessage(id, content, usage, parent = null) {
+  return {
+    type: 'assistant',
+    parent_tool_use_id: parent,
+    message: { id, role: 'assistant', model: TOOLS_MODEL, content, usage },
+  };
+}
+
+function toolResults(parent, results) {
+  return {
+    type: 'user',
+    parent_tool_use_id: parent,
+    message: {
+      role: 'user',
+      content: results.map(([id, content, isError]) => ({
+        type: 'tool_result',
+        tool_use_id: id,
+        content,
+        ...(isError === undefined ? {} : { is_error: isError }),
+      })),
+    },
+  };
+}
+
+const REQUESTING = { type: 'system', subtype: 'status', status: 'requesting' };
+
+/**
+ * A turn with tool calls (one by a subagent, one of Tandem's own), their results, thinking,
+ * a compaction, a rate limit event and two main responses with cache usage.
+ */
+function* toolsScenario(cwd) {
+  const { first, second, subagent } = TOOLS_USAGE;
+  yield REQUESTING;
+  yield stream({ type: 'message_start', message: { id: 'msg_1' } });
+  yield blockStart({ type: 'thinking', thinking: '' });
+  yield blockStart({ type: 'thinking', thinking: '' });
+  yield blockStart({ type: 'tool_use', id: 'toolu_b', name: 'Bash', input: {} });
+  yield assistantMessage(
+    'msg_1',
+    [
+      {
+        type: 'tool_use',
+        id: 'toolu_b',
+        name: 'Bash',
+        input: { command: 'cargo test', description: 'Run tests' },
+      },
+    ],
+    first,
+  );
+  yield blockStart({ type: 'tool_use', id: 'toolu_a', name: 'Agent', input: {} });
+  yield assistantMessage(
+    'msg_1',
+    [
+      {
+        type: 'tool_use',
+        id: 'toolu_a',
+        name: 'Agent',
+        input: { description: 'Find callers', subagent_type: 'explorer', prompt: 'p' },
+      },
+    ],
+    first,
+  );
+  yield blockStart({ type: 'tool_use', id: 'toolu_t', name: 'mcp__tandem__show_step', input: {} });
+  yield assistantMessage(
+    'msg_1',
+    [{ type: 'tool_use', id: 'toolu_t', name: 'mcp__tandem__show_step', input: { step: 1 } }],
+    first,
+  );
+  yield stream({ type: 'content_block_start', index: 0, content_block: { type: 'text' } }, 'toolu_a');
+  yield assistantMessage(
+    'msg_sub',
+    [
+      {
+        type: 'tool_use',
+        id: 'toolu_r',
+        name: 'Read',
+        input: { file_path: `${cwd}/src/cli.rs`, offset: 1, limit: 20 },
+      },
+    ],
+    subagent,
+    'toolu_a',
+  );
+  yield toolResults('toolu_a', [['toolu_r', 'fn main() {}']]);
+  yield toolResults(null, [
+    ['toolu_b', [{ type: 'text', text: 'test result: FAILED' }], true],
+    ['toolu_t', 'shown'],
+    ['toolu_a', [{ type: 'text', text: 'Found 2 callers' }], false],
+    ['toolu_unknown', 'nobody asked'],
+  ]);
+  yield { type: 'system', subtype: 'status', status: 'compacting' };
+  yield REQUESTING;
+  yield {
+    type: 'rate_limit_event',
+    rate_limit_info: {
+      status: 'allowed_warning',
+      rateLimitType: 'five_hour',
+      utilization: 0.42,
+      resetsAt: 1_763_480_000,
+    },
+  };
+  yield stream({ type: 'message_start', message: { id: 'msg_2' } });
+  yield blockStart({ type: 'text', text: '' });
+  yield assistantMessage('msg_2', [{ type: 'text', text: 'Done.' }], second);
+  yield {
+    ...SUCCESS,
+    modelUsage: {
+      'claude-haiku-4-5': { contextWindow: 100_000 },
+      [TOOLS_MODEL]: { contextWindow: 200_000 },
+    },
+  };
+}
+
 export function query({ prompt, options }) {
   const record = { options, calls: [], prompts: [] };
   queries.push(record);
@@ -101,8 +277,12 @@ export function query({ prompt, options }) {
         subtype: 'init',
         apiKeySource: options.env?.MOCK_INIT_KEY ?? 'none',
         session_id: 's',
+        ...(message.message.content === 'tools' ? { model: TOOLS_MODEL } : {}),
       };
       switch (message.message.content) {
+        case 'tools':
+          yield* toolsScenario(options.cwd);
+          break;
         case 'plan':
           yield {
             type: 'stream_event',
@@ -184,7 +364,27 @@ export function query({ prompt, options }) {
     };
   }
 
+  /** The usage calls, present only when MOCK_USAGE asks for them. */
+  function usageCalls() {
+    const mode = options.env?.MOCK_USAGE;
+    if (mode === undefined) {
+      return {};
+    }
+    const answer = (name, value) => (opts) => {
+      record.calls.push([name, opts]);
+      if (mode === 'throw') {
+        throw new Error(`${name} threw`);
+      }
+      return mode === 'fail' ? Promise.reject(new Error(`${name} failed`)) : Promise.resolve(value);
+    };
+    return {
+      getContextUsage: answer('getContextUsage', CONTEXT_USAGE),
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: answer('usage', PLAN_USAGE),
+    };
+  }
+
   const handle = {
+    ...usageCalls(),
     [Symbol.asyncIterator]() {
       return this;
     },

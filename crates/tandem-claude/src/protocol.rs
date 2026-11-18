@@ -3,9 +3,10 @@
 //! `helper/src/frames.mjs` and `helper/src/host.mjs`; change both ends together.
 
 use anyhow::{Result, anyhow, ensure};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use tandem_core::chat::PermissionMode;
+use tandem_core::chat::{PermissionMode, ToolDetail, lenient, lenient_detail};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Upper bound for one whole line, newline included.
@@ -112,7 +113,19 @@ pub struct WireError {
     pub message: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+/// A list field read leniently: anything but a list of the right shape is empty.
+fn lenient_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Ok(lenient(deserializer)?.unwrap_or_default())
+}
+
+/// The fields events added after the first protocol release are read leniently (see
+/// `tandem_core::chat::lenient`): a damaged field is dropped instead of making the frame
+/// undecodable, which would close the connection.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     TurnStarted {
@@ -124,10 +137,73 @@ pub enum Event {
     AssistantText {
         text: String,
     },
-    /// `kind` is one of `read`, `search`, `web_search`, `web_fetch`, `command`, `edit`, `tool`.
+    /// A tool call. `kind` is one of `read`, `search`, `web_search`, `web_fetch`, `command`,
+    /// `edit`, `tool`. An older helper sends only `kind` and `label`.
     Activity {
         kind: String,
         label: String,
+        /// The tool use id, which the call's `tool_result` names.
+        #[serde(default, deserialize_with = "lenient")]
+        id: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        tool: Option<String>,
+        /// The tool use id of the subagent call that made this call.
+        #[serde(default, deserialize_with = "lenient")]
+        parent: Option<String>,
+        #[serde(default, deserialize_with = "lenient_detail")]
+        detail: Option<ToolDetail>,
+    },
+    /// What a shown tool call returned.
+    ToolResult {
+        id: String,
+        #[serde(default)]
+        output: String,
+        #[serde(default)]
+        is_error: bool,
+        #[serde(default)]
+        truncated: bool,
+    },
+    /// What Claude is doing in the running turn; `tool` names the tool being called.
+    Progress {
+        #[serde(default)]
+        state: ProgressState,
+        #[serde(default, deserialize_with = "lenient")]
+        tool: Option<String>,
+    },
+    /// How full the context is: `used` of `max` tokens, `percent` used.
+    UsageContext {
+        #[serde(default, deserialize_with = "lenient")]
+        used: Option<u64>,
+        #[serde(default, deserialize_with = "lenient")]
+        max: Option<u64>,
+        #[serde(default, deserialize_with = "lenient")]
+        percent: Option<f64>,
+        #[serde(default, deserialize_with = "lenient")]
+        model: Option<String>,
+    },
+    /// The prompt cache after a main-conversation response requested at `at_ms`: warm for
+    /// `ttl` (`5m` or `1h`) from then, or cold when `ttl` is null.
+    Cache {
+        #[serde(default, deserialize_with = "lenient")]
+        at_ms: Option<i64>,
+        #[serde(default, deserialize_with = "lenient")]
+        ttl: Option<String>,
+    },
+    /// The plan's usage limits known so far. `source` is `rate_limit_event` or `usage`.
+    Limits {
+        #[serde(default, deserialize_with = "lenient")]
+        five_hour: Option<WireLimit>,
+        #[serde(default, deserialize_with = "lenient")]
+        seven_day: Option<WireLimit>,
+        #[serde(default, deserialize_with = "lenient_list")]
+        scoped: Vec<WireScopedLimit>,
+        #[serde(default, deserialize_with = "lenient")]
+        source: Option<String>,
+    },
+    /// The model the session runs on, from Claude Code's start-up message.
+    SessionInfo {
+        #[serde(default, deserialize_with = "lenient")]
+        model: Option<String>,
     },
     Notice {
         text: String,
@@ -154,6 +230,41 @@ pub enum Event {
     },
     #[serde(other)]
     Unknown,
+}
+
+/// What Claude is doing during a turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressState {
+    Thinking,
+    /// Writing its reply.
+    Responding,
+    /// Calling a tool.
+    Tool,
+    /// Compacting the conversation.
+    Compacting,
+    /// Working without a more precise state, such as waiting for a response; also any
+    /// state a newer helper adds.
+    #[default]
+    #[serde(other)]
+    Working,
+}
+
+/// One plan limit window: `pct` used (0–100), resetting at `resets_at` (epoch seconds).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct WireLimit {
+    pub pct: f64,
+    #[serde(default, deserialize_with = "lenient")]
+    pub resets_at: Option<i64>,
+}
+
+/// A weekly limit of one model, such as "Fable".
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct WireScopedLimit {
+    pub name: String,
+    pub pct: f64,
+    #[serde(default, deserialize_with = "lenient")]
+    pub resets_at: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -362,6 +473,189 @@ mod tests {
                 assert_eq!(line["permission_mode"], wire, "{line}");
             }
         }
+    }
+
+    fn event(line: &str) -> Event {
+        match decode(line.as_bytes()).unwrap() {
+            Incoming::Event(event) => event,
+            other => panic!("not an event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_activity_event_from_an_older_helper_still_decodes() {
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"activity","kind":"read","label":"src/cli.rs"}"#
+            ),
+            Event::Activity {
+                kind: "read".into(),
+                label: "src/cli.rs".into(),
+                id: None,
+                tool: None,
+                parent: None,
+                detail: None,
+            }
+        );
+    }
+
+    #[test]
+    fn an_activity_event_carries_its_tool_call() {
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"activity","kind":"command","label":"ls","id":"toolu_1","tool":"Bash","parent":"toolu_0","detail":{"type":"bash","command":"ls","description":null}}"#
+            ),
+            Event::Activity {
+                kind: "command".into(),
+                label: "ls".into(),
+                id: Some("toolu_1".into()),
+                tool: Some("Bash".into()),
+                parent: Some("toolu_0".into()),
+                detail: Some(ToolDetail::Bash {
+                    command: "ls".into(),
+                    description: None,
+                    truncated: false,
+                }),
+            }
+        );
+        let Event::Activity { detail, .. } = event(
+            r#"{"v":1,"type":"event","event":"activity","kind":"tool","label":"x","detail":{"type":"later_tool","a":1}}"#,
+        ) else {
+            panic!("not an activity");
+        };
+        assert!(
+            matches!(detail, Some(ToolDetail::Other { .. })),
+            "{detail:?}"
+        );
+    }
+
+    #[test]
+    fn a_tool_result_event_decodes() {
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"tool_result","id":"toolu_1","output":"ok","is_error":true,"truncated":false}"#
+            ),
+            Event::ToolResult {
+                id: "toolu_1".into(),
+                output: "ok".into(),
+                is_error: true,
+                truncated: false,
+            }
+        );
+    }
+
+    #[test]
+    fn progress_events_decode_and_an_unknown_state_means_working() {
+        for (wire, state) in [
+            ("working", ProgressState::Working),
+            ("thinking", ProgressState::Thinking),
+            ("responding", ProgressState::Responding),
+            ("tool", ProgressState::Tool),
+            ("compacting", ProgressState::Compacting),
+            ("dreaming", ProgressState::Working),
+        ] {
+            let line = format!(
+                r#"{{"v":1,"type":"event","event":"progress","state":"{wire}","tool":null}}"#
+            );
+            assert_eq!(
+                event(&line),
+                Event::Progress { state, tool: None },
+                "{wire}"
+            );
+        }
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"progress","state":"tool","tool":"Bash"}"#),
+            Event::Progress {
+                state: ProgressState::Tool,
+                tool: Some("Bash".into())
+            }
+        );
+    }
+
+    #[test]
+    fn usage_events_decode() {
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"usage_context","used":84210,"max":200000,"percent":42.1,"model":"claude-opus-5-5"}"#
+            ),
+            Event::UsageContext {
+                used: Some(84_210),
+                max: Some(200_000),
+                percent: Some(42.1),
+                model: Some("claude-opus-5-5".into()),
+            }
+        );
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"cache","at_ms":1795029954484,"ttl":"5m"}"#),
+            Event::Cache {
+                at_ms: Some(1_795_029_954_484),
+                ttl: Some("5m".into()),
+            }
+        );
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"cache","at_ms":1,"ttl":null}"#),
+            Event::Cache {
+                at_ms: Some(1),
+                ttl: None,
+            }
+        );
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"limits","five_hour":{"pct":42,"resets_at":1763480000},"seven_day":null,"scoped":[{"name":"Fable","pct":64.5,"resets_at":null}],"source":"usage"}"#
+            ),
+            Event::Limits {
+                five_hour: Some(WireLimit {
+                    pct: 42.0,
+                    resets_at: Some(1_763_480_000)
+                }),
+                seven_day: None,
+                scoped: vec![WireScopedLimit {
+                    name: "Fable".into(),
+                    pct: 64.5,
+                    resets_at: None
+                }],
+                source: Some("usage".into()),
+            }
+        );
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"session_info","model":"claude-opus-5-5"}"#),
+            Event::SessionInfo {
+                model: Some("claude-opus-5-5".into())
+            }
+        );
+    }
+
+    #[test]
+    fn damaged_usage_fields_are_dropped_instead_of_closing_the_connection() {
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"usage_context","used":"many","max":-1,"percent":null}"#
+            ),
+            Event::UsageContext {
+                used: None,
+                max: None,
+                percent: None,
+                model: None,
+            }
+        );
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"limits","five_hour":{"pct":"high"},"scoped":"none"}"#
+            ),
+            Event::Limits {
+                five_hour: None,
+                seven_day: None,
+                scoped: Vec::new(),
+                source: None,
+            }
+        );
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"cache","at_ms":1.5,"ttl":3}"#),
+            Event::Cache {
+                at_ms: None,
+                ttl: None,
+            }
+        );
     }
 
     #[test]

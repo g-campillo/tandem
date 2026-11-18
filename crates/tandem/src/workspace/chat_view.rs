@@ -380,7 +380,7 @@ impl Workspace {
             ItemKind::Assistant { text } => row
                 .child(speaker("Claude", p, small))
                 .child(self.chat_markdown(("chat-text", id), view::display_markdown(text), cx)),
-            ItemKind::Activity { kind, label } => {
+            ItemKind::Activity { kind, label, .. } => {
                 muted(row, format!("↳ {}", view::activity_text(*kind, label)))
             }
             ItemKind::Notice { text } => muted(row, text.clone()),

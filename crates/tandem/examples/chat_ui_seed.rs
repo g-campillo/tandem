@@ -310,14 +310,8 @@ fn main() -> Result<()> {
         ItemKind::User {
             text: "Add a --json flag to the CLI".into(),
         },
-        ItemKind::Activity {
-            kind: ActivityKind::Read,
-            label: "src/cli.rs".into(),
-        },
-        ItemKind::Activity {
-            kind: ActivityKind::Search,
-            label: "\"clap bool flag\"".into(),
-        },
+        ItemKind::activity(ActivityKind::Read, "src/cli.rs"),
+        ItemKind::activity(ActivityKind::Search, "\"clap bool flag\""),
         ItemKind::Assistant {
             text: "Should --json also change error output?".into(),
         },

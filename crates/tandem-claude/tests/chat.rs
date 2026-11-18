@@ -11,9 +11,13 @@ use support::{
 };
 use tandem_claude::prompts::SYSTEM_APPEND;
 use tandem_claude::view::plan_actions_visible;
-use tandem_claude::{BufferText, ChatState, Command, Connection, Launch, TurnKind};
+use tandem_claude::{
+    BufferText, CacheState, ChatState, Command, Connection, ContextUsage, Launch, LimitWindow,
+    Progress, ProgressState, TurnKind,
+};
 use tandem_core::chat::{
-    ActivityKind, ChatItem, ItemKind, NEW_TASK_TITLE, Phase, Plan, PlanStep, StepKind,
+    ActivityKind, ChatItem, ItemKind, NEW_TASK_TITLE, Phase, Plan, PlanStep, StepKind, ToolDetail,
+    ToolResult,
 };
 
 const PLAN_SHOWN: &str = "The plan is on screen with two choices: \"I'll write it\" and \"You do it\". Stop here and do not implement anything. Finish with one short sentence asking the user to review the plan.";
@@ -168,10 +172,7 @@ fn a_chat_turn_streams_records_and_names_the_task() {
             &ItemKind::User {
                 text: "Add a --json flag".into()
             },
-            &ItemKind::Activity {
-                kind: ActivityKind::Read,
-                label: "src/cli.rs".into()
-            },
+            &ItemKind::activity(ActivityKind::Read, "src/cli.rs"),
             &ItemKind::Assistant {
                 text: "Should --json also change error output?".into()
             },
@@ -189,6 +190,191 @@ fn a_chat_turn_streams_records_and_names_the_task() {
     let saved = harness.with_store(|store| store.chat_task(&task.id).unwrap().unwrap());
     assert_eq!(saved.title, "Add a --json flag");
     assert!(saved.session_started);
+    harness.finish();
+}
+
+fn bash_call(id: &str, command: &str) -> Value {
+    event(json!({
+        "event": "activity", "kind": "command", "label": command, "id": id, "tool": "Bash",
+        "parent": null, "detail": {"type": "bash", "command": command, "description": null}
+    }))
+}
+
+fn bash_item(id: &str, command: &str, result: Option<ToolResult>) -> ItemKind {
+    ItemKind::Activity {
+        kind: ActivityKind::Command,
+        label: command.into(),
+        id: Some(id.into()),
+        tool: Some("Bash".into()),
+        parent: None,
+        detail: Some(ToolDetail::Bash {
+            command: command.into(),
+            description: None,
+            truncated: false,
+        }),
+        result,
+    }
+}
+
+#[test]
+fn a_tool_call_gets_its_result_and_an_unfinished_one_stays_open() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                bash_call("toolu_1", "cargo test"),
+                event(json!({"event": "progress", "state": "tool", "tool": "Bash"})),
+                json!({"sleep_ms": 1000}),
+                event(
+                    json!({"event": "tool_result", "id": "toolu_1", "output": "test result: ok",
+                    "is_error": false, "truncated": true}),
+                ),
+                bash_call("toolu_2", "sleep 100"),
+                event(
+                    json!({"event": "tool_result", "id": "toolu_other", "output": "x",
+                    "is_error": true, "truncated": false}),
+                ),
+                assistant("The tests pass."),
+                turn_finished(3, "completed"),
+                event(json!({"event": "progress", "state": "responding", "tool": null})),
+                event(json!({"event": "notice", "text": "after the turn"})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Run the tests".into()));
+
+    let working = harness.wait_for("progress", |state| state.progress.is_some());
+    assert_eq!(
+        working.progress,
+        Some(Progress {
+            state: ProgressState::Tool,
+            tool: Some("Bash".into())
+        })
+    );
+    let started = working.turn_started_ms.expect("the turn's start time");
+    assert!(started > 0);
+
+    let state = harness.wait_for("the notice after the turn", |state| {
+        state
+            .items
+            .iter()
+            .any(|item| matches!(&item.kind, ItemKind::Notice { text } if text == "after the turn"))
+    });
+    assert_eq!(state.turn, None);
+    assert_eq!(state.progress, None, "progress after the turn is ignored");
+    assert_eq!(state.turn_started_ms, None);
+    let calls: Vec<&ItemKind> = kinds(&state)
+        .into_iter()
+        .filter(|kind| matches!(kind, ItemKind::Activity { .. }))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            &bash_item(
+                "toolu_1",
+                "cargo test",
+                Some(ToolResult {
+                    output: "test result: ok".into(),
+                    is_error: false,
+                    truncated: true,
+                })
+            ),
+            &bash_item("toolu_2", "sleep 100", None),
+        ]
+    );
+    let task = state.task.clone().unwrap();
+    let stored = harness.with_store(|store| store.chat_items(&task.id).unwrap());
+    assert_eq!(stored, state.items, "the result is saved with its call");
+    harness.finish();
+}
+
+fn window(pct: f64, resets_at_s: Option<i64>) -> LimitWindow {
+    LimitWindow { pct, resets_at_s }
+}
+
+#[test]
+fn usage_events_fill_the_usage_and_a_new_task_forgets_the_session_part() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                event(json!({"event": "session_info", "model": "claude-opus-5-5"})),
+                event(
+                    json!({"event": "usage_context", "used": 84210, "max": 200000,
+                    "percent": 42.1, "model": "claude-opus-5-5"}),
+                ),
+                event(
+                    json!({"event": "limits", "five_hour": {"pct": 37, "resets_at": 1000},
+                    "seven_day": null, "scoped": [{"name": "Fable", "pct": 64, "resets_at": 2000}],
+                    "source": "usage"}),
+                ),
+            ],
+            turn_ok(),
+            vec![
+                event(json!({"event": "cache", "at_ms": 1_795_000_000_000_i64, "ttl": "5m"})),
+                event(json!({"event": "usage_context", "used": null, "max": 200000})),
+                event(json!({"event": "limits", "five_hour": null,
+                    "seven_day": {"pct": 12.5, "resets_at": null}, "scoped": [],
+                    "source": "rate_limit_event"})),
+                event(
+                    json!({"event": "usage_context", "used": 90000, "max": 200000,
+                    "percent": 45.0, "model": "claude-opus-5-5"}),
+                ),
+                assistant("ok"),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "close_session"})),
+                reply_ok(json!({})),
+            ],
+            open_ok(json!({"resume": null})),
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    let opened = harness.wait_for("the usage after open", |state| {
+        state.usage.context.is_some() && !state.usage.scoped.is_empty()
+    });
+    assert_eq!(opened.usage.model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(opened.usage.cache, None);
+
+    harness.send(Command::Send("hi".into()));
+    let state = finished_with(&harness, "ok");
+    let usage = &state.usage;
+    assert_eq!(
+        usage.context,
+        Some(ContextUsage {
+            used: 90_000,
+            max: 200_000,
+            percent: 45.0
+        }),
+        "an incomplete context event changes nothing"
+    );
+    assert_eq!(
+        usage.cache,
+        Some(CacheState {
+            at_ms: 1_795_000_000_000,
+            ttl_secs: Some(300)
+        })
+    );
+    assert_eq!(usage.five_hour, Some(window(37.0, Some(1000))));
+    assert_eq!(usage.seven_day, Some(window(12.5, None)));
+    assert_eq!(
+        usage.scoped,
+        vec![("Fable".to_owned(), window(64.0, Some(2000)))]
+    );
+
+    let first = state.task.clone().unwrap();
+    harness.send(Command::NewTask);
+    let state = harness.wait_for("the new task", |state| {
+        state.task.as_ref().is_some_and(|task| task.id != first.id)
+    });
+    assert_eq!(state.usage.context, None);
+    assert_eq!(state.usage.cache, None);
+    assert_eq!(state.usage.five_hour, Some(window(37.0, Some(1000))));
+    assert_eq!(state.usage.scoped.len(), 1, "plan limits are the account's");
+    harness.wait_ready();
     harness.finish();
 }
 

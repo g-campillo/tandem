@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use crate::protocol::ModelChoice;
-use crate::state::{ChatState, Connection, TurnKind};
+use crate::state::{CacheState, ChatState, Connection, TurnKind};
+use chrono::{DateTime, TimeZone};
 use tandem_core::breakdown::part_spans;
 use tandem_core::chat::{
     ActivityKind, BreakdownItem, ChangeKind, Decision, EditAction, EditLocation, Guidance,
@@ -665,12 +666,148 @@ fn inline_image(text: &str) -> Option<(&str, &str, usize)> {
     ))
 }
 
+/// The prompt cache as the usage ring shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheView {
+    /// The cached prefix is still inside its TTL: it goes cold in `left_s` seconds, at
+    /// `expires_at_ms`, with `pct_elapsed` of its `ttl_secs` gone.
+    Warm {
+        left_s: u64,
+        expires_at_ms: i64,
+        pct_elapsed: u8,
+        ttl_secs: u32,
+    },
+    /// The TTL passed, or the last response reported no cache tokens.
+    Cold,
+    /// No response has reported cache tokens yet.
+    Unknown,
+}
+
+/// Claude Code's prompt cache rule: the prefix is warm until the TTL the last response
+/// wrote has passed since that response's request. The countdown and the share elapsed
+/// are worked out as Claude Code's status line input and the user's status line do: the
+/// expiry is rounded up to a whole second and the seconds left are rounded down.
+pub fn cache_status(cache: Option<&CacheState>, now_ms: i64) -> CacheView {
+    let Some(cache) = cache else {
+        return CacheView::Unknown;
+    };
+    let Some(ttl_secs) = cache.ttl_secs else {
+        return CacheView::Cold;
+    };
+    let ttl_ms = i64::from(ttl_secs) * 1000;
+    let expires_at_ms = cache.at_ms.saturating_add(ttl_ms);
+    if now_ms.saturating_sub(cache.at_ms) >= ttl_ms {
+        return CacheView::Cold;
+    }
+    let expires_at_s =
+        expires_at_ms.div_euclid(1000) + i64::from(expires_at_ms.rem_euclid(1000) > 0);
+    let left_s = (expires_at_s * 1000 - now_ms).div_euclid(1000).max(0);
+    // Seconds left of a TTL that fits in a u32 are well inside f64's exact range.
+    let elapsed = 100.0 - left_s as f64 * 100.0 / f64::from(ttl_secs);
+    CacheView::Warm {
+        left_s: left_s.unsigned_abs(),
+        expires_at_ms,
+        pct_elapsed: elapsed.round().clamp(0.0, 100.0) as u8,
+        ttl_secs,
+    }
+}
+
+/// How close a usage figure is to its limit, for the ring's colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitLevel {
+    Ok,
+    /// 50 % or more.
+    Warn,
+    /// 80 % or more.
+    Crit,
+}
+
+/// The status line's thresholds: yellow at 50 % used, red at 80 %, on the rounded value.
+pub fn limit_color_level(pct: f64) -> LimitLevel {
+    let rounded = if pct.is_nan() { 0.0 } else { pct.round() };
+    if rounded >= 80.0 {
+        LimitLevel::Crit
+    } else if rounded >= 50.0 {
+        LimitLevel::Warn
+    } else {
+        LimitLevel::Ok
+    }
+}
+
+/// `whole` tenths of a unit as the status line prints them: "84.2", or "200" when there
+/// are no tenths.
+fn tenths(whole: u64, unit: &str) -> String {
+    match whole % 10 {
+        0 => format!("{}{unit}", whole / 10),
+        tenth => format!("{}.{tenth}{unit}", whole / 10),
+    }
+}
+
+/// A token count as the status line prints it: "999", "84.2k", "200k", "1M", "1.1M".
+pub fn format_tokens(count: u64) -> String {
+    if count >= 1_000_000 {
+        tenths(count.saturating_add(50_000) / 100_000, "M")
+    } else if count >= 1000 {
+        tenths((count + 50) / 100, "k")
+    } else {
+        count.to_string()
+    }
+}
+
+/// Time left as the status line prints it: "4h 05m 06s", or "3d 04h 05m 06s" with `days`.
+/// Negative times count as zero.
+pub fn format_countdown(secs: i64, days: bool) -> String {
+    let secs = secs.max(0);
+    let (minutes, seconds) = ((secs % 3600) / 60, secs % 60);
+    if days {
+        format!(
+            "{}d {:02}h {minutes:02}m {seconds:02}s",
+            secs / 86_400,
+            (secs % 86_400) / 3600
+        )
+    } else {
+        format!("{}h {minutes:02}m {seconds:02}s", secs / 3600)
+    }
+}
+
+/// How much of a clock time to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockStyle {
+    /// "2:41:07 PM"
+    Seconds,
+    /// "3:40 PM"
+    Minutes,
+    /// "Mon 9:00 AM"
+    Weekday,
+}
+
+/// An epoch time in milliseconds as a local clock time.
+pub fn format_clock(ms: i64, style: ClockStyle) -> String {
+    format_clock_in(ms, style, &chrono::Local)
+}
+
+/// `format_clock` in time zone `zone`; empty for a time out of range.
+pub fn format_clock_in<Z: TimeZone>(ms: i64, style: ClockStyle, zone: &Z) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
+    let Some(time) = DateTime::from_timestamp_millis(ms) else {
+        return String::new();
+    };
+    let pattern = match style {
+        ClockStyle::Seconds => "%-I:%M:%S %p",
+        ClockStyle::Minutes => "%-I:%M %p",
+        ClockStyle::Weekday => "%a %-I:%M %p",
+    };
+    time.with_timezone(zone).format(pattern).to_string()
+}
+
 #[cfg(test)]
 // A part found once has a list of one span, so `vec![4..16]` is the intended value.
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
-    use crate::state::TurnKind;
+    use crate::state::{CacheState, TurnKind};
     use tandem_core::chat::{
         ChangeSet, ChangeSetStatus, ChatItem, ChatTask, FileChange, ItemKind, Plan, PlanStep,
         TakeoverScope,
@@ -1640,5 +1777,161 @@ mod tests {
                 "{text:?} became {shown:?}"
             );
         }
+    }
+
+    // ----- Usage rings -----
+
+    fn cache(at_ms: i64, ttl_secs: Option<u32>) -> CacheState {
+        CacheState { at_ms, ttl_secs }
+    }
+
+    #[test]
+    fn the_cache_is_unknown_before_a_response_and_cold_without_cache_tokens() {
+        assert_eq!(cache_status(None, 1_000), CacheView::Unknown);
+        assert_eq!(cache_status(Some(&cache(0, None)), 1_000), CacheView::Cold);
+    }
+
+    #[test]
+    fn a_warm_cache_counts_down_like_the_status_line() {
+        let five_minutes = cache(1_000_000, Some(300));
+        assert_eq!(
+            cache_status(Some(&five_minutes), 1_000_000),
+            CacheView::Warm {
+                left_s: 300,
+                expires_at_ms: 1_300_000,
+                pct_elapsed: 0,
+                ttl_secs: 300,
+            }
+        );
+        assert_eq!(
+            cache_status(Some(&five_minutes), 1_000_500),
+            CacheView::Warm {
+                left_s: 299,
+                expires_at_ms: 1_300_000,
+                pct_elapsed: 0,
+                ttl_secs: 300,
+            },
+            "half a second in, 4:59 is left"
+        );
+        assert_eq!(
+            cache_status(Some(&five_minutes), 1_150_000),
+            CacheView::Warm {
+                left_s: 150,
+                expires_at_ms: 1_300_000,
+                pct_elapsed: 50,
+                ttl_secs: 300,
+            }
+        );
+        assert!(matches!(
+            cache_status(Some(&five_minutes), 1_299_999),
+            CacheView::Warm {
+                left_s: 0,
+                pct_elapsed: 100,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_cache_goes_cold_once_its_ttl_has_passed() {
+        let hour = cache(0, Some(3600));
+        assert!(matches!(
+            cache_status(Some(&hour), 3_599_999),
+            CacheView::Warm { .. }
+        ));
+        assert_eq!(cache_status(Some(&hour), 3_600_000), CacheView::Cold);
+        assert_eq!(cache_status(Some(&hour), 9_000_000), CacheView::Cold);
+    }
+
+    #[test]
+    fn a_cache_stamped_in_the_future_counts_as_just_written() {
+        assert!(matches!(
+            cache_status(Some(&cache(5_000, Some(300))), 4_000),
+            CacheView::Warm {
+                left_s: 301,
+                pct_elapsed: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn limit_levels_turn_yellow_at_50_and_red_at_80() {
+        for (pct, level) in [
+            (0.0, LimitLevel::Ok),
+            (49.4, LimitLevel::Ok),
+            (49.5, LimitLevel::Warn),
+            (50.0, LimitLevel::Warn),
+            (79.0, LimitLevel::Warn),
+            (79.5, LimitLevel::Crit),
+            (80.0, LimitLevel::Crit),
+            (140.0, LimitLevel::Crit),
+            (-3.0, LimitLevel::Ok),
+            (f64::NAN, LimitLevel::Ok),
+        ] {
+            assert_eq!(limit_color_level(pct), level, "{pct}");
+        }
+    }
+
+    #[test]
+    fn token_counts_use_the_status_line_units() {
+        for (count, text) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1k"),
+            (1049, "1k"),
+            (1050, "1.1k"),
+            (84_210, "84.2k"),
+            (200_000, "200k"),
+            (999_999, "1000k"),
+            (1_000_000, "1M"),
+            (1_050_000, "1.1M"),
+            (12_345_678, "12.3M"),
+        ] {
+            assert_eq!(format_tokens(count), text, "{count}");
+        }
+    }
+
+    #[test]
+    fn countdowns_pad_minutes_and_seconds_and_optionally_show_days() {
+        assert_eq!(format_countdown(4 * 3600 + 5 * 60 + 6, false), "4h 05m 06s");
+        assert_eq!(format_countdown(27 * 3600, false), "27h 00m 00s");
+        assert_eq!(
+            format_countdown(3 * 86_400 + 4 * 3600 + 5 * 60 + 6, true),
+            "3d 04h 05m 06s"
+        );
+        assert_eq!(format_countdown(59, true), "0d 00h 00m 59s");
+        assert_eq!(format_countdown(-5, false), "0h 00m 00s");
+    }
+
+    #[test]
+    fn clock_times_read_like_the_status_line() {
+        // 2026-11-16 was a Monday.
+        let at = |hour: i64, minute: i64, second: i64| {
+            1_794_787_200_000 + ((hour * 60 + minute) * 60 + second) * 1000
+        };
+        let utc = chrono::Utc;
+        assert_eq!(
+            format_clock_in(at(14, 41, 7), ClockStyle::Seconds, &utc),
+            "2:41:07 PM"
+        );
+        assert_eq!(
+            format_clock_in(at(15, 40, 59), ClockStyle::Minutes, &utc),
+            "3:40 PM"
+        );
+        assert_eq!(
+            format_clock_in(at(9, 0, 0), ClockStyle::Weekday, &utc),
+            "Mon 9:00 AM"
+        );
+        assert_eq!(
+            format_clock_in(at(0, 5, 0), ClockStyle::Minutes, &utc),
+            "12:05 AM"
+        );
+        let madrid = chrono::FixedOffset::east_opt(3600).unwrap();
+        assert_eq!(
+            format_clock_in(at(23, 30, 0), ClockStyle::Weekday, &madrid),
+            "Tue 12:30 AM"
+        );
+        assert_eq!(format_clock_in(i64::MAX, ClockStyle::Minutes, &utc), "");
     }
 }

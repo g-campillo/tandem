@@ -2,12 +2,31 @@
 //! is tested against (`helper/test/fixtures/contract.jsonl`).
 
 use serde_json::{Value, json};
-use tandem_claude::protocol::{self, Event, Incoming, Outgoing};
+use tandem_claude::protocol::{self, Event, Incoming, Outgoing, ProgressState, WireLimit};
+use tandem_core::chat::ToolDetail;
 
 const CONTRACT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/helper/test/fixtures/contract.jsonl"
 ));
+
+/// The fixture's `<ms>` placeholder, which stands for any epoch time in milliseconds.
+const TIME: i64 = 1_795_029_954_484;
+
+/// `value` with every `"<ms>"` placeholder replaced by `TIME`.
+fn with_times(value: Value) -> Value {
+    match value {
+        Value::String(text) if text == "<ms>" => json!(TIME),
+        Value::Array(items) => Value::Array(items.into_iter().map(with_times).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, with_times(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
 
 fn frames(direction: &str) -> Vec<Value> {
     CONTRACT
@@ -15,7 +34,7 @@ fn frames(direction: &str) -> Vec<Value> {
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str::<Value>(line).expect("fixture line is JSON"))
         .filter(|entry| entry["dir"] == direction)
-        .map(|entry| entry["frame"].clone())
+        .map(|entry| with_times(entry["frame"].clone()))
         .collect()
 }
 
@@ -86,6 +105,68 @@ fn helper_frames_carry_the_expected_values() {
             error: None
         })
     )));
+}
+
+#[test]
+fn tool_calls_progress_and_usage_carry_the_expected_values() {
+    let events: Vec<Event> = frames("from_helper")
+        .iter()
+        .filter_map(
+            |frame| match protocol::decode(&serde_json::to_vec(frame).unwrap()).unwrap() {
+                Incoming::Event(event) => Some(event),
+                _ => None,
+            },
+        )
+        .collect();
+    assert!(events.contains(&Event::Activity {
+        kind: "read".into(),
+        label: "src/cli.rs".into(),
+        id: Some("toolu_r".into()),
+        tool: Some("Read".into()),
+        parent: Some("toolu_a".into()),
+        detail: Some(ToolDetail::Read {
+            path: "src/cli.rs".into(),
+            offset: Some(1),
+            limit: Some(20),
+            truncated: false,
+        }),
+    }));
+    assert!(events.contains(&Event::ToolResult {
+        id: "toolu_b".into(),
+        output: "test result: FAILED".into(),
+        is_error: true,
+        truncated: false,
+    }));
+    assert!(events.contains(&Event::Progress {
+        state: ProgressState::Tool,
+        tool: Some("Bash".into()),
+    }));
+    assert!(events.contains(&Event::Progress {
+        state: ProgressState::Compacting,
+        tool: None,
+    }));
+    assert!(events.contains(&Event::Cache {
+        at_ms: Some(TIME),
+        ttl: Some("1h".into()),
+    }));
+    assert!(events.contains(&Event::Limits {
+        five_hour: Some(WireLimit {
+            pct: 42.0,
+            resets_at: Some(1_763_480_000),
+        }),
+        seven_day: None,
+        scoped: Vec::new(),
+        source: Some("rate_limit_event".into()),
+    }));
+    assert!(events.contains(&Event::UsageContext {
+        used: Some(5345),
+        max: Some(200_000),
+        percent: Some(2.7),
+        model: Some("claude-opus-5-5".into()),
+    }));
+    assert!(events.contains(&Event::SessionInfo {
+        model: Some("claude-opus-5-5".into()),
+    }));
 }
 
 #[test]
