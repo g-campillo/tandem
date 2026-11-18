@@ -329,6 +329,8 @@ impl Workspace {
             // edges; the row reaches back to just inside the border, so its fill (the
             // block's) hides the code that runs under it and the toolkit's grey backdrop,
             // and it is as high as the first line of code, so the button sits on that line.
+            // Its left padding keeps a clear gap between the code cut off under it and the
+            // label, so the two do not read as one line.
             let reach = window.rem_size() * 0.5 - px(1.);
             div()
                 .flex()
@@ -340,7 +342,7 @@ impl Workspace {
                 .pt(px(BLOCK_PAD_Y))
                 .pr(reach)
                 .pb(px(2.))
-                .pl(px(6.))
+                .pl(px(12.))
                 .h(px(BLOCK_PAD_Y + line + 2.))
                 .rounded_tr(px(RADIUS_CONTROL - 1.))
                 .rounded_bl(px(RADIUS_CONTROL - 1.))
