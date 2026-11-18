@@ -30,7 +30,7 @@ Tandem keeps its state (open tabs, drafts, chat tasks) in `~/Library/Application
 2. **Plan.** Claude proposes a plan card: the goal, the "done when" criteria, and small numbered steps, each one file to create, one edit, or one command. Ask for changes until it is right, then choose **I'll write it** or **You do it**.
 3. **Build.** The active step is pinned above the composer with guidance: what to do, why, where, and code or pseudocode you can copy. Point at a part of the code to see what it does. Write it, then press **Check my work** (⌥⌘C). A pass moves on to the next step.
 4. **Hand over when you want.** **Do it for me** lets Claude do the active step; **Build the rest for me** lets it do every remaining step.
-5. **Done.** After the last step, Claude checks the task against its "done when" criteria. When they are met, the task is complete.
+5. **Done.** After the last step, Claude checks the task against its "done when" criteria. When they are met, a **Task complete** card shows the goal and what the task took. In a git project it offers **Commit** and **Commit & push**: Claude reviews the changes, writes the message following the repository's conventions and your `CLAUDE.md`, and runs git, asking first as your Permissions setting says. **Close task** marks the task closed and keeps its chat open.
 
 ## Editor commands
 
@@ -66,7 +66,7 @@ Vue files are highlighted with the HTML grammar.
 
 ## Look and fonts
 
-Settings (⌘,) → **Appearance** has a window opacity slider (30–100%; it fades the whole window, text included, so you can see what is behind it) and a blur strength slider for what shows through (0 turns the blur off). Settings → **Fonts** sets the font and size of the editor, the terminal, the chat and the file explorer, with ligatures for the code fonts. The defaults are FiraCode Nerd Font for code and the system font for text; a font that is not installed is replaced by Menlo or the system font. Everything applies to all projects.
+Settings (⌘,) opens in a resizable window of its own: a search box and the pages (**Claude**, **Appearance**, **Fonts**, **Editor**, **Language tools**, **About**) on the left, and the open page's settings in cards, one per row, on the right. **Appearance** has a window opacity slider (30–100%; it fades the whole window, text included, so you can see what is behind it) and a blur strength slider for what shows through (0 turns the blur off). **Fonts** starts with a card of two defaults, a text and a code font (the system font and FiraCode Nerd Font, both 13 px with ligatures), then has a card for each area: the interface, the editor, the terminal, chat text, chat code and the file explorer. Each area follows one of the defaults unless you set its own font, size or ligatures; the first entry of each of its menus, such as `Default (13 px)`, follows the default again, and so does **Use Defaults** under its card. A font that is not installed is replaced by Menlo or the system font. Everything applies to all projects.
 
 ## Help levels
 

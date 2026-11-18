@@ -1,0 +1,938 @@
+use super::*;
+use tandem_core::chat::{CheckResult, EditChange};
+
+fn item(id: i64, kind: ItemKind) -> ChatItem {
+    ChatItem {
+        id,
+        created_at_ms: id * 1000,
+        kind,
+    }
+}
+
+fn user(text: &str) -> ItemKind {
+    ItemKind::User { text: text.into() }
+}
+
+fn reply(text: &str) -> ItemKind {
+    ItemKind::Assistant { text: text.into() }
+}
+
+fn notice(text: &str) -> ItemKind {
+    ItemKind::Notice { text: text.into() }
+}
+
+/// A tool call with `id`, made by the subagent call `parent` when given.
+fn call(
+    id: &str,
+    parent: Option<&str>,
+    detail: Option<ToolDetail>,
+    result: Option<ToolResult>,
+) -> ItemKind {
+    ItemKind::Activity {
+        kind: ActivityKind::Tool,
+        label: "x".into(),
+        id: Some(id.into()),
+        tool: Some("Bash".into()),
+        parent: parent.map(str::to_owned),
+        detail,
+        result,
+    }
+}
+
+fn ok(output: &str) -> Option<ToolResult> {
+    Some(ToolResult {
+        output: output.into(),
+        is_error: false,
+        truncated: false,
+    })
+}
+
+fn failed(output: &str) -> Option<ToolResult> {
+    Some(ToolResult {
+        output: output.into(),
+        is_error: true,
+        truncated: false,
+    })
+}
+
+fn agent(description: &str) -> Option<ToolDetail> {
+    Some(ToolDetail::Agent {
+        description: description.into(),
+        subagent_type: Some("explorer".into()),
+        truncated: false,
+    })
+}
+
+#[test]
+fn an_item_is_in_the_running_turn_when_made_after_it_started() {
+    let made = item(5, reply("hi"));
+    assert!(in_running_turn(&made, Some(5000)));
+    assert!(in_running_turn(&made, Some(4000)));
+    assert!(!in_running_turn(&made, Some(6000)));
+    assert!(!in_running_turn(&made, None));
+}
+
+#[test]
+fn tool_dots_follow_the_result_and_the_turn() {
+    let running = call("t1", None, None, None);
+    assert_eq!(dot_state(&running, true), DotState::Working);
+    assert_eq!(dot_state(&running, false), DotState::Stopped);
+    let done = call("t1", None, None, ok("fine"));
+    assert_eq!(dot_state(&done, true), DotState::Done);
+    assert_eq!(dot_state(&done, false), DotState::Done);
+    let error = call("t1", None, None, failed("no such file"));
+    assert_eq!(dot_state(&error, true), DotState::Failed);
+    assert_eq!(dot_state(&error, false), DotState::Failed);
+}
+
+#[test]
+fn old_history_tool_calls_get_a_plain_dot() {
+    let old = ItemKind::activity(ActivityKind::Read, "src/cli.rs");
+    assert_eq!(dot_state(&old, false), DotState::Plain);
+    assert_eq!(dot_state(&old, true), DotState::Plain);
+}
+
+#[test]
+fn text_cards_and_notices_have_fixed_dots() {
+    assert_eq!(dot_state(&reply("hi"), true), DotState::Plain);
+    assert_eq!(dot_state(&notice("Stopped."), false), DotState::Stopped);
+    let check = |passed| ItemKind::Check {
+        result: CheckResult {
+            step: Some(0),
+            passed,
+            explanation: String::new(),
+            findings: Vec::new(),
+        },
+    };
+    assert_eq!(dot_state(&check(true), false), DotState::Done);
+    assert_eq!(dot_state(&check(false), false), DotState::Plain);
+    let changes = ItemKind::Changes {
+        change_set: "c".into(),
+    };
+    assert_eq!(dot_state(&changes, true), DotState::Plain);
+}
+
+#[test]
+fn a_permission_dot_waits_then_shows_the_answer() {
+    let permission = |allowed| ItemKind::Permission {
+        title: "Run a command?".into(),
+        detail: String::new(),
+        command: None,
+        allowed,
+    };
+    assert_eq!(dot_state(&permission(None), true), DotState::Working);
+    assert_eq!(dot_state(&permission(None), false), DotState::Stopped);
+    assert_eq!(dot_state(&permission(Some(true)), false), DotState::Done);
+    assert_eq!(
+        dot_state(&permission(Some(false)), false),
+        DotState::Stopped
+    );
+}
+
+fn gutter(header: bool, line_above: bool, line_below: bool) -> Gutter {
+    Gutter {
+        header,
+        line_above,
+        line_below,
+    }
+}
+
+fn claude(item: usize, gutter: Gutter) -> Row {
+    Row::Claude {
+        item,
+        nested: Vec::new(),
+        gutter,
+    }
+}
+
+#[test]
+fn the_timeline_puts_the_user_apart_and_heads_each_run_of_claude() {
+    let items = [
+        item(1, user("Add a flag")),
+        item(2, reply("Looking.")),
+        item(3, call("t1", None, None, ok(""))),
+        item(4, reply("Done.")),
+        item(5, user("Thanks")),
+        item(6, notice("Stopped.")),
+    ];
+    assert_eq!(
+        timeline(&items, false, false),
+        [
+            Row::You(0),
+            claude(1, gutter(true, false, true)),
+            claude(2, gutter(false, true, true)),
+            claude(3, gutter(false, true, false)),
+            Row::You(4),
+            claude(5, gutter(true, false, false)),
+        ]
+    );
+}
+
+#[test]
+fn the_timeline_starts_with_claude_when_claude_speaks_first() {
+    let items = [item(1, reply("Hello.")), item(2, reply("More."))];
+    assert_eq!(
+        timeline(&items, false, false),
+        [
+            claude(0, gutter(true, false, true)),
+            claude(1, gutter(false, true, false)),
+        ]
+    );
+    assert!(timeline(&[], false, false).is_empty());
+}
+
+#[test]
+fn streaming_text_and_the_working_row_close_the_last_run() {
+    let items = [item(1, user("Go")), item(2, call("t1", None, None, None))];
+    assert_eq!(
+        timeline(&items, true, true),
+        [
+            Row::You(0),
+            claude(1, gutter(true, false, true)),
+            Row::Streaming(gutter(false, true, true)),
+            Row::Working(gutter(false, true, false)),
+        ]
+    );
+    // Right after the user's message, the working row starts Claude's run.
+    assert_eq!(
+        timeline(&items[..1], false, true),
+        [Row::You(0), Row::Working(gutter(true, false, false))]
+    );
+    assert_eq!(
+        timeline(&[], true, false),
+        [Row::Streaming(gutter(true, false, false))]
+    );
+}
+
+#[test]
+fn subagent_calls_nest_under_their_agent_call() {
+    let items = [
+        item(1, user("Explore")),
+        item(2, call("a1", None, agent("Find the loader"), None)),
+        item(3, call("t1", Some("a1"), None, ok(""))),
+        item(4, reply("Still here.")),
+        item(5, call("t2", Some("a1"), None, ok(""))),
+        // A call of a subagent the chat never showed stays on its own row.
+        item(6, call("t3", Some("gone"), None, ok(""))),
+    ];
+    assert_eq!(
+        timeline(&items, false, false),
+        [
+            Row::You(0),
+            Row::Claude {
+                item: 1,
+                nested: vec![2, 4],
+                gutter: gutter(true, false, true),
+            },
+            claude(3, gutter(false, true, true)),
+            claude(5, gutter(false, true, false)),
+        ]
+    );
+}
+
+#[test]
+fn calls_of_a_nested_agent_nest_under_the_outer_agent() {
+    let items = [
+        item(1, call("a1", None, agent("Outer"), None)),
+        item(2, call("a2", Some("a1"), agent("Inner"), None)),
+        item(3, call("t1", Some("a2"), None, None)),
+    ];
+    assert_eq!(
+        timeline(&items, false, false),
+        [Row::Claude {
+            item: 0,
+            nested: vec![1, 2],
+            gutter: gutter(true, false, false),
+        }]
+    );
+}
+
+#[test]
+fn nested_rows_are_joined_by_lines_without_a_header() {
+    assert_eq!(nested_gutter(0, 1), gutter(false, false, false));
+    assert_eq!(nested_gutter(0, 3), gutter(false, false, true));
+    assert_eq!(nested_gutter(1, 3), gutter(false, true, true));
+    assert_eq!(nested_gutter(2, 3), gutter(false, true, false));
+}
+
+#[test]
+fn fold_shows_the_first_lines_until_expanded() {
+    // Short enough: everything, no toggle.
+    assert_eq!(fold(&[5], &[8], false), (vec![5], None));
+    // One line over the limit is shown rather than hidden behind a toggle.
+    assert_eq!(fold(&[9], &[8], false), (vec![9], None));
+    assert_eq!(
+        fold(&[20], &[8], false),
+        (vec![8], Some(FoldToggle::More(12)))
+    );
+    assert_eq!(fold(&[20], &[8], true), (vec![20], Some(FoldToggle::Less)));
+    assert_eq!(fold(&[9], &[8], true), (vec![9], None));
+}
+
+#[test]
+fn fold_counts_the_hidden_lines_of_every_part() {
+    assert_eq!(
+        fold(&[2, 30], &[12, 8], false),
+        (vec![2, 8], Some(FoldToggle::More(22)))
+    );
+    assert_eq!(
+        fold(&[20, 30], &[12, 8], false),
+        (vec![12, 8], Some(FoldToggle::More(30)))
+    );
+    assert_eq!(
+        fold(&[20, 3], &[12, 8], true),
+        (vec![20, 3], Some(FoldToggle::Less))
+    );
+    assert_eq!(fold(&[], &[], false), (vec![], None));
+}
+
+#[test]
+fn fold_labels_read_plainly() {
+    assert_eq!(fold_label(FoldToggle::More(1)), "Show 1 more line");
+    assert_eq!(fold_label(FoldToggle::More(12)), "Show 12 more lines");
+    assert_eq!(fold_label(FoldToggle::Less), "Show less");
+}
+
+fn lines(diff: &[DiffLine]) -> Vec<String> {
+    diff.iter()
+        .map(|line| {
+            let sign = match line.sign {
+                DiffSign::Same => ' ',
+                DiffSign::Removed => '-',
+                DiffSign::Added => '+',
+                DiffSign::Gap => '~',
+            };
+            format!("{sign}{}", line.text)
+        })
+        .collect()
+}
+
+#[test]
+fn line_diff_keeps_shared_lines_and_shows_removals_before_additions() {
+    let old = "fn main() {\n    let x = 1;\n    run(x);\n}";
+    let new = "fn main() {\n    let x = 2;\n    let y = 3;\n    run(x);\n}";
+    let diff = line_diff(old, new);
+    assert_eq!(
+        lines(&diff),
+        [
+            " fn main() {",
+            "-    let x = 1;",
+            "+    let x = 2;",
+            "+    let y = 3;",
+            "     run(x);",
+            " }",
+        ]
+    );
+    assert_eq!(diff_counts(&diff), (2, 1));
+}
+
+#[test]
+fn line_diff_handles_empty_sides_and_equal_texts() {
+    assert_eq!(lines(&line_diff("", "a\nb")), ["+a", "+b"]);
+    assert_eq!(lines(&line_diff("a\nb\n", "")), ["-a", "-b"]);
+    assert_eq!(lines(&line_diff("a\nb", "a\nb")), [" a", " b"]);
+    assert!(line_diff("", "").is_empty());
+    assert_eq!(diff_counts(&line_diff("a\nb", "a\nb")), (0, 0));
+}
+
+#[test]
+fn line_diff_finds_the_longest_shared_lines_in_the_middle() {
+    let old = "a\nb\nc\nd\ne";
+    let new = "a\nc\nx\ne";
+    assert_eq!(
+        lines(&line_diff(old, new)),
+        [" a", "-b", " c", "-d", "+x", " e"]
+    );
+}
+
+#[test]
+fn line_diff_of_huge_texts_replaces_the_changed_middle_whole() {
+    let old: String = (0..1200).map(|n| format!("old {n}\n")).collect();
+    let new: String = (0..1200).map(|n| format!("new {n}\n")).collect();
+    let diff = line_diff(&format!("top\n{old}end"), &format!("top\n{new}end"));
+    assert_eq!(diff.len(), 2402);
+    assert_eq!(diff[0].sign, DiffSign::Same);
+    assert!(
+        diff[1..1201]
+            .iter()
+            .all(|line| line.sign == DiffSign::Removed)
+    );
+    assert!(
+        diff[1201..2401]
+            .iter()
+            .all(|line| line.sign == DiffSign::Added)
+    );
+    assert_eq!(diff[2401].text, "end");
+}
+
+#[test]
+fn plain_output_drops_terminal_codes_and_overwritten_text() {
+    assert_eq!(plain_output("\u{1b}[1;32mok\u{1b}[0m test\n"), "ok test");
+    assert_eq!(
+        plain_output("\u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{7} done"),
+        "link done"
+    );
+    assert_eq!(plain_output("10%\r50%\r100%\ndone\n\n"), "100%\ndone");
+    assert_eq!(plain_output("a\r\nb"), "a\nb");
+    assert_eq!(plain_output("\u{1b}(Bplain"), "plain");
+    assert_eq!(plain_output(""), "");
+}
+
+#[test]
+fn code_text_joins_lines_and_expands_tabs() {
+    let code = code_text(["fn a() {", "\tb();", "}"]);
+    assert_eq!(code.text, "fn a() {\n    b();\n}");
+    assert_eq!(code.lines, [0..8, 9..17, 18..19]);
+    assert_eq!(code_text([]), CodeText::default());
+    let blank = code_text(["", "x"]);
+    assert_eq!(blank.text, "\nx");
+    assert_eq!(blank.lines, [0..0, 1..2]);
+}
+
+#[test]
+fn split_runs_cuts_runs_at_line_ends() {
+    // "ab\ncde\nf": lines 0..2, 3..6, 7..8.
+    let line_ranges = [0..2, 3..6, 7..8];
+    let runs = [(1..4, 'a'), (5..8, 'b')];
+    assert_eq!(
+        split_runs(&runs, &line_ranges),
+        [
+            vec![(1..2, 'a')],
+            vec![(0..1, 'a'), (2..3, 'b')],
+            vec![(0..1, 'b')]
+        ]
+    );
+    assert_eq!(
+        split_runs::<char>(&[], &line_ranges),
+        [vec![], vec![], vec![]]
+    );
+}
+
+#[test]
+fn read_range_names_the_lines_read() {
+    assert_eq!(read_range(None, None), None);
+    assert_eq!(read_range(Some(10), Some(20)), Some("lines 10–29".into()));
+    assert_eq!(read_range(Some(10), None), Some("from line 10".into()));
+    assert_eq!(read_range(None, Some(50)), Some("lines 1–50".into()));
+    assert_eq!(read_range(Some(0), Some(5)), Some("lines 1–5".into()));
+    assert_eq!(read_range(Some(7), Some(1)), Some("line 7".into()));
+}
+
+#[test]
+fn counted_says_one_or_many() {
+    assert_eq!(counted(0, "tool call"), "0 tool calls");
+    assert_eq!(counted(1, "tool call"), "1 tool call");
+    assert_eq!(counted(3, "file"), "3 files");
+}
+
+#[test]
+fn todo_marks_show_each_status() {
+    assert_eq!(todo_mark("pending"), "☐");
+    assert_eq!(todo_mark("in_progress"), "◐");
+    assert_eq!(todo_mark("completed"), "☑");
+    assert_eq!(todo_mark("something new"), "☐");
+}
+
+#[test]
+fn search_results_are_the_hits_relative_to_the_project() {
+    let output = "Found 2 files\n/work/app/src/a.rs\n/work/app/src/b.rs\n";
+    assert_eq!(
+        search_results(output, "/work/app"),
+        ["src/a.rs", "src/b.rs"]
+    );
+    assert_eq!(
+        search_count(SearchKind::Grep, output),
+        Some("2 files".into())
+    );
+
+    let one = "Found 1 file\n/work/app/a.rs";
+    assert_eq!(search_count(SearchKind::Grep, one), Some("1 file".into()));
+
+    let content = "/work/app/src/a.rs:12:let x = 1;\n/work/app/src/b.rs:3:let y;\n";
+    assert_eq!(
+        search_results(content, "/work/app/"),
+        ["src/a.rs:12:let x = 1;", "src/b.rs:3:let y;"]
+    );
+    assert_eq!(
+        search_count(SearchKind::Grep, content),
+        Some("2 lines".into())
+    );
+
+    let glob = "/work/app/a.rs\n/work/app/b.rs\n/work/app/c.rs\n(Results are truncated. Consider using a more specific path or pattern.)";
+    assert_eq!(search_results(glob, "/work/app"), ["a.rs", "b.rs", "c.rs"]);
+    assert_eq!(search_count(SearchKind::Glob, glob), Some("3 files".into()));
+
+    assert!(search_results("No files found", "/work/app").is_empty());
+    assert_eq!(
+        search_count(SearchKind::Glob, "No files found"),
+        Some("No matches".into())
+    );
+    assert_eq!(
+        search_count(SearchKind::Grep, "No matches found"),
+        Some("No matches".into())
+    );
+    assert_eq!(search_count(SearchKind::Glob, ""), None);
+    // A path outside the project stays whole; a sibling folder is not cut.
+    assert_eq!(
+        search_results("/work/app2/x.rs\n/other/y.rs", "/work/app"),
+        ["/work/app2/x.rs", "/other/y.rs"]
+    );
+}
+
+fn view(detail: ToolDetail, result: Option<ToolResult>) -> ToolView {
+    tool_view(
+        ActivityKind::Tool,
+        "label",
+        Some("Tool"),
+        Some(&detail),
+        result.as_ref(),
+        "/work/app",
+    )
+}
+
+fn summary(title: &str, subject: Option<&str>, note: Option<&str>) -> ToolSummary {
+    ToolSummary {
+        title: title.into(),
+        subject: subject.map(str::to_owned),
+        note: note.map(str::to_owned),
+        counts: None,
+    }
+}
+
+#[test]
+fn a_bash_call_shows_its_description_command_and_plain_output() {
+    let bash = ToolDetail::Bash {
+        command: "cargo test".into(),
+        description: Some("Run the tests".into()),
+        truncated: false,
+    };
+    assert_eq!(
+        view(bash.clone(), None),
+        ToolView {
+            summary: summary("Bash", None, Some("Run the tests")),
+            body: ToolBody::Command {
+                command: "cargo test".into(),
+                output: None,
+                failed: false,
+            },
+            error: None,
+        }
+    );
+    let ran = view(bash.clone(), failed("\u{1b}[31merror\u{1b}[0m: 2 failed\n"));
+    assert_eq!(
+        ran.body,
+        ToolBody::Command {
+            command: "cargo test".into(),
+            output: Some("error: 2 failed".into()),
+            failed: true,
+        }
+    );
+    // Bash shows its own error in the output, not a second time.
+    assert_eq!(ran.error, None);
+    let quiet = view(bash, ok(""));
+    assert_eq!(
+        quiet.body,
+        ToolBody::Command {
+            command: "cargo test".into(),
+            output: None,
+            failed: false,
+        }
+    );
+    let undescribed = view(
+        ToolDetail::Bash {
+            command: "ls".into(),
+            description: Some("  ".into()),
+            truncated: false,
+        },
+        None,
+    );
+    assert_eq!(undescribed.summary, summary("Bash", None, None));
+}
+
+#[test]
+fn an_edit_shows_its_path_line_counts_and_diff() {
+    let edit = ToolDetail::Edit {
+        path: "src/cli.rs".into(),
+        old: "let x = 1;".into(),
+        new: "let x = 2;\nlet y = 3;".into(),
+        replace_all: false,
+        truncated: false,
+    };
+    let shown = view(edit, ok("The file was updated."));
+    assert_eq!(
+        shown.summary,
+        ToolSummary {
+            title: "Edit".into(),
+            subject: Some("src/cli.rs".into()),
+            note: None,
+            counts: Some((2, 1)),
+        }
+    );
+    assert_eq!(
+        shown.body,
+        ToolBody::Diff {
+            lines: line_diff("let x = 1;", "let x = 2;\nlet y = 3;"),
+            grammar: Some("rust"),
+        }
+    );
+    assert_eq!(shown.error, None);
+
+    let everywhere = view(
+        ToolDetail::Edit {
+            path: "notes.txt".into(),
+            old: "a".into(),
+            new: "b".into(),
+            replace_all: true,
+            truncated: false,
+        },
+        failed("String not found"),
+    );
+    assert_eq!(everywhere.summary.note.as_deref(), Some("every occurrence"));
+    assert_eq!(
+        everywhere.body,
+        ToolBody::Diff {
+            lines: line_diff("a", "b"),
+            grammar: None,
+        }
+    );
+    assert_eq!(everywhere.error.as_deref(), Some("String not found"));
+}
+
+#[test]
+fn a_multi_edit_joins_its_edits_with_gaps() {
+    let edits = ToolDetail::MultiEdit {
+        path: "src/a.ts".into(),
+        edits: vec![
+            EditChange {
+                old: "a".into(),
+                new: "b".into(),
+            },
+            EditChange {
+                old: "c\nd".into(),
+                new: "c".into(),
+            },
+        ],
+        truncated: false,
+    };
+    let shown = view(edits, None);
+    assert_eq!(shown.summary.title, "Edit");
+    assert_eq!(shown.summary.note.as_deref(), Some("2 edits"));
+    assert_eq!(shown.summary.counts, Some((1, 2)));
+    let ToolBody::Diff {
+        lines: diff,
+        grammar,
+    } = shown.body
+    else {
+        panic!("not a diff");
+    };
+    assert_eq!(grammar, Some("typescript"));
+    assert_eq!(lines(&diff), ["-a", "+b", "~", " c", "-d"]);
+}
+
+#[test]
+fn a_write_shows_its_path_line_count_and_text() {
+    let write = ToolDetail::Write {
+        path: "src/main.py".into(),
+        content: "def f():\n    return 1\n".into(),
+        truncated: false,
+    };
+    assert_eq!(
+        view(write, None),
+        ToolView {
+            summary: summary("Write", Some("src/main.py"), Some("2 lines")),
+            body: ToolBody::File {
+                text: "def f():\n    return 1\n".into(),
+                grammar: Some("python"),
+            },
+            error: None,
+        }
+    );
+    let one = view(
+        ToolDetail::Write {
+            path: "a".into(),
+            content: "x".into(),
+            truncated: false,
+        },
+        None,
+    );
+    assert_eq!(one.summary.note.as_deref(), Some("1 line"));
+}
+
+#[test]
+fn a_read_is_one_line_with_its_range() {
+    let read = |offset, limit| ToolDetail::Read {
+        path: "src/lib.rs".into(),
+        offset,
+        limit,
+        truncated: false,
+    };
+    assert_eq!(
+        view(read(None, None), ok("1\tuse x;")),
+        ToolView {
+            summary: summary("Read", Some("src/lib.rs"), None),
+            body: ToolBody::None,
+            error: None,
+        }
+    );
+    assert_eq!(
+        view(read(Some(3), Some(4)), None).summary.note.as_deref(),
+        Some("lines 3–6")
+    );
+    let missing = view(read(None, None), failed("File does not exist."));
+    assert_eq!(missing.error.as_deref(), Some("File does not exist."));
+}
+
+#[test]
+fn errors_lose_the_tags_claude_code_wraps_them_in() {
+    let read = ToolDetail::Read {
+        path: "src/lib.rs".into(),
+        offset: None,
+        limit: None,
+        truncated: false,
+    };
+    let tagged = view(
+        read,
+        failed("<tool_use_error>String to replace not found in file.\nString: x</tool_use_error>"),
+    );
+    assert_eq!(
+        tagged.error.as_deref(),
+        Some("String to replace not found in file.\nString: x")
+    );
+    let bash = ToolDetail::Bash {
+        command: "false".into(),
+        description: None,
+        truncated: false,
+    };
+    assert_eq!(
+        view(bash, failed("<tool_use_error>Exit code 1</tool_use_error>")).body,
+        ToolBody::Command {
+            command: "false".into(),
+            output: Some("Exit code 1".into()),
+            failed: true,
+        }
+    );
+}
+
+#[test]
+fn searches_show_the_pattern_where_and_what_they_found() {
+    let grep = ToolDetail::Grep {
+        pattern: "fn main".into(),
+        path: Some("src".into()),
+        glob: None,
+        truncated: false,
+    };
+    assert_eq!(
+        view(grep.clone(), ok("Found 1 file\n/work/app/src/main.rs")),
+        ToolView {
+            summary: summary("Search", Some("fn main"), Some("in src · 1 file")),
+            body: ToolBody::Results(vec!["src/main.rs".into()]),
+            error: None,
+        }
+    );
+    assert_eq!(
+        view(grep, None),
+        ToolView {
+            summary: summary("Search", Some("fn main"), Some("in src")),
+            body: ToolBody::None,
+            error: None,
+        }
+    );
+    let glob = ToolDetail::Glob {
+        pattern: "**/*.rs".into(),
+        path: None,
+        truncated: false,
+    };
+    assert_eq!(
+        view(glob.clone(), ok("No files found")),
+        ToolView {
+            summary: summary("Search", Some("**/*.rs"), Some("No matches")),
+            body: ToolBody::None,
+            error: None,
+        }
+    );
+    let filtered = ToolDetail::Grep {
+        pattern: "todo".into(),
+        path: None,
+        glob: Some("*.md".into()),
+        truncated: false,
+    };
+    assert_eq!(
+        view(filtered, None).summary.note.as_deref(),
+        Some("in *.md")
+    );
+}
+
+#[test]
+fn web_calls_are_one_line() {
+    assert_eq!(
+        view(
+            ToolDetail::WebSearch {
+                query: "gpui animation".into(),
+                truncated: false,
+            },
+            ok("results")
+        ),
+        ToolView {
+            summary: summary("Web search", Some("gpui animation"), None),
+            body: ToolBody::None,
+            error: None,
+        }
+    );
+    assert_eq!(
+        view(
+            ToolDetail::WebFetch {
+                url: "https://example.com".into(),
+                prompt: Some("Summarize".into()),
+                truncated: false,
+            },
+            None
+        )
+        .summary,
+        summary("Fetch", Some("https://example.com"), None)
+    );
+}
+
+#[test]
+fn a_todo_list_counts_what_is_done() {
+    let todo = |content: &str, status: &str| TodoItem {
+        content: content.into(),
+        status: status.into(),
+    };
+    let todos = vec![
+        todo("Read the plan", "completed"),
+        todo("Write the code", "in_progress"),
+        todo("Test it", "pending"),
+    ];
+    assert_eq!(
+        view(
+            ToolDetail::TodoWrite {
+                todos: todos.clone(),
+                truncated: false,
+            },
+            None
+        ),
+        ToolView {
+            summary: summary("Todos", None, Some("1 of 3 done")),
+            body: ToolBody::Todos(todos),
+            error: None,
+        }
+    );
+}
+
+#[test]
+fn an_agent_call_shows_its_type_and_task() {
+    assert_eq!(
+        view(agent("Find the loader").unwrap(), ok("report")),
+        ToolView {
+            summary: summary("Agent", Some("explorer"), Some("Find the loader")),
+            body: ToolBody::None,
+            error: None,
+        }
+    );
+}
+
+#[test]
+fn other_tools_show_their_name_and_input_as_json() {
+    let other = tool_view(
+        ActivityKind::Tool,
+        "brain search",
+        Some("mcp__brain__brain_search"),
+        Some(&ToolDetail::Other {
+            json: "{\"query\":\"gpui\",\"k\":3}".into(),
+            truncated: false,
+        }),
+        None,
+        "/work/app",
+    );
+    assert_eq!(
+        other,
+        ToolView {
+            summary: summary("brain_search (brain)", None, None),
+            body: ToolBody::Json("{\n  \"query\": \"gpui\",\n  \"k\": 3\n}".into()),
+            error: None,
+        }
+    );
+    // JSON cut by the helper is shown as it came; no tool name falls back to the label.
+    let cut = tool_view(
+        ActivityKind::Tool,
+        "used Skill",
+        None,
+        Some(&ToolDetail::Other {
+            json: "{\"a\": \"bc".into(),
+            truncated: true,
+        }),
+        None,
+        "/work/app",
+    );
+    assert_eq!(cut.summary.title, "used Skill");
+    assert_eq!(cut.body, ToolBody::Json("{\"a\": \"bc".into()));
+}
+
+#[test]
+fn a_call_without_details_is_the_old_one_line_activity() {
+    let shown = tool_view(
+        ActivityKind::Read,
+        "src/cli.rs",
+        None,
+        None,
+        None,
+        "/work/app",
+    );
+    assert_eq!(
+        shown,
+        ToolView {
+            summary: summary("read src/cli.rs", None, None),
+            body: ToolBody::None,
+            error: None,
+        }
+    );
+}
+
+#[test]
+fn a_diff_copies_as_unified_diff_lines_with_a_hunk_mark_between_edits() {
+    let mut diff = line_diff("a\nb\nc", "a\nx\nc");
+    diff.push(DiffLine {
+        sign: DiffSign::Gap,
+        text: String::new(),
+    });
+    diff.extend(line_diff("", "new"));
+    assert_eq!(diff_text(&diff), " a\n-b\n+x\n c\n@@\n+new");
+    assert_eq!(diff_text(&[]), "");
+}
+
+#[test]
+fn the_item_cache_forgets_everything_when_another_task_shows() {
+    let mut cache = ItemCache::new(8);
+    cache.show_task(Some("a"));
+    cache.insert(1, "one", &[]);
+    cache.show_task(Some("a"));
+    assert_eq!(cache.get(1), Some(&"one"));
+    cache.show_task(Some("b"));
+    assert_eq!(cache.get(1), None);
+    cache.insert(1, "other", &[]);
+    cache.show_task(None);
+    assert_eq!(cache.get(1), None);
+}
+
+#[test]
+fn a_full_item_cache_forgets_only_what_the_task_no_longer_has() {
+    let task: Vec<ChatItem> = (1..=4).map(|id| item(id, reply("x"))).collect();
+    let mut cache = ItemCache::new(3);
+    cache.show_task(Some("a"));
+    for id in [1, 2, 9] {
+        cache.insert(id, id, &task[..2]);
+    }
+    cache.insert(3, 3, &task[..3]);
+    let kept = |cache: &ItemCache<i64>| -> Vec<i64> {
+        (1..=9).filter(|id| cache.get(*id).is_some()).collect()
+    };
+    assert_eq!(kept(&cache), [1, 2, 3], "9 left the task");
+    cache.insert(4, 4, &task);
+    assert_eq!(
+        kept(&cache),
+        [1, 2, 3, 4],
+        "the task's own calls stay, past the limit"
+    );
+    cache.clear();
+    assert_eq!(kept(&cache), Vec::<i64>::new());
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activityFor } from '../src/activity.mjs';
+import { activityFor, toolDetail, toolOutput } from '../src/activity.mjs';
 
 const cwd = '/work/project';
 
@@ -123,4 +123,227 @@ test('truncation never splits a surrogate pair', () => {
   assert.ok([...label].length <= 200);
   assert.ok(label.length <= 200);
   assert.equal(label.isWellFormed(), true);
+});
+
+// --- tool details --------------------------------------------------------------------------
+
+test('Bash detail has the command and its description', () => {
+  assert.deepEqual(toolDetail('Bash', { command: 'cargo test', description: 'Run tests' }, cwd), {
+    type: 'bash',
+    command: 'cargo test',
+    description: 'Run tests',
+  });
+  assert.deepEqual(toolDetail('Bash', { command: 'ls' }, cwd), {
+    type: 'bash',
+    command: 'ls',
+    description: null,
+  });
+});
+
+test('Edit detail has the project-relative path and both texts', () => {
+  assert.deepEqual(
+    toolDetail(
+      'Edit',
+      { file_path: '/work/project/src/main.rs', old_string: 'a', new_string: 'b', replace_all: true },
+      cwd,
+    ),
+    { type: 'edit', path: 'src/main.rs', old: 'a', new: 'b', replace_all: true },
+  );
+  assert.deepEqual(toolDetail('Edit', { file_path: '/etc/hosts' }, cwd), {
+    type: 'edit',
+    path: '/etc/hosts',
+    old: '',
+    new: '',
+    replace_all: false,
+  });
+});
+
+test('MultiEdit detail lists each edit', () => {
+  assert.deepEqual(
+    toolDetail(
+      'MultiEdit',
+      {
+        file_path: '/work/project/a.rs',
+        edits: [
+          { old_string: 'x', new_string: 'y' },
+          { old_string: 'p', new_string: 'q', replace_all: true },
+        ],
+      },
+      cwd,
+    ),
+    {
+      type: 'multi_edit',
+      path: 'a.rs',
+      edits: [
+        { old: 'x', new: 'y' },
+        { old: 'p', new: 'q' },
+      ],
+    },
+  );
+});
+
+test('Write detail has the path and content', () => {
+  assert.deepEqual(
+    toolDetail('Write', { file_path: '/work/project/tests/cli.rs', content: 'fn main() {}\n' }, cwd),
+    { type: 'write', path: 'tests/cli.rs', content: 'fn main() {}\n' },
+  );
+});
+
+test('Read detail has the path and the line window', () => {
+  assert.deepEqual(
+    toolDetail('Read', { file_path: '/work/project/src/cli.rs', offset: 10, limit: 40 }, cwd),
+    { type: 'read', path: 'src/cli.rs', offset: 10, limit: 40 },
+  );
+  assert.deepEqual(toolDetail('Read', { file_path: '/work/project/src/cli.rs' }, cwd), {
+    type: 'read',
+    path: 'src/cli.rs',
+    offset: null,
+    limit: null,
+  });
+  assert.deepEqual(
+    toolDetail('Read', { file_path: '/work/project/a', offset: 1.5, limit: '40' }, cwd),
+    { type: 'read', path: 'a', offset: null, limit: null },
+    'only whole numbers',
+  );
+});
+
+test('Grep and Glob details have the pattern and where they look', () => {
+  assert.deepEqual(
+    toolDetail('Grep', { pattern: 'fn main', path: '/work/project/src', glob: '*.rs' }, cwd),
+    { type: 'grep', pattern: 'fn main', path: 'src', glob: '*.rs' },
+  );
+  assert.deepEqual(toolDetail('Grep', { pattern: 'x' }, cwd), {
+    type: 'grep',
+    pattern: 'x',
+    path: null,
+    glob: null,
+  });
+  assert.deepEqual(toolDetail('Glob', { pattern: '**/*.rs', path: '/work/project/src' }, cwd), {
+    type: 'glob',
+    pattern: '**/*.rs',
+    path: 'src',
+  });
+});
+
+test('web details have the query, or the URL and prompt', () => {
+  assert.deepEqual(toolDetail('WebSearch', { query: 'clap derive' }, cwd), {
+    type: 'web_search',
+    query: 'clap derive',
+  });
+  assert.deepEqual(
+    toolDetail('WebFetch', { url: 'https://docs.rs/clap', prompt: 'summarise' }, cwd),
+    { type: 'web_fetch', url: 'https://docs.rs/clap', prompt: 'summarise' },
+  );
+});
+
+test('TodoWrite detail lists each todo and its status', () => {
+  assert.deepEqual(
+    toolDetail(
+      'TodoWrite',
+      {
+        todos: [
+          { content: 'Add the flag', status: 'completed', activeForm: 'Adding the flag' },
+          { content: 'Run tests', status: 'in_progress' },
+        ],
+      },
+      cwd,
+    ),
+    {
+      type: 'todo_write',
+      todos: [
+        { content: 'Add the flag', status: 'completed' },
+        { content: 'Run tests', status: 'in_progress' },
+      ],
+    },
+  );
+});
+
+test('Task and Agent details have the description and agent type', () => {
+  for (const tool of ['Task', 'Agent']) {
+    assert.deepEqual(
+      toolDetail(tool, { description: 'Find callers', subagent_type: 'explorer', prompt: 'p' }, cwd),
+      { type: 'agent', description: 'Find callers', subagent_type: 'explorer' },
+    );
+  }
+});
+
+test('any other tool shows its input as JSON', () => {
+  assert.deepEqual(toolDetail('mcp__brain__brain_search', { query: 'x', k: 3 }, cwd), {
+    type: 'other',
+    json: '{"query":"x","k":3}',
+  });
+  assert.deepEqual(toolDetail('NotebookEdit', undefined, cwd), { type: 'other', json: '{}' });
+});
+
+test('Tandem tools have no detail', () => {
+  assert.equal(toolDetail('mcp__tandem__propose_plan', { goal: 'g' }, cwd), null);
+});
+
+test('detail strings are cut to 20 000 characters and flagged', () => {
+  const content = 'y'.repeat(25_000);
+  const detail = toolDetail('Write', { file_path: '/work/project/a.txt', content }, cwd);
+  assert.equal(detail.content.length, 20_000);
+  assert.equal(detail.truncated, true);
+  const json = toolDetail('mcp__x__y', { text: content }, cwd);
+  assert.equal(json.json.length, 20_000);
+  assert.equal(json.truncated, true);
+  const cutPair = toolDetail('Bash', { command: `${'x'.repeat(19_999)}🙂` }, cwd);
+  assert.equal(cutPair.command, 'x'.repeat(19_999));
+  assert.equal(cutPair.truncated, true);
+});
+
+test('long edit and todo lists keep the first 100 entries and are flagged', () => {
+  const edits = Array.from({ length: 120 }, (_, index) => ({
+    old_string: `a${index}`,
+    new_string: `b${index}`,
+  }));
+  const detail = toolDetail('MultiEdit', { file_path: '/work/project/a.rs', edits }, cwd);
+  assert.equal(detail.edits.length, 100);
+  assert.deepEqual(detail.edits[99], { old: 'a99', new: 'b99' });
+  assert.equal(detail.truncated, true);
+});
+
+// --- tool output ---------------------------------------------------------------------------
+
+test('tool output joins text blocks and marks images', () => {
+  assert.deepEqual(toolOutput('plain text'), { output: 'plain text', truncated: false });
+  assert.deepEqual(
+    toolOutput([
+      { type: 'text', text: 'first' },
+      { type: 'image', source: { type: 'base64', data: 'AAAA' } },
+      { type: 'text', text: 'second' },
+    ]),
+    { output: 'first\n[image]\nsecond', truncated: false },
+  );
+  assert.deepEqual(toolOutput(undefined), { output: '', truncated: false });
+  assert.deepEqual(toolOutput([{ type: 'document' }]), { output: '[document]', truncated: false });
+});
+
+test('long tool output keeps its start and end around a line count', () => {
+  const lines = Array.from({ length: 3000 }, (_, index) => `line ${String(index).padStart(4, '0')}`);
+  const text = lines.join('\n');
+  const { output, truncated } = toolOutput(text);
+  assert.equal(truncated, true);
+  assert.ok(output.length < 12_100, `${output.length}`);
+  assert.ok(output.startsWith('line 0000\nline 0001\n'));
+  assert.ok(output.endsWith('line 2998\nline 2999'));
+  const marker = /\n… (\d+) lines omitted …\n/.exec(output);
+  assert.ok(marker, output.slice(7900, 8100));
+  const [head, tail] = output.split(marker[0]);
+  const kept = head.split('\n').length + tail.split('\n').length;
+  assert.equal(kept + Number(marker[1]), 3000);
+  assert.ok(head.length <= 8000);
+  assert.ok(tail.length <= 4000);
+});
+
+test('long output without line breaks is cut by characters', () => {
+  const text = 'z'.repeat(20_000);
+  const { output, truncated } = toolOutput(text);
+  assert.equal(truncated, true);
+  assert.equal(output, `${'z'.repeat(8000)}\n… 8000 characters omitted …\n${'z'.repeat(4000)}`);
+});
+
+test('output of exactly 16 000 characters is kept whole', () => {
+  const text = 'q'.repeat(16_000);
+  assert.deepEqual(toolOutput(text), { output: text, truncated: false });
 });

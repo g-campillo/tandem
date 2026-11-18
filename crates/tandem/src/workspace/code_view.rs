@@ -1,6 +1,7 @@
 //! Code in the chat panel: syntax colours from the editor's highlight theme, and the
 //! explanation of the part of a step's code under the pointer.
 use super::chat_logic::hover_after;
+use super::fonts::FaceStyle as _;
 use super::*;
 use crate::appearance::{palette, panel_code};
 use crate::scrolling::side_scroll;
@@ -291,9 +292,7 @@ impl Workspace {
         }
         // Shown exactly as given, one line per line, scrolling sideways when it is wide.
         let panel = panel_code(side_scroll(("chat-code", id)), cx)
-            .font_family(face.family.clone())
-            .font_features(face.features.clone())
-            .text_size(px(face.size))
+            .face(&face)
             .line_height(px(face.line_height()))
             .p_2()
             .rounded(px(6.))
@@ -391,14 +390,12 @@ impl Workspace {
                             .border_color(p.border)
                             .bg(p.surface)
                             .shadow_md()
-                            .text_size(px(chat.size))
+                            .face(chat)
                             .line_height(relative(1.4))
                             .text_color(p.foreground)
                             .child(
                                 div()
-                                    .font_family(face.family.clone())
-                                    .font_features(face.features.clone())
-                                    .text_size(px(face.size))
+                                    .face(face)
                                     .text_color(p.secondary_foreground)
                                     .child(view::part_label(&part.part)),
                             )

@@ -13,13 +13,13 @@ use crate::protocol::{
     ResponseBody, SessionData, Turn, TurnStatus, WireError,
 };
 use crate::state::{
-    BufferText, ChatState, Command, CompanionConfig, Connection, HostAnswer, HostAsk, HostQuestion,
-    InstallInfo, Signal, TurnKind,
+    BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
+    HostAnswer, HostAsk, HostQuestion, InstallInfo, LimitWindow, Progress, Signal, TurnKind,
 };
 use crate::takeover;
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -27,9 +27,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tandem_core::chat::{
     ActivityKind, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode, NEW_TASK_TITLE,
-    PermissionMode, Phase, Plan, TaskSummary,
+    PermissionMode, Phase, Plan, TaskSummary, ToolResult,
 };
-use tandem_core::{Project, Store, new_id, normalized_relative};
+use tandem_core::{Project, Store, new_id, normalized_relative, now_ms};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -64,6 +64,12 @@ const PLAN_LOCKED: &str = "The plan cannot change during Build. Adapt inside the
 const TOOL_UNAVAILABLE: &str = "This tool is not available right now.";
 const PATH_OUTSIDE: &str = "Give a path inside the project.";
 const ANSWER_FAILED: &str = "Tandem could not send this answer.";
+/// What the transcript shows for the user's Commit and Commit & push.
+const COMMIT: &str = "Commit the changes";
+const COMMIT_AND_PUSH: &str = "Commit and push the changes";
+const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
+const NO_PLAN_TO_COMMIT: &str = "Cannot commit: this task has no plan.";
+const TASK_CLOSED: &str = "Task closed.";
 
 /// The UI's handle on the controller thread.
 pub struct Companion {
@@ -195,6 +201,7 @@ fn run(
                 turn_mode: PermissionMode::Ask,
                 closing: false,
                 progress: TurnProgress::default(),
+                tool_items: HashMap::new(),
             };
             controller.connect();
             controller.serve();
@@ -327,6 +334,9 @@ pub(crate) struct Controller {
     pub(crate) closing: bool,
     /// What the running turn achieved so far.
     pub(crate) progress: TurnProgress,
+    /// The active task's tool calls still waiting for their result: tool use id to the id
+    /// of the chat item that shows the call.
+    tool_items: HashMap<String, i64>,
 }
 
 impl Controller {
@@ -391,6 +401,8 @@ impl Controller {
             Command::Takeover { request, saved } => self.take_over(request, &saved),
             Command::Keep { change_set, path } => self.keep(&change_set, path.as_deref()),
             Command::Undo { change_set, path } => self.undo(&change_set, path.as_deref()),
+            Command::CommitWork { push } => self.commit_work(push),
+            Command::CloseTask => self.close_task(),
             Command::Reconnect => {
                 if self.snapshot().turn.is_none() {
                     self.connect();
@@ -769,10 +781,90 @@ impl Controller {
                     state.streaming = None;
                 });
             }
-            Event::Activity { kind, label } => self.append_item(ItemKind::Activity {
+            Event::Activity {
+                kind,
+                label,
+                id,
+                tool,
+                parent,
+                detail,
+            } => self.tool_call(ItemKind::Activity {
                 kind: ActivityKind::from_wire(&kind),
                 label,
+                id,
+                tool,
+                parent,
+                detail,
+                result: None,
             }),
+            Event::ToolResult {
+                id,
+                output,
+                is_error,
+                truncated,
+            } => self.tool_result(
+                &id,
+                ToolResult {
+                    output,
+                    is_error,
+                    truncated,
+                },
+            ),
+            Event::Progress { state, tool } => self.update(|chat| {
+                if chat.turn.is_some() {
+                    chat.progress = Some(Progress { state, tool });
+                }
+            }),
+            Event::UsageContext {
+                used: Some(used),
+                max: Some(max),
+                percent,
+                model,
+            } if max > 0 => self.update(|chat| {
+                chat.usage.context = Some(ContextUsage {
+                    used,
+                    max,
+                    // `used` and `max` are whole token counts, well inside f64's exact range.
+                    percent: percent.unwrap_or(used as f64 * 100.0 / max as f64),
+                });
+                if model.is_some() {
+                    chat.usage.model = model;
+                }
+            }),
+            Event::UsageContext { .. } => {}
+            Event::Cache {
+                at_ms: Some(at_ms),
+                ttl,
+            } => self.update(|chat| {
+                chat.usage.cache = Some(CacheState::from_wire(at_ms, ttl.as_deref()));
+            }),
+            Event::Cache { .. } => {}
+            Event::Limits {
+                five_hour,
+                seven_day,
+                scoped,
+                ..
+            } => self.update(|chat| {
+                chat.usage.merge_limits(
+                    five_hour.as_ref().map(LimitWindow::from),
+                    seven_day.as_ref().map(LimitWindow::from),
+                    scoped
+                        .into_iter()
+                        .map(|limit| {
+                            let window = LimitWindow {
+                                pct: limit.pct,
+                                resets_at_s: limit.resets_at,
+                            };
+                            (limit.name, window)
+                        })
+                        .collect(),
+                );
+            }),
+            Event::SessionInfo { model } => {
+                if model.is_some() {
+                    self.update(|chat| chat.usage.model = model);
+                }
+            }
             Event::Notice { text } => self.append_item(ItemKind::Notice { text }),
             Event::AuthRefused { detail, .. } => {
                 let turn = self.snapshot().turn.clone();
@@ -810,8 +902,52 @@ impl Controller {
         }
     }
 
-    /// Ends the running turn: drops streaming text, marks an unanswered permission card
-    /// denied and appends `notice` when given.
+    /// Shows a tool call and remembers its item, so its result can be added when it comes.
+    fn tool_call(&mut self, kind: ItemKind) {
+        let tool_use = match &kind {
+            ItemKind::Activity { id, .. } => id.clone(),
+            _ => None,
+        };
+        if let Some(item) = self.store_item(kind) {
+            if let Some(tool_use) = tool_use {
+                self.tool_items.insert(tool_use, item.id);
+            }
+            self.update(|state| state.items.push(item));
+        }
+    }
+
+    /// Adds a result to the item of its tool call, saved and shown. A result for a call
+    /// this task did not show is ignored.
+    fn tool_result(&mut self, tool_use: &str, result: ToolResult) {
+        let Some(item_id) = self.tool_items.remove(tool_use) else {
+            return;
+        };
+        let state = self.snapshot();
+        let Some(mut kind) = state
+            .items
+            .iter()
+            .find(|item| item.id == item_id)
+            .map(|item| item.kind.clone())
+        else {
+            return;
+        };
+        let ItemKind::Activity { result: slot, .. } = &mut kind else {
+            return;
+        };
+        *slot = Some(result);
+        if let Err(error) = self.with_store(|store| store.update_chat_item(item_id, &kind)) {
+            self.set_banner(format!("Could not save the chat: {error:#}"));
+        }
+        self.update(|state| {
+            if let Some(item) = state.items.iter_mut().find(|item| item.id == item_id) {
+                item.kind = kind;
+            }
+        });
+    }
+
+    /// Ends the running turn: drops streaming text and progress, marks an unanswered
+    /// permission card denied and appends `notice` when given. Tool calls still waiting for
+    /// a result keep none.
     fn end_turn(&mut self, notice: Option<String>) {
         self.deny_permissions(false);
         let item = notice.and_then(|text| self.store_item(ItemKind::Notice { text }));
@@ -819,6 +955,8 @@ impl Controller {
             state.streaming = None;
             state.turn = None;
             state.stopping = false;
+            state.progress = None;
+            state.turn_started_ms = None;
             state.items.extend(item);
         });
     }
@@ -1086,6 +1224,61 @@ impl Controller {
         self.start_turn(TurnKind::Chat, prompt, policy);
     }
 
+    /// "Commit" or "Commit & push" on the Task complete card: a chat turn in which Claude
+    /// commits the finished task's changes with git, and pushes them when `push` is set.
+    /// It runs under the guided policy: in Ask and Auto Claude's edit tools stay closed, in
+    /// Bypass they do not. Which files go into the commit rests on Claude following the
+    /// prompt (stage the task's files by name, leave out unrelated and secret ones) and on
+    /// the permission mode, which decides whether each git command asks first. A task
+    /// without a plan has nothing to describe the commit with, so the banner says so.
+    fn commit_work(&mut self, push: bool) {
+        let state = self.snapshot();
+        let Some(task) = state.task.as_ref().filter(|task| {
+            task.phase == Phase::Done
+                && !task.closed
+                && state.turn.is_none()
+                && matches!(state.connection, Connection::Ready { .. })
+        }) else {
+            return;
+        };
+        let Some(plan) = &task.plan else {
+            return self.set_banner(NO_PLAN_TO_COMMIT);
+        };
+        if tandem_core::git::head_branch(&self.project.root).is_none() {
+            return self.set_banner(NOT_A_REPOSITORY);
+        }
+        let unsaved = self.dirty_paths();
+        let mut prompt = if self.recap {
+            prompts::recap_block(task, &state.items)
+        } else {
+            String::new()
+        };
+        prompt.push_str(&prompts::commit(plan, push, &unsaved));
+        self.append_item(ItemKind::User {
+            text: (if push { COMMIT_AND_PUSH } else { COMMIT }).to_owned(),
+        });
+        self.start_turn(TurnKind::Chat, prompt, Policy::Guided);
+    }
+
+    /// "Close task" on the Task complete card: marks the finished task closed, which takes
+    /// the card away. The task stays selected and its chat usable. Works without Claude.
+    fn close_task(&mut self) {
+        let state = self.snapshot();
+        let Some(task) = state
+            .task
+            .as_ref()
+            .filter(|task| task.phase == Phase::Done && !task.closed && state.turn.is_none())
+        else {
+            return;
+        };
+        let mut task = task.clone();
+        task.closed = true;
+        self.save_task(task);
+        self.append_item(ItemKind::Notice {
+            text: TASK_CLOSED.into(),
+        });
+    }
+
     /// Starts a turn; `false` when the helper refused it (the banner says why).
     pub(crate) fn start_turn(&mut self, kind: TurnKind, text: String, policy: Policy) -> bool {
         let prefs = self.snapshot().prefs.clone();
@@ -1106,6 +1299,8 @@ impl Controller {
                     state.banner = None;
                     // A takeover goes from preparing to running in one step.
                     state.preparing_takeover = false;
+                    state.progress = None;
+                    state.turn_started_ms = Some(now_ms());
                 });
                 if let Some(mut task) = self.snapshot().task.clone() {
                     task.session_started = true;
@@ -1173,6 +1368,7 @@ impl Controller {
     fn switch_task(&mut self, task: ChatTask, items: Vec<ChatItem>, tasks: Vec<TaskSummary>) {
         self.permission = None;
         self.waiting_permissions.clear();
+        self.tool_items.clear();
         self.update(|state| {
             state.task = Some(task);
             state.items = items;
@@ -1181,6 +1377,7 @@ impl Controller {
             state.pending_permission = None;
             state.banner = None;
             state.guidance = None;
+            state.usage.forget_session();
         });
         self.refresh_guidance();
         self.refresh_change_sets();

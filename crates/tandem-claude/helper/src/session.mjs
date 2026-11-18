@@ -2,7 +2,7 @@
 // queue so the same session serves discuss, guided, check and takeover turns.
 
 import { checkAccount, checkInit } from './auth.mjs';
-import { activityFor } from './activity.mjs';
+import { activityFor, toolDetail, toolOutput } from './activity.mjs';
 import { scrubEnv } from './env.mjs';
 import {
   EDIT_TOOLS,
@@ -15,12 +15,28 @@ import {
   mayEdit,
 } from './policy.mjs';
 import { TANDEM_TOOL_NAMES, createTandemServer } from './tools.mjs';
+import {
+  contextTokens,
+  contextWindowOf,
+  createCacheLedger,
+  createLimits,
+  limitsFromRateLimit,
+  limitsFromUsage,
+  percentOf,
+} from './usage.mjs';
 
 const POLICIES = new Set(['discuss', 'guided', 'check', 'takeover']);
 const HOOK_FAILURE_MESSAGE = 'Tandem could not check this action.';
 const DECLINED_MESSAGE = 'The user declined this in Tandem.';
 const STOPPED_MESSAGE = 'Claude Code stopped.';
 const MISSING_CONVERSATION = /No conversation found with session ID/;
+const TANDEM_TOOL_PREFIX = 'mcp__tandem__';
+/** The plan's usage is asked for at most this often after turns. */
+const USAGE_REFRESH_MS = 180_000;
+/** The model of the assistant message Claude Code makes up to report an API error. */
+const SYNTHETIC_MODEL = '<synthetic>';
+const THINKING_BLOCKS = new Set(['thinking', 'redacted_thinking']);
+const TOOL_BLOCKS = new Set(['tool_use', 'server_tool_use', 'mcp_tool_use']);
 
 const FRIENDLY_ERRORS = {
   authentication_failed: 'Claude is signed out. Run `claude auth login`, then press Reconnect.',
@@ -118,6 +134,31 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     effort: openFrame.effort ?? null,
     mode: 'default',
   };
+  /** Tool calls shown in Tandem whose result has not come back yet, by tool use id. */
+  const shownTools = new Set();
+  /** The last progress sent in the running turn, as `state:tool`. */
+  let progress = null;
+  let sessionModel = null;
+  /**
+   * The main conversation's context: its last response's size, window and model, and the
+   * number of the figure last taken (`seq`, see `contextFigures`).
+   */
+  const context = { used: null, max: null, model: null, sent: null, seq: 0 };
+  /**
+   * Numbers the context figures in the order they come from: each ask for the context
+   * size and each main response takes the next one, so an answer to an earlier ask never
+   * replaces a newer figure.
+   */
+  let contextFigures = 0;
+  const cacheLedger = createCacheLedger();
+  /** When the main conversation's latest request went out, until its response arrives. */
+  let requestedAt = null;
+  /** The main response being streamed: its message id and when it started. */
+  let responseStart = null;
+  /** The message id of the last main response the cache ledger recorded. */
+  let lastResponseId;
+  const limits = createLimits();
+  let usageAskedAt = null;
 
   async function preToolUse(input) {
     try {
@@ -240,6 +281,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     const turn = current.id;
     current = null;
     assistantError = null;
+    progress = null;
     emit({ event: 'turn_finished', turn, status, error: status === 'error' ? error : null });
   }
 
@@ -265,32 +307,251 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     stop();
   }
 
+  /** Sends `progress` while a turn runs, when it differs from the last one sent. */
+  function reportProgress(state, tool = null) {
+    const key = `${state}:${tool ?? ''}`;
+    if (!current || key === progress) {
+      return;
+    }
+    progress = key;
+    emit({ event: 'progress', state, tool });
+  }
+
+  function reportModel(model) {
+    if (typeof model === 'string' && model !== '' && model !== sessionModel) {
+      sessionModel = model;
+      emit({ event: 'session_info', model });
+    }
+  }
+
+  /** Sends the context size when the window is known and it changed. */
+  function reportContext(used, max, model) {
+    const percent = percentOf(used, max);
+    const key = `${used}/${max}`;
+    if (closed || percent === null || key === context.sent) {
+      return;
+    }
+    context.sent = key;
+    emit({ event: 'usage_context', used, max, percent, model: model ?? null });
+  }
+
+  function reportLimits(update, source) {
+    if (!closed && limits.merge(update)) {
+      emit({ event: 'limits', ...limits.snapshot(), source });
+    }
+  }
+
+  /**
+   * A main-conversation response: its usage is the live context size, and the first
+   * message of each response goes into the prompt cache ledger, stamped with the time its
+   * request went out (Claude Code stamps the dispatch time), else when it began streaming.
+   * The message Claude Code makes up for an API error (such as a rate limit) carries no
+   * real usage, so it changes neither; a real response with an error (such as one cut off
+   * by the output limit) still counts.
+   */
+  function onMainUsage(message) {
+    const usage = message.message?.usage;
+    if (usage === null || typeof usage !== 'object') {
+      return;
+    }
+    if (
+      message.message.model === SYNTHETIC_MODEL ||
+      (message.error && contextTokens(usage) === 0)
+    ) {
+      return;
+    }
+    if (typeof message.message.model === 'string') {
+      context.model = message.message.model;
+    }
+    context.used = contextTokens(usage);
+    contextFigures += 1;
+    context.seq = contextFigures;
+    reportContext(context.used, context.max, context.model);
+    const id = message.message.id;
+    if (id !== undefined && id === lastResponseId) {
+      return;
+    }
+    lastResponseId = id;
+    const started = responseStart?.id === id ? responseStart.at : null;
+    const at = requestedAt ?? started ?? Date.now();
+    requestedAt = null;
+    const cache = cacheLedger.record(at, usage);
+    if (cache) {
+      emit({ event: 'cache', ...cache });
+    }
+  }
+
   function onAssistant(message) {
     if (message.error) {
       assistantError = message.error;
+    }
+    const main = message.parent_tool_use_id === null;
+    if (main) {
+      onMainUsage(message);
     }
     const content = message.message?.content;
     if (!Array.isArray(content)) {
       return;
     }
     for (const block of content) {
-      if (
-        block?.type === 'text' &&
-        message.parent_tool_use_id === null &&
-        typeof block.text === 'string' &&
-        block.text !== ''
-      ) {
+      if (block?.type === 'text' && main && typeof block.text === 'string' && block.text !== '') {
         emit({ event: 'assistant_text', text: block.text });
       } else if (block?.type === 'tool_use') {
-        const activity = activityFor(block.name, block.input ?? {}, cwd);
+        const input = block.input ?? {};
+        const activity = activityFor(block.name, input, cwd);
         if (activity) {
-          emit({ event: 'activity', kind: activity.kind, label: activity.label });
+          const id = typeof block.id === 'string' ? block.id : null;
+          if (id !== null) {
+            shownTools.add(id);
+          }
+          emit({
+            event: 'activity',
+            kind: activity.kind,
+            label: activity.label,
+            id,
+            tool: block.name,
+            parent: message.parent_tool_use_id ?? null,
+            detail: toolDetail(block.name, input, cwd),
+          });
         }
       }
     }
   }
 
+  /** Results of the tool calls Tandem showed, from a user message's `tool_result` blocks. */
+  function onUser(message) {
+    const content = message.message?.content;
+    if (!Array.isArray(content)) {
+      return;
+    }
+    for (const block of content) {
+      if (block?.type !== 'tool_result' || !shownTools.delete(block.tool_use_id)) {
+        continue;
+      }
+      const { output, truncated } = toolOutput(block.content);
+      emit({
+        event: 'tool_result',
+        id: block.tool_use_id,
+        output,
+        is_error: block.is_error === true,
+        truncated,
+      });
+    }
+  }
+
+  function onStreamEvent(message) {
+    if (message.parent_tool_use_id !== null) {
+      return;
+    }
+    const event = message.event;
+    switch (event?.type) {
+      case 'message_start':
+        responseStart = { id: event.message?.id, at: Date.now() };
+        break;
+      case 'content_block_start': {
+        const block = event.content_block;
+        if (THINKING_BLOCKS.has(block?.type)) {
+          reportProgress('thinking');
+        } else if (block?.type === 'text') {
+          reportProgress('responding');
+        } else if (TOOL_BLOCKS.has(block?.type)) {
+          const name = typeof block.name === 'string' ? block.name : null;
+          reportProgress('tool', name?.startsWith(TANDEM_TOOL_PREFIX) ? null : name);
+        }
+        break;
+      }
+      case 'content_block_delta':
+        if (event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
+          emit({ event: 'text_delta', text: event.delta.text });
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  function onSystem(message) {
+    if (message.subtype === 'init') {
+      onInit(message);
+      if (!refused) {
+        reportModel(message.model);
+      }
+    } else if (message.subtype === 'status') {
+      if (message.status === 'compacting') {
+        reportProgress('compacting');
+      } else if (message.status === 'requesting') {
+        requestedAt = Date.now();
+        reportProgress('working');
+      }
+    }
+  }
+
+  /**
+   * Asks Claude Code how full the context is; without an answer, the last response tells.
+   * An answer that comes after a newer figure (a later response, or the answer to a later
+   * ask) is dropped. Before the first main response an empty context is no figure: Claude
+   * Code has not measured the session yet, but the window it names is kept.
+   */
+  async function refreshContext() {
+    const ask = q?.getContextUsage;
+    if (typeof ask === 'function' && !closed) {
+      contextFigures += 1;
+      const asked = contextFigures;
+      try {
+        const answer = await ask.call(q, { detail: 'summary' });
+        if (asked < context.seq) {
+          return;
+        }
+        if (Number.isFinite(answer?.totalTokens) && answer.maxTokens > 0) {
+          context.seq = asked;
+          context.max = answer.maxTokens;
+          if (typeof answer.model === 'string') {
+            context.model = answer.model;
+          }
+          if (answer.totalTokens > 0 || context.used !== null) {
+            reportContext(answer.totalTokens, answer.maxTokens, context.model);
+          }
+          return;
+        }
+      } catch {
+        // An older Claude Code, or a session in the middle of closing: estimate instead.
+      }
+    }
+    if (context.used !== null) {
+      reportContext(context.used, context.max, context.model);
+    }
+  }
+
+  /** Asks Claude Code for the plan's limits; the call is experimental and may be missing. */
+  async function refreshLimits() {
+    const ask = q?.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+    if (typeof ask !== 'function' || closed) {
+      return;
+    }
+    try {
+      reportLimits(limitsFromUsage(await ask.call(q, { skipBehaviors: true })), 'usage');
+    } catch {
+      // The limits stay as the rate limit events left them.
+    }
+  }
+
+  /**
+   * Refreshes the context size, and the plan's limits when `force` is set or they were
+   * last asked for over 180 s ago. Never awaited: a turn never waits for either.
+   */
+  function refreshUsage(force) {
+    refreshContext().catch(() => {});
+    if (force || usageAskedAt === null || Date.now() - usageAskedAt >= USAGE_REFRESH_MS) {
+      usageAskedAt = Date.now();
+      refreshLimits().catch(() => {});
+    }
+  }
+
   function onResult(message) {
+    const window = contextWindowOf(message.modelUsage, context.model);
+    if (window !== null) {
+      context.max = window;
+    }
     if (!current) {
       return;
     }
@@ -311,29 +572,25 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       }
     }
     finishTurn(status, error);
+    refreshUsage(false);
   }
 
   function onMessage(message) {
     switch (message?.type) {
       case 'system':
-        if (message.subtype === 'init') {
-          onInit(message);
-        }
+        onSystem(message);
         break;
-      case 'stream_event': {
-        const event = message.event;
-        if (
-          message.parent_tool_use_id === null &&
-          event?.type === 'content_block_delta' &&
-          event.delta?.type === 'text_delta' &&
-          typeof event.delta.text === 'string'
-        ) {
-          emit({ event: 'text_delta', text: event.delta.text });
-        }
+      case 'stream_event':
+        onStreamEvent(message);
         break;
-      }
       case 'assistant':
         onAssistant(message);
+        break;
+      case 'user':
+        onUser(message);
+        break;
+      case 'rate_limit_event':
+        reportLimits(limitsFromRateLimit(message.rate_limit_info), 'rate_limit_event');
         break;
       case 'result':
         onResult(message);
@@ -379,6 +636,10 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       stop();
     }
     ready = true;
+    if (auth.ok) {
+      // After the open reply is written, so these never arrive before it.
+      setImmediate(() => refreshUsage(true));
+    }
     return {
       auth,
       account: {
@@ -465,6 +726,8 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       // The session ended while the settings were applied; the turn is already finished.
       return;
     }
+    progress = null;
+    shownTools.clear();
     emit({ event: 'turn_started', turn: id });
     if (turn.interrupting) {
       // Stopped while the settings were applied: Claude never sees the message.

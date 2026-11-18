@@ -2,11 +2,13 @@ use super::chat_logic::step_card_max_height;
 use super::chrome::file_icon_image;
 use super::chrome_logic::{file_icon, tab_labels, tab_name, tooltip};
 use super::commands::shortcut;
+use super::fonts::FaceStyle;
 use super::pane_logic::{pane_geometry, row_width, terminal_columns};
 use super::*;
 use crate::appearance::{
-    PANEL_CORNER_INSET, PANEL_INSET, RADIUS_PANEL_INNER, compact_button, glass_panel,
-    navigation_button, palette, path_button, tree_button,
+    PANEL_CORNER_INSET, PANEL_INSET, RADIUS_PANEL_INNER, compact_button, compact_button_in,
+    glass_panel, interface_text, navigation_button, palette, path_button, path_button_in,
+    row_height, tree_button,
 };
 use crate::scrolling::{VerticalOnly as _, side_scroll};
 use gpui_kit::assets::IconName as Lucide;
@@ -52,8 +54,7 @@ impl Workspace {
                                 Button::new(SharedString::from(format!("nav:{path}"))),
                                 icons,
                                 label,
-                                face.family.clone(),
-                                face.size,
+                                &face,
                             )
                             .tooltip(path.clone()),
                             selected,
@@ -83,9 +84,10 @@ impl Workspace {
                 let path = hit.path.clone();
                 let line = hit.line;
                 navigation_button(
-                    path_button(
+                    path_button_in(
                         Button::new(("hit", i)),
                         format!("{}:{}  {}", hit.path, hit.line, hit.preview),
+                        &face,
                     ),
                     false,
                     cx,
@@ -101,20 +103,21 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .font_family(face.family.clone())
+            // Everything in the explorer is in its font unless it sets its own size.
+            .face(&face)
             .child(
                 div()
                     .h_flex()
                     .items_center()
                     .gap_1()
-                    .h(px(32.))
+                    .h(px(row_height(32., face.size)))
                     .px_2()
                     .flex_shrink_0()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.))
+                            .face_sized(&face, face.size - 2.)
                             .font_semibold()
                             .text_color(p.secondary_foreground)
                             .child(match self.sidebar {
@@ -151,6 +154,9 @@ impl Workspace {
                 div().p_2().child(
                     Input::new(&self.query)
                         .small()
+                        .face(&face)
+                        .h(px(row_height(24., face.size)))
+                        .line_height(px(face.line_height()))
                         .aria_label(match self.sidebar {
                             Sidebar::Files => "Quick open files",
                             Sidebar::Search => "Search project text",
@@ -161,13 +167,14 @@ impl Workspace {
             .when(self.sidebar != Sidebar::Files, |d| {
                 d.child(
                     div().px_2().pb_2().child(
-                        compact_button(
+                        compact_button_in(
                             Button::new("submit-query"),
                             if self.sidebar == Sidebar::New {
                                 "Create File"
                             } else {
                                 "Search"
                             },
+                            &face,
                         )
                         .primary()
                         .on_click(cx.listener(|this, _, window, cx| this.submit_query(window, cx))),
@@ -190,7 +197,7 @@ impl Workspace {
             .child(
                 div()
                     .p_2()
-                    .text_size(px(12.))
+                    .face_sized(&face, face.size - 1.)
                     .text_color(p.secondary_foreground)
                     .child(if self.index.truncated {
                         "Listing limited to 20,000 files".into()
@@ -206,6 +213,7 @@ impl Workspace {
     /// is on the tab. Save and Compare with Disk sit at the bar's right end.
     fn tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
+        let size = self.look.fonts.interface.size;
         let paths: Vec<&str> = self
             .tabs
             .iter()
@@ -235,11 +243,11 @@ impl Workspace {
                             .active(Hsla::transparent_black()),
                     )
                     .small()
-                    .h(px(24.))
+                    .h(px(row_height(24., size)))
                     .icon(file_icon_image(file_icon(&path)))
                     .accessibility_label(tab_name(&path, dirty, tab.saving))
                     .tooltip(path.clone())
-                    .child(div().text_size(px(13.)).child(label.clone()))
+                    .child(interface_text(0., cx).child(label.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this
                             .tabs
@@ -304,7 +312,7 @@ impl Workspace {
                     .h_flex()
                     .items_center()
                     .flex_none()
-                    .h(px(26.))
+                    .h(px(row_height(26., size)))
                     .px_1()
                     .gap_1()
                     .rounded(px(6.))
@@ -353,7 +361,7 @@ impl Workspace {
             .id("tabs")
             .h_flex()
             .items_center()
-            .h(px(34.))
+            .h(px(row_height(34., size)))
             .flex_shrink_0()
             .min_w_0()
             .child(
@@ -411,7 +419,7 @@ impl Workspace {
             .map(|(index, root)| {
                 let path = PathBuf::from(root);
                 navigation_button(
-                    path_button(Button::new(("recent", index)), root.clone()),
+                    path_button(Button::new(("recent", index)), root.clone(), cx),
                     false,
                     cx,
                 )
@@ -428,7 +436,7 @@ impl Workspace {
             .min_h_0()
             .vertical_only()
             .child(
-                div()
+                interface_text(0., cx)
                     .v_flex()
                     .w_full()
                     .min_h(relative(1.0))
@@ -437,11 +445,9 @@ impl Workspace {
                     .items_center()
                     .gap_4()
                     .p_6()
-                    .text_size(px(13.))
                     .text_color(p.secondary_foreground)
                     .child(
-                        div()
-                            .text_size(px(16.))
+                        interface_text(3., cx)
                             .font_semibold()
                             .text_color(p.foreground)
                             .child(if self.project.is_some() {
@@ -452,7 +458,7 @@ impl Workspace {
                     )
                     .when(self.project.is_none(), |d| {
                         d.child(
-                            compact_button(Button::new("welcome-open-folder"), "Open Folder…")
+                            compact_button(Button::new("welcome-open-folder"), "Open Folder…", cx)
                                 .icon(IconName::FolderOpen)
                                 .primary()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -481,7 +487,7 @@ impl Workspace {
                         .p_2()
                         .bg(p.warning_surface)
                         .text_color(p.warning)
-                        .text_size(px(13.))
+                        .face(&self.look.fonts.interface)
                         .child(notice),
                 )
             })
@@ -495,15 +501,20 @@ impl Workspace {
                         .px_2()
                         .pb_2()
                         .child(
-                            compact_button(Button::new("use-disk"), "Use Disk Version").on_click(
-                                cx.listener(|this, _, window, cx| this.use_disk(window, cx)),
-                            ),
+                            compact_button(Button::new("use-disk"), "Use Disk Version", cx)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.use_disk(window, cx)),
+                                ),
                         )
                         .child(
-                            compact_button(Button::new("save-conflict-copy"), "Save Draft Copy…")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.save_copy(window, cx)),
-                                ),
+                            compact_button(
+                                Button::new("save-conflict-copy"),
+                                "Save Draft Copy…",
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_copy(window, cx)),
+                            ),
                         ),
                 )
             })
@@ -516,21 +527,26 @@ impl Workspace {
                         .gap_2()
                         .bg(p.warning_surface)
                         .text_color(p.warning)
-                        .text_size(px(13.))
+                        .face(&self.look.fonts.interface)
                         .child("Unsaved changes")
                         .child(
-                            compact_button(Button::new("keep-draft-close"), "Keep Draft & Close")
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            compact_button(
+                                Button::new("keep-draft-close"),
+                                "Keep Draft & Close",
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
                                     this.close_file(true, window, cx)
-                                })),
-                        )
-                        .child(
-                            compact_button(Button::new("cancel-close"), "Keep Editing").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.close_pending = false;
-                                    cx.notify();
                                 }),
                             ),
+                        )
+                        .child(
+                            compact_button(Button::new("cancel-close"), "Keep Editing", cx)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_pending = false;
+                                    cx.notify();
+                                })),
                         ),
                 )
             })
@@ -554,9 +570,7 @@ impl Workspace {
                                 // The gutter is square; keep it clear of the corner.
                                 .pl(px(PANEL_CORNER_INSET))
                                 .pb(px(PANEL_CORNER_INSET))
-                                .font_family(face.family.clone())
-                                .font_features(face.features.clone())
-                                .text_size(px(face.size)),
+                                .face(&face),
                         )
                     })
                     .when(self.diff.is_none(), |d| {
@@ -577,9 +591,7 @@ impl Workspace {
                                     // The gutter is square; keep it clear of the corner.
                                     .pl(px(PANEL_CORNER_INSET))
                                     .pb(px(PANEL_CORNER_INSET))
-                                    .font_family(face.family.clone())
-                                    .font_features(face.features.clone())
-                                    .text_size(px(face.size)),
+                                    .face(&face),
                             )
                             .child(self.hover.clone())
                             .when_some(ide, |d, layer| layer.apply(d))
@@ -619,7 +631,7 @@ impl Workspace {
             .border_color(p.border)
             .child(
                 navigation_button(
-                    compact_button(Button::new("bottom-terminal"), "Terminal")
+                    compact_button(Button::new("bottom-terminal"), "Terminal", cx)
                         .icon(IconName::SquareTerminal),
                     bottom == BottomTab::Terminal,
                     cx,
@@ -631,6 +643,7 @@ impl Workspace {
                     compact_button(
                         Button::new("bottom-problems"),
                         format!("Problems ({})", self.dev.problems.len()),
+                        cx,
                     )
                     .icon(IconName::TriangleAlert),
                     bottom == BottomTab::Problems,
@@ -737,7 +750,8 @@ impl Render for Workspace {
             .size_full()
             .bg(p.chrome())
             .text_color(p.foreground)
-            .text_size(px(13.))
+            // Everything inside inherits the interface font unless it sets its own.
+            .face(&self.look.fonts.interface)
             .child(self.title_bar(cx))
             .when(self.show_recent, |d| {
                 d.child(
@@ -755,15 +769,14 @@ impl Render for Workspace {
                         .border_color(p.border)
                         .bg(p.surface)
                         .child(
-                            div()
-                                .text_size(px(16.))
+                            interface_text(3., cx)
                                 .font_semibold()
                                 .child("Recent projects"),
                         )
                         .children(self.recent.iter().take(8).enumerate().map(|(index, root)| {
                             let path = PathBuf::from(root);
                             navigation_button(
-                                path_button(Button::new(("recent-list", index)), root.clone()),
+                                path_button(Button::new(("recent-list", index)), root.clone(), cx),
                                 false,
                                 cx,
                             )

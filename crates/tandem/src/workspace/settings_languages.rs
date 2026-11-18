@@ -1,13 +1,28 @@
-//! Settings → Language tools blocks for the tool groups in tandem_core::SERVER_KINDS. Rust and
-//! Python keep their rows in settings.rs.
-use super::panels::{code_note, note};
+//! Settings → Language tools: a card for Rust, one for Python, and one for each tool group
+//! in tandem_core::SERVER_KINDS that the project uses, each with what was found, what is
+//! missing, and trusting the project.
+use super::settings::{
+    action_button, action_field, code_row, custom_row, no_field, notice_row, searchable_row,
+    settings_page, text_row,
+};
 use super::*;
-use crate::appearance::{panel_body, panel_error, panel_heading, panel_warning, path_button};
-use gpui_kit::component::button::Button;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use std::collections::BTreeSet;
 use tandem_core::languages::{language_id_for_path, tool_kind};
+
+const LANGUAGE_TOOLS_NOTE: &str = "Tandem uses the language servers already on your Mac and never installs them. They run with your user permissions, so enable them only for projects you trust.";
+
+/// What a search for the installed tools matches.
+const TOOLS_KEYWORDS: &[&str] = &["language server", "lsp", "tools", "recheck", "install"];
+
+/// What a search for the tools of `kind` matches.
+fn kind_keywords(kind: ToolKind) -> Vec<&'static str> {
+    vec![kind.label(), kind.key(), "language server", "lsp", "trust"]
+}
 
 /// What enabling the tools of `kind` runs, shown until the project trusts them.
 pub(super) fn trust_notice(kind: ToolKind) -> &'static str {
@@ -48,11 +63,30 @@ pub(super) fn project_kinds<'a>(files: impl IntoIterator<Item = &'a str>) -> BTr
 }
 
 impl Workspace {
-    /// One block per registry kind the project trusts, has files for or has open in a tab,
-    /// then a note naming the kinds left out.
-    pub(super) fn language_tool_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Settings → Language tools: rechecking the installed tools, then a card for Rust, one
+    /// for Python, and one for each other tool group the project trusts, has files for or
+    /// has open in a tab.
+    pub(super) fn language_page(&self, cx: &mut Context<Self>) -> SettingPage {
+        let weak = cx.entity().downgrade();
+        let mut groups = vec![
+            self.installed_tools_group(&weak),
+            self.rust_group(&weak),
+            self.python_group(&weak),
+        ];
+        groups.extend(
+            self.shown_kinds()
+                .0
+                .into_iter()
+                .map(|kind| self.kind_group(kind, &weak)),
+        );
+        settings_page("Language tools", Lucide::Wrench).groups(groups)
+    }
+
+    /// The registry kinds Settings shows a card for (trusted, with files in the project or
+    /// open in a tab) and the labels of the others; none without a project.
+    fn shown_kinds(&self) -> (Vec<ToolKind>, Vec<&'static str>) {
         if self.project.is_none() {
-            return div().into_any_element();
+            return (Vec::new(), Vec::new());
         }
         let used = project_kinds(self.index.files.iter().map(String::as_str));
         let open: BTreeSet<ToolKind> = self
@@ -68,103 +102,309 @@ impl Workspace {
                     || used.contains(kind)
                     || open.contains(kind)
             });
-        let hidden: Vec<&str> = hidden.into_iter().map(ToolKind::label).collect();
-        panel_body(cx)
-            .children(
-                shown
-                    .into_iter()
-                    .map(|kind| self.language_tool_block(kind, cx)),
-            )
-            .when(!hidden.is_empty(), |d| {
-                d.child(note(format!(
-                    "No {} files in this project.",
-                    hidden.join(", ")
-                )))
-            })
-            .into_any_element()
+        (shown, hidden.into_iter().map(ToolKind::label).collect())
     }
 
-    fn language_tool_block(&self, kind: ToolKind, cx: &mut Context<Self>) -> AnyElement {
-        let (key, label) = (kind.key(), kind.label());
-        let block = panel_body(cx)
-            .id(SharedString::from(format!("language-tools-{key}")))
-            .child(
-                panel_heading(note(label))
-                    .mt_3()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border),
+    /// The card that checks for installed tools again, with what the last check found
+    /// wrong and the languages the project has no files of.
+    fn installed_tools_group(&self, weak: &WeakEntity<Self>) -> SettingGroup {
+        let mut items = vec![
+            SettingItem::new(
+                "Installed tools",
+                action_field(
+                    "Recheck Installed Tools",
+                    Some(Lucide::RefreshCw),
+                    weak,
+                    |view, _, cx| view.discover_tools(cx),
+                ),
+            )
+            .description(if self.dev.discovering {
+                "Inspecting installed tools…"
+            } else {
+                "Looks for language servers and toolchains again."
+            })
+            .disabled(self.dev.discovering)
+            .keywords(TOOLS_KEYWORDS.iter().copied()),
+        ];
+        if !self.dev.tool_error.is_empty() {
+            items.push(notice_row(
+                self.dev.tool_error.clone(),
+                true,
+                TOOLS_KEYWORDS,
+            ));
+        }
+        let hidden = self.shown_kinds().1;
+        if !hidden.is_empty() {
+            items.push(text_row(
+                format!("No {} files in this project.", hidden.join(", ")),
+                TOOLS_KEYWORDS,
+            ));
+        }
+        SettingGroup::new()
+            .title("Tools")
+            .description(LANGUAGE_TOOLS_NOTE)
+            .items(items)
+    }
+
+    /// The Rust card: rust-analyzer's state, the toolchain found, and trusting the project.
+    fn rust_group(&self, weak: &WeakEntity<Self>) -> SettingGroup {
+        let enabled = self.dev.language.is_some();
+        let keywords = kind_keywords(ToolKind::Rust);
+        let mut items = Vec::new();
+        let status = SettingItem::new(
+            "Rust tools",
+            match &self.dev.rust {
+                Some(_) => action_field(
+                    if enabled {
+                        "Disable Rust Tools"
+                    } else {
+                        "Trust Project & Enable Rust"
+                    },
+                    None,
+                    weak,
+                    move |view, _, cx| {
+                        if enabled {
+                            view.disable_language(cx)
+                        } else {
+                            view.authorize_language(cx)
+                        }
+                    },
+                ),
+                None => no_field(),
+            },
+        )
+        .description(self.dev.health.clone())
+        .disabled(self.loading || self.dev.discovering)
+        .keywords(keywords.iter().copied());
+        items.push(status);
+        if let Some(tools) = &self.dev.rust {
+            items.push(code_row(
+                "rust-toolchain",
+                "Toolchain",
+                format!("{} · {}", tools.label, tools.cargo.display()),
+                &keywords,
+            ));
+            if !enabled {
+                items.push(notice_row(trust_notice(ToolKind::Rust), false, &keywords));
+            }
+        }
+        if enabled {
+            items.push(
+                SettingItem::new(
+                    "Language server",
+                    action_field(
+                        "Restart Language Server",
+                        Some(Lucide::RotateCw),
+                        weak,
+                        |view, _, cx| {
+                            if let Some(manager) = &view.dev.language {
+                                manager.restart();
+                            }
+                            view.invalidate_language(cx);
+                            cx.notify();
+                        },
+                    ),
+                )
+                .keywords(keywords.iter().copied()),
             );
+        }
+        SettingGroup::new()
+            .title("Rust")
+            .description(
+                "Completion and navigation from rust-analyzer, and formatting with rustfmt.",
+            )
+            .items(items)
+    }
+
+    /// The Python card: Pyright's state, the interpreter found, trusting the project, and
+    /// choosing the interpreter.
+    fn python_group(&self, weak: &WeakEntity<Self>) -> SettingGroup {
+        let enabled = self.dev.python_language.is_some();
+        let keywords = kind_keywords(ToolKind::Python);
+        let mut items = vec![
+            SettingItem::new(
+                "Python tools",
+                match &self.dev.python {
+                    Some(_) => action_field(
+                        if enabled {
+                            "Disable Python Tools"
+                        } else {
+                            "Trust Project & Enable Python"
+                        },
+                        None,
+                        weak,
+                        |view, _, cx| view.authorize_python(cx),
+                    ),
+                    None => no_field(),
+                },
+            )
+            .description(self.dev.python_health.clone())
+            .disabled(
+                self.dev.discovering
+                    || self
+                        .dev
+                        .python
+                        .as_ref()
+                        .is_some_and(|tools| tools.node.is_none()),
+            )
+            .keywords(keywords.iter().copied()),
+        ];
+        if !self.dev.python_error.is_empty() {
+            items.push(notice_row(self.dev.python_error.clone(), true, &keywords));
+        }
+        if let Some(tools) = &self.dev.python {
+            items.push(code_row(
+                "python-interpreter",
+                tools.label.clone(),
+                tools.interpreter.display().to_string(),
+                &keywords,
+            ));
+            if !enabled {
+                items.push(notice_row(trust_notice(ToolKind::Python), false, &keywords));
+            }
+        }
+        let (input, discovering, weak) = (
+            self.dev.python_path.clone(),
+            self.dev.discovering,
+            weak.clone(),
+        );
+        const INTERPRETER: &str = "Interpreter";
+        items.push(searchable_row(
+            [INTERPRETER.into()],
+            &["venv", "virtualenv", "python"],
+            move |options, _, _| {
+                let horizontal = options.layout().is_horizontal();
+                custom_row(
+                    options,
+                    INTERPRETER,
+                    None,
+                    Some(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .map(|controls| {
+                                if horizontal {
+                                    controls.items_center()
+                                } else {
+                                    controls.flex_col()
+                                }
+                            })
+                            .child(
+                                Input::new(&input)
+                                    .aria_label("Python interpreter path")
+                                    .with_size(options.size())
+                                    .map(|input| {
+                                        if horizontal {
+                                            input.w(px(220.))
+                                        } else {
+                                            input.w_full()
+                                        }
+                                    }),
+                            )
+                            .child(
+                                action_button(
+                                    "select-python",
+                                    "Select Interpreter",
+                                    None,
+                                    &options.with_disabled(discovering),
+                                    &weak,
+                                    |view, _, cx| view.select_python(cx),
+                                )
+                                .tooltip("An empty path selects the default interpreter."),
+                            )
+                            .into_any_element(),
+                    ),
+                )
+            },
+        ));
+        SettingGroup::new()
+            .title("Python")
+            .description("Completion and navigation from Pyright, with the interpreter below. Pyright does not format Python.")
+            .items(items)
+    }
+
+    /// The card of a registry kind: what is missing and how to install it, the tools found
+    /// and their notes, trusting the project, and the servers' state.
+    fn kind_group(&self, kind: ToolKind, weak: &WeakEntity<Self>) -> SettingGroup {
+        let (key, label) = (kind.key(), kind.label());
+        let keywords = kind_keywords(kind);
+        let group = SettingGroup::new().title(label);
         let Some(slot) = self.dev.servers.get(&kind) else {
-            return block.into_any_element();
+            return group.item(text_row("Not checked yet.", &keywords));
         };
-        let block = block.when_some(slot.missing.as_ref(), |d, missing| {
-            d.child(panel_error(note(missing.message.clone()), cx))
-                .children(missing.install.iter().enumerate().map(|(i, command)| {
-                    code_note(
-                        SharedString::from(format!("install-{key}-{i}")),
-                        command.clone(),
-                        cx,
-                    )
-                }))
-        });
-        let Some(tools) = slot.tools.as_ref() else {
-            return block.into_any_element();
+        let mut items = Vec::new();
+        if let Some(missing) = &slot.missing {
+            items.push(notice_row(missing.message.clone(), true, &keywords));
+            items.extend(missing.install.iter().enumerate().map(|(index, command)| {
+                code_row(
+                    format!("install-{key}-{index}"),
+                    "Install with",
+                    command.clone(),
+                    &keywords,
+                )
+            }));
+        }
+        let Some(tools) = &slot.tools else {
+            return group.items(items);
         };
         let trusted = self.dev.settings.trust(kind) == Some(&tools.fingerprint);
-        block
-            .child(note(tools.label.clone()))
-            .children(tools.notes.iter().enumerate().map(|(i, tool_note)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .min_w_0()
-                    .child(note(tool_note.text.clone()))
-                    .when_some(tool_note.command.clone(), |d, command| {
-                        d.child(code_note(
-                            SharedString::from(format!("note-{key}-{i}")),
-                            command,
-                            cx,
-                        ))
-                    })
-            }))
-            .when(!trusted, |d| {
-                d.child(panel_warning(note(trust_notice(kind)), cx))
-            })
-            .child(
-                path_button(
-                    Button::new(SharedString::from(format!("trust-{key}"))),
+        items.push(
+            SettingItem::new(
+                format!("{label} tools"),
+                action_field(
                     if trusted {
                         format!("Disable {label} Tools")
                     } else {
                         format!("Trust Project & Enable {label}")
                     },
-                )
-                .disabled(self.loading || self.dev.discovering)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if trusted {
-                        this.distrust_kind(kind, cx)
-                    } else {
-                        this.trust_kind(kind, cx)
-                    }
-                })),
+                    None,
+                    weak,
+                    move |view, _, cx| {
+                        if trusted {
+                            view.distrust_kind(kind, cx)
+                        } else {
+                            view.trust_kind(kind, cx)
+                        }
+                    },
+                ),
             )
-            .when(trusted, |d| {
-                d.children(
-                    slot.health
-                        .iter()
-                        .map(|line| note(format!("{label} · {line}"))),
-                )
-                .child(
-                    path_button(
-                        Button::new(SharedString::from(format!("restart-{key}"))),
+            .description(tools.label.clone())
+            .disabled(self.loading || self.dev.discovering)
+            .keywords(keywords.iter().copied()),
+        );
+        for (index, tool_note) in tools.notes.iter().enumerate() {
+            items.push(text_row(tool_note.text.clone(), &keywords));
+            if let Some(command) = &tool_note.command {
+                items.push(code_row(
+                    format!("note-{key}-{index}"),
+                    "Command",
+                    command.clone(),
+                    &keywords,
+                ));
+            }
+        }
+        if !trusted {
+            items.push(notice_row(trust_notice(kind), false, &keywords));
+        } else {
+            items.extend(
+                slot.health
+                    .iter()
+                    .map(|line| text_row(line.clone(), &keywords)),
+            );
+            items.push(
+                SettingItem::new(
+                    "Language servers",
+                    action_field(
                         format!("Restart {label} Tools"),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.restart_kind(kind, cx))),
+                        Some(Lucide::RotateCw),
+                        weak,
+                        move |view, _, cx| view.restart_kind(kind, cx),
+                    ),
                 )
-            })
-            .into_any_element()
+                .keywords(keywords.iter().copied()),
+            );
+        }
+        group.items(items)
     }
 }
 

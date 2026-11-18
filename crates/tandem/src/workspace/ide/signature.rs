@@ -4,8 +4,11 @@
 //! entry that asks for them, and asked for again while the user types or moves the cursor
 //! with the card open, until the server says the cursor is in no call.
 use super::*;
-use crate::appearance::{RADIUS_CARD, RADIUS_CONTROL, palette};
+use crate::appearance::{
+    RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, ui_fonts,
+};
 use crate::scrolling::VerticalOnly as _;
+use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
@@ -469,9 +472,10 @@ fn cycle(index: usize, count: usize, delta: isize) -> usize {
 }
 
 /// The card of `hints` above the cursor of `editor`, or `None` while the cursor is not
-/// laid out: the signature in the monospace font with the active parameter in the accent
-/// colour, arrows and a counter when there are several signatures, and the parameter's
-/// and the signature's documentation below as Markdown, styled like the hover card.
+/// laid out: the signature in the editor's font (`face`) with the active parameter in the
+/// accent colour, arrows and a counter when there are several signatures, and the
+/// parameter's and the signature's documentation below as Markdown in the interface's
+/// font, styled like the hover card.
 pub(super) fn signature_card(
     hints: &SignatureState,
     editor: &Entity<EditorState>,
@@ -483,6 +487,8 @@ pub(super) fn signature_card(
     let cursor = state.cursor();
     let anchor = state.range_to_bounds(&(cursor..cursor))?;
     let p = palette(cx.theme().mode);
+    let interface = ui_fonts(cx).interface.clone();
+    let code_size = popup_code_size(face);
     let active = HighlightStyle {
         color: Some(p.accent),
         font_weight: Some(FontWeight::BOLD),
@@ -517,7 +523,7 @@ pub(super) fn signature_card(
             .flex_shrink_0()
             .items_center()
             .gap(px(2.))
-            .text_size(px(12.))
+            .face_sized(face, code_size)
             .text_color(p.secondary_foreground)
             .child(arrow("signature-previous", IconName::ChevronUp, -1))
             .child(format!("{} / {}", view.index + 1, view.count))
@@ -536,8 +542,8 @@ pub(super) fn signature_card(
             div()
                 .flex_1()
                 .min_w_0()
-                .font_family(cx.theme().mono_font_family.clone())
-                .font_features(face.features.clone())
+                .face(face)
+                .line_height(px(card_line_height(face.size)))
                 .child(label),
         );
     let mut style = TextViewStyle::default()
@@ -548,7 +554,7 @@ pub(super) fn signature_card(
                 .bg(p.content)
                 .p_2()
                 .rounded(px(RADIUS_CONTROL))
-                .text_size(px(12.)),
+                .face_sized(face, code_size),
         );
     // The editor's highlight theme, so code has the editor's colours.
     style.highlight_theme = cx.theme().highlight_theme.clone();
@@ -560,7 +566,11 @@ pub(super) fn signature_card(
     .into_iter()
     .filter_map(|(part, text)| {
         let id = SharedString::from(format!("signature-{part}-{serial}-{}", view.index));
-        Some(TextView::markdown(id, text?).style(style.clone()))
+        Some(
+            TextView::markdown(id, text?)
+                .style(style.clone())
+                .inline_code_style(StyleRefinement::default().face_family(face)),
+        )
     })
     .collect();
     let documentation = (!parts.is_empty()).then(|| {
@@ -588,9 +598,8 @@ pub(super) fn signature_card(
         .border_color(p.border)
         .bg(p.surface)
         .shadow_lg()
-        .font_family(cx.theme().font_family.clone())
-        .text_size(px(13.))
-        .line_height(px(19.))
+        .face(&interface)
+        .line_height(px(card_line_height(interface.size)))
         .text_color(p.foreground)
         .child(signature_row)
         .children(documentation)

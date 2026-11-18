@@ -5,8 +5,11 @@
 
 use super::content::{HoverContent, ProblemContent, Tone};
 use super::hit;
-use crate::appearance::{RADIUS_CARD, RADIUS_CONTROL, palette};
+use crate::appearance::{
+    RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, ui_fonts,
+};
 use crate::scrolling::VerticalOnly as _;
+use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -249,6 +252,10 @@ impl Render for HoverTip {
         };
 
         let p = palette(cx.theme().mode);
+        // Prose is in the interface's font, code in the editor's.
+        let fonts = ui_fonts(cx);
+        let (interface, editor) = (fonts.interface.clone(), fonts.editor.clone());
+        let code_size = popup_code_size(&editor);
         let viewport = window.viewport_size();
         let max_width = px(MAX_WIDTH)
             .min(viewport.width - px(EDGE * 2.))
@@ -270,11 +277,13 @@ impl Render for HoverTip {
             let mut style = TextViewStyle::default()
                 .paragraph_gap(rems(0.5))
                 .heading_font_size(|_, base| base)
-                .code_block(code_block.text_size(px(12.)));
+                .code_block(code_block.face_sized(&editor, code_size));
             // The editor's highlight theme, so code has the editor's colours.
             style.highlight_theme = cx.theme().highlight_theme.clone();
             style
         };
+        // Inline code: the editor's family and features at a size relative to the prose.
+        let inline_code = || StyleRefinement::default().face_family(&editor);
         // A code block inside prose: a well of the editor's background.
         let well = || {
             StyleRefinement::default()
@@ -307,6 +316,7 @@ impl Render for HoverTip {
                         part.content.message.clone(),
                     )
                     .style(style(well()))
+                    .inline_code_style(inline_code())
                     .selectable(true)
                 }))
         });
@@ -322,7 +332,7 @@ impl Render for HoverTip {
                     .py_2()
                     .rounded(px(RADIUS_CONTROL))
                     .bg(p.content)
-                    .font_family(cx.theme().mono_font_family.clone())
+                    .face_sized(&editor, code_size)
                     .child(
                         TextView::markdown(
                             ("hover-tip-signature", part.generation),
@@ -333,6 +343,7 @@ impl Render for HoverTip {
                                 .bg(Hsla::transparent_black())
                                 .p_0(),
                         ))
+                        .inline_code_style(inline_code())
                         .selectable(true),
                     )
             });
@@ -345,6 +356,7 @@ impl Render for HoverTip {
                         part.content.documentation_markdown(),
                     )
                     .style(style(well()))
+                    .inline_code_style(inline_code())
                     .selectable(true),
                 )
             });
@@ -381,9 +393,8 @@ impl Render for HoverTip {
             .border_color(p.border)
             .bg(p.surface)
             .shadow_lg()
-            .font_family(cx.theme().font_family.clone())
-            .text_size(px(13.))
-            .line_height(px(19.))
+            .face(&interface)
+            .line_height(px(card_line_height(interface.size)))
             .text_color(p.foreground)
             .child(
                 div()

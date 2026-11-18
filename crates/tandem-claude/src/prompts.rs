@@ -190,6 +190,44 @@ pub fn takeover_chat(plan: &Plan, current: usize, text: &str) -> String {
     format!("{context}\n\n{text}")
 }
 
+/// The message for "Commit" (`push` false) or "Commit & push" on the Task complete card:
+/// the task's goal and steps, how to commit only its changes (staging its files by name,
+/// never everything), and whether to push. `unsaved` lists the files with unsaved changes
+/// in the editor, which git does not see. The turn runs git only, so it keeps the rule
+/// against changing project files.
+pub fn commit(plan: &Plan, push: bool, unsaved: &[String]) -> String {
+    let mut lines = vec![
+        if push {
+            "[Tandem] The user pressed \"Commit & push\" on the Task complete card: commit this task's changes, then push them."
+        } else {
+            "[Tandem] The user pressed \"Commit\" on the Task complete card: commit this task's changes."
+        }
+        .to_owned(),
+        format!("Goal: {}", plan.goal),
+        "Steps:".to_owned(),
+    ];
+    lines.extend(
+        plan.steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| format!("{}. {}: {}", index + 1, step_name(step), step.summary)),
+    );
+    if !unsaved.is_empty() {
+        lines.push(format!(
+            "These files have unsaved changes in the editor, so git does not see them: {}. Commit what is saved and tell the user that these changes are not in the commit.",
+            unsaved.join(", ")
+        ));
+    }
+    lines.push("First run git status and git diff (staged and unstaged) to see what changed. Commit only this task's changes: leave out unrelated changes and files that may hold secrets (such as .env files, keys or credentials), and when you are not sure whether a file belongs, ask the user in chat before committing. Stage this task's files by name (git add <path>...); do not use git add -A, git add . or git commit -a. Write a clear commit message that follows this repository's conventions (see git log) and the commit rules in your CLAUDE.md instructions and the project's CLAUDE.md files, if any.".to_owned());
+    lines.push("Do not change project files, amend earlier commits, rebase or force-push: this turn only runs git. If there is nothing to commit, or git refuses (for example because a hook fails), stop and tell the user why.".to_owned());
+    lines.push(if push {
+        "After the commit, push the current branch to its remote, and set its upstream if it has none. Finish with the commit hash, where it was pushed, and one short sentence on what the commit holds."
+    } else {
+        "Do not push. Finish with the commit hash and one short sentence on what the commit holds."
+    }.to_owned());
+    lines.join("\n")
+}
+
 fn numbered_criteria(plan: &Plan) -> impl Iterator<Item = String> + '_ {
     plan.done_when
         .iter()
@@ -233,7 +271,9 @@ fn all_finished() -> String {
     "[Tandem] All steps of the plan are finished. Do not edit files.".to_owned()
 }
 
-fn recap_block(task: &ChatTask, items: &[ChatItem]) -> String {
+/// What Claude needs to know when its earlier conversation could not be restored: the
+/// plan with each step's state and the last messages, followed by a blank line.
+pub(crate) fn recap_block(task: &ChatTask, items: &[ChatItem]) -> String {
     let mut lines = vec![
         "[Tandem] The earlier conversation with you could not be restored, so here is where things stand."
             .to_owned(),
@@ -714,6 +754,65 @@ mod tests {
             "[Tandem] Takeover is still active. Every step is finished.\n\nUse serde_json."
         );
         assert_eq!(takeover_chat(&plan, 0, "/compact"), "/compact");
+    }
+
+    /// The rules every commit message repeats, after the goal and the steps.
+    const COMMIT_RULES: &str = "First run git status and git diff (staged and unstaged) to see what changed. Commit only this task's changes: leave out unrelated changes and files that may hold secrets (such as .env files, keys or credentials), and when you are not sure whether a file belongs, ask the user in chat before committing. Stage this task's files by name (git add <path>...); do not use git add -A, git add . or git commit -a. Write a clear commit message that follows this repository's conventions (see git log) and the commit rules in your CLAUDE.md instructions and the project's CLAUDE.md files, if any.\n\
+         Do not change project files, amend earlier commits, rebase or force-push: this turn only runs git. If there is nothing to commit, or git refuses (for example because a hook fails), stop and tell the user why.";
+
+    #[test]
+    fn commit_names_the_task_and_does_not_push() {
+        assert_eq!(
+            commit(&guided_plan(), false, &[]),
+            format!(
+                "[Tandem] The user pressed \"Commit\" on the Task complete card: commit this task's changes.\n\
+                 Goal: Print results as JSON when --json is set\n\
+                 Steps:\n\
+                 1. Edit src/cli.rs: Add `json` to Args\n\
+                 2. Run cargo add serde: Add serde\n\
+                 3. Create tests/cli.rs: Add a test\n\
+                 {COMMIT_RULES}\n\
+                 Do not push. Finish with the commit hash and one short sentence on what the commit holds."
+            )
+        );
+    }
+
+    #[test]
+    fn commit_and_push_pushes_the_current_branch() {
+        assert_eq!(
+            commit(&guided_plan(), true, &[]),
+            format!(
+                "[Tandem] The user pressed \"Commit & push\" on the Task complete card: commit this task's changes, then push them.\n\
+                 Goal: Print results as JSON when --json is set\n\
+                 Steps:\n\
+                 1. Edit src/cli.rs: Add `json` to Args\n\
+                 2. Run cargo add serde: Add serde\n\
+                 3. Create tests/cli.rs: Add a test\n\
+                 {COMMIT_RULES}\n\
+                 After the commit, push the current branch to its remote, and set its upstream if it has none. Finish with the commit hash, where it was pushed, and one short sentence on what the commit holds."
+            )
+        );
+    }
+
+    #[test]
+    fn commit_stages_the_task_files_by_name_and_never_everything() {
+        for push in [false, true] {
+            let prompt = commit(&guided_plan(), push, &[]);
+            assert!(
+                prompt.contains("Stage this task's files by name (git add <path>...); do not use git add -A, git add . or git commit -a."),
+                "{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn commit_names_the_files_git_cannot_see_yet() {
+        let unsaved = ["src/cli.rs".to_owned(), "src/main.rs".to_owned()];
+        let prompt = commit(&guided_plan(), false, &unsaved);
+        assert!(
+            prompt.contains("3. Create tests/cli.rs: Add a test\nThese files have unsaved changes in the editor, so git does not see them: src/cli.rs, src/main.rs. Commit what is saved and tell the user that these changes are not in the commit.\nFirst run git status"),
+            "{prompt}"
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ import * as mockSdk from './support/mock-sdk.mjs';
 import { createHelper } from '../src/host.mjs';
 import { GUIDED_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE } from '../src/policy.mjs';
 
-const { queries } = mockSdk;
+const { queries, TOOLS_MODEL } = mockSdk;
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const RATE_LIMIT_TEXT = "Your Claude plan's usage limit was reached. Try again later.";
 const WAIT_MS = 2000;
@@ -913,7 +913,16 @@ test('the plan scenario produces its events in order after the turn reply', asyn
     { type: 'reply', id, ok: true, data: {} },
     { type: 'event', event: 'turn_started', turn: id },
     { type: 'event', event: 'text_delta', text: 'Here' },
-    { type: 'event', event: 'activity', kind: 'read', label: 'src/cli.rs' },
+    {
+      type: 'event',
+      event: 'activity',
+      kind: 'read',
+      label: 'src/cli.rs',
+      id: 'toolu_1',
+      tool: 'Read',
+      parent: null,
+      detail: { type: 'read', path: 'src/cli.rs', offset: null, limit: null },
+    },
     request,
     { type: 'event', event: 'assistant_text', text: 'Here is the plan.' },
     { type: 'event', event: 'turn_finished', turn: id, status: 'completed', error: null },
@@ -1017,6 +1026,348 @@ test('close_session closes the query without a session_closed event', async () =
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(!h.frames.some(isEvent('session_closed')));
   assert.deepEqual(query.prompts, []);
+});
+
+// --- tool calls, progress and usage -----------------------------------------------------
+
+function events(h, from = 0) {
+  return h.frames.slice(from).filter((frame) => frame.type === 'event');
+}
+
+function eventsNamed(h, name, from = 0) {
+  return events(h, from).filter((frame) => frame.event === name);
+}
+
+/** Runs the `tools` scenario and resolves with the frames it produced and the time span. */
+async function runTools(h) {
+  const from = h.frames.length;
+  const before = Date.now();
+  const id = h.turn('tools');
+  await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  return { from, id, before, after: Date.now() };
+}
+
+test('tool calls carry their id, tool, parent and detail', async () => {
+  const h = start();
+  await h.open();
+  const { from } = await runTools(h);
+  assert.deepEqual(eventsNamed(h, 'activity', from), [
+    {
+      type: 'event',
+      event: 'activity',
+      kind: 'command',
+      label: 'cargo test',
+      id: 'toolu_b',
+      tool: 'Bash',
+      parent: null,
+      detail: { type: 'bash', command: 'cargo test', description: 'Run tests' },
+    },
+    {
+      type: 'event',
+      event: 'activity',
+      kind: 'tool',
+      label: 'Agent',
+      id: 'toolu_a',
+      tool: 'Agent',
+      parent: null,
+      detail: { type: 'agent', description: 'Find callers', subagent_type: 'explorer' },
+    },
+    {
+      type: 'event',
+      event: 'activity',
+      kind: 'read',
+      label: 'src/cli.rs',
+      id: 'toolu_r',
+      tool: 'Read',
+      parent: 'toolu_a',
+      detail: { type: 'read', path: 'src/cli.rs', offset: 1, limit: 20 },
+    },
+  ]);
+});
+
+test('results come back for shown tool calls only', async () => {
+  const h = start();
+  await h.open();
+  const { from } = await runTools(h);
+  assert.deepEqual(eventsNamed(h, 'tool_result', from), [
+    {
+      type: 'event',
+      event: 'tool_result',
+      id: 'toolu_r',
+      output: 'fn main() {}',
+      is_error: false,
+      truncated: false,
+    },
+    {
+      type: 'event',
+      event: 'tool_result',
+      id: 'toolu_b',
+      output: 'test result: FAILED',
+      is_error: true,
+      truncated: false,
+    },
+    {
+      type: 'event',
+      event: 'tool_result',
+      id: 'toolu_a',
+      output: 'Found 2 callers',
+      is_error: false,
+      truncated: false,
+    },
+  ]);
+});
+
+test('progress follows the main conversation and changes only when it differs', async () => {
+  const h = start();
+  await h.open();
+  const { from } = await runTools(h);
+  const progress = eventsNamed(h, 'progress', from).map(({ state, tool }) => [state, tool]);
+  assert.deepEqual(progress, [
+    ['working', null],
+    ['thinking', null],
+    ['tool', 'Bash'],
+    ['tool', 'Agent'],
+    ['tool', null],
+    ['compacting', null],
+    ['working', null],
+    ['responding', null],
+  ]);
+  const finished = h.frames.findIndex(isEvent('turn_finished'));
+  assert.ok(
+    h.frames.slice(finished).every((frame) => frame.event !== 'progress'),
+    'no progress after the turn',
+  );
+});
+
+test('the session model is reported from init once', async () => {
+  const h = start();
+  await h.open();
+  const first = await runTools(h);
+  assert.deepEqual(eventsNamed(h, 'session_info', first.from), [
+    { type: 'event', event: 'session_info', model: TOOLS_MODEL },
+  ]);
+  const second = await runTools(h);
+  assert.deepEqual(eventsNamed(h, 'session_info', second.from), []);
+});
+
+test('the prompt cache is reported once per main response from its request time', async () => {
+  const h = start();
+  await h.open();
+  const { from, before, after } = await runTools(h);
+  const cache = eventsNamed(h, 'cache', from);
+  assert.equal(cache.length, 2, JSON.stringify(cache));
+  for (const event of cache) {
+    assert.equal(event.ttl, '1h');
+    assert.ok(event.at_ms >= before && event.at_ms <= after, JSON.stringify(event));
+  }
+});
+
+test('a rate limit event updates the plan limits', async () => {
+  const h = start();
+  await h.open();
+  const { from } = await runTools(h);
+  assert.deepEqual(eventsNamed(h, 'limits', from), [
+    {
+      type: 'event',
+      event: 'limits',
+      five_hour: { pct: 42, resets_at: 1_763_480_000 },
+      seven_day: null,
+      scoped: [],
+      source: 'rate_limit_event',
+    },
+  ]);
+});
+
+test('without getContextUsage the context comes from the last main response', async () => {
+  const h = start();
+  await h.open();
+  const { from } = await runTools(h);
+  const finished = h.frames.findIndex(isEvent('turn_finished'));
+  const context = eventsNamed(h, 'usage_context', from);
+  assert.deepEqual(context, [
+    {
+      type: 'event',
+      event: 'usage_context',
+      used: 5345,
+      max: 200_000,
+      percent: 2.7,
+      model: TOOLS_MODEL,
+    },
+  ]);
+  assert.ok(h.frames.indexOf(context[0]) > finished, 'reported once the window is known');
+});
+
+test('context usage and plan limits are asked for after open and after each turn', async () => {
+  const h = start({ MOCK_USAGE: 'ok' });
+  const { query } = await h.open();
+  const context = await h.waitFor(isEvent('usage_context'));
+  assert.deepEqual(context, {
+    type: 'event',
+    event: 'usage_context',
+    used: 84_210,
+    max: 200_000,
+    percent: 42.1,
+    model: TOOLS_MODEL,
+  });
+  const limits = await h.waitFor(isEvent('limits'));
+  assert.deepEqual(limits, {
+    type: 'event',
+    event: 'limits',
+    five_hour: { pct: 37, resets_at: Date.parse('2026-11-18T15:40:00Z') / 1000 },
+    seven_day: { pct: 12, resets_at: Date.parse('2026-11-23T09:00:00Z') / 1000 },
+    scoped: [{ name: 'Fable', pct: 64, resets_at: Date.parse('2026-11-23T09:00:00Z') / 1000 }],
+    source: 'usage',
+  });
+  assert.deepEqual(
+    query.calls.filter(([name]) => name === 'getContextUsage' || name === 'usage'),
+    [
+      ['getContextUsage', { detail: 'summary' }],
+      ['usage', { skipBehaviors: true }],
+    ],
+  );
+
+  const { from } = await runTools(h);
+  await h.waitFor(
+    (frame) => isEvent('usage_context')(frame) && frame.used === 84_210,
+    h.frames.findIndex(isEvent('turn_finished')),
+  );
+  const live = eventsNamed(h, 'usage_context', from);
+  assert.deepEqual(
+    live.map(({ used, max, percent }) => [used, max, percent]),
+    [
+      [5030, 200_000, 2.5],
+      [5345, 200_000, 2.7],
+      [84_210, 200_000, 42.1],
+    ],
+    'live estimates while the turn runs, then the answer after it',
+  );
+  assert.deepEqual(
+    query.calls.filter(([name]) => name === 'getContextUsage' || name === 'usage'),
+    [
+      ['getContextUsage', { detail: 'summary' }],
+      ['usage', { skipBehaviors: true }],
+      ['getContextUsage', { detail: 'summary' }],
+    ],
+    'the plan usage is asked for at most every 180 s',
+  );
+});
+
+test('the synthetic message of an API error leaves the context and cache alone', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('api_error');
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  assert.equal(finished.error, RATE_LIMIT_TEXT);
+  assert.deepEqual(
+    eventsNamed(h, 'cache', from).map(({ ttl }) => ttl),
+    ['1h'],
+    'only the real response reports the cache',
+  );
+  assert.deepEqual(
+    eventsNamed(h, 'usage_context', from).map(({ used, model }) => [used, model]),
+    [[5345, TOOLS_MODEL]],
+  );
+});
+
+test('a real response with an error still counts for the context and cache', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('cut_off');
+  await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  assert.deepEqual(
+    eventsNamed(h, 'cache', from).map(({ ttl }) => ttl),
+    ['1h'],
+  );
+  assert.deepEqual(
+    eventsNamed(h, 'usage_context', from).map(({ used, model }) => [used, model]),
+    [[5345, TOOLS_MODEL]],
+  );
+});
+
+test('an empty context before any main response is no data', async () => {
+  const h = start({ MOCK_USAGE: 'ok' });
+  const { query } = await h.open();
+  let asks = 0;
+  // Claude Code counts nothing in a session that has not called the model yet.
+  const empty = { ...mockSdk.CONTEXT_USAGE, totalTokens: 0, percentage: 0 };
+  query.query.getContextUsage = async () => (asks++ === 0 ? empty : mockSdk.CONTEXT_USAGE);
+  await h.waitFor(isEvent('limits'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(asks, 1);
+  assert.deepEqual(eventsNamed(h, 'usage_context'), []);
+
+  const { from } = await runTools(h);
+  await h.waitFor((frame) => isEvent('usage_context')(frame) && frame.used === 84_210, from);
+  assert.deepEqual(
+    eventsNamed(h, 'usage_context', from).map(({ used, max }) => [used, max]),
+    [
+      [5030, 200_000],
+      [5345, 200_000],
+      [84_210, 200_000],
+    ],
+    'the window it named lets the first responses show live',
+  );
+});
+
+test('a context answer never replaces a newer figure', async () => {
+  const h = start({ MOCK_USAGE: 'ok' });
+  const { query } = await h.open();
+  const answers = [];
+  query.query.getContextUsage = () => new Promise((resolve) => answers.push(resolve));
+  await h.waitFor(isEvent('limits'));
+  const context = (used) => ({ ...mockSdk.CONTEXT_USAGE, totalTokens: used });
+  answers[0](context(20_000));
+  await h.waitFor((frame) => isEvent('usage_context')(frame) && frame.used === 20_000);
+
+  // Asked after this turn, answered only after the next turn's responses came in.
+  const hello = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: hello }));
+  const { from } = await runTools(h);
+  assert.equal(answers.length, 3);
+  answers[1](context(1_000));
+  await new Promise((resolve) => setImmediate(resolve));
+  answers[2](context(84_210));
+  await h.waitFor((frame) => isEvent('usage_context')(frame) && frame.used === 84_210, from);
+  assert.deepEqual(
+    eventsNamed(h, 'usage_context').map(({ used }) => used),
+    [20_000, 5030, 5345, 84_210],
+  );
+});
+
+test('usage calls that fail or throw never break the session or a turn', async () => {
+  for (const mode of ['fail', 'throw']) {
+    const h = start({ MOCK_USAGE: mode });
+    const { reply, query } = await h.open();
+    assert.equal(reply.ok, true);
+    const id = h.turn('hello');
+    const finished = await h.waitFor(isEvent('turn_finished', { turn: id }));
+    assert.equal(finished.status, 'completed');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(eventsNamed(h, 'usage_context'), [], mode);
+    assert.deepEqual(eventsNamed(h, 'limits'), [], mode);
+    assert.ok(query.calls.some(([name]) => name === 'getContextUsage'), mode);
+  }
+});
+
+test('a session that closed reports no late usage', async () => {
+  const h = start({ MOCK_USAGE: 'ok' });
+  const { query } = await h.open();
+  await h.waitFor(isEvent('limits'));
+  let answer;
+  query.query.getContextUsage = () =>
+    new Promise((resolve) => {
+      answer = resolve;
+    });
+  const id = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  const closed = h.send({ type: 'close_session' });
+  await h.waitFor(isReply(closed));
+  const from = h.frames.length;
+  answer({ totalTokens: 1, maxTokens: 2, model: 'm' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events(h, from), []);
 });
 
 // --- host frames -----------------------------------------------------------------------

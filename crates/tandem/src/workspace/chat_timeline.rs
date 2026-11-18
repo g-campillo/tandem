@@ -1,0 +1,830 @@
+//! The chat timeline's pure decisions: which side each item sits on, where Claude's
+//! header and the connector lines go, which tool calls nest under a subagent call, each
+//! row's status dot, what each tool call shows (its summary line, diff, folded output
+//! and search results), and which worked-out calls are kept for drawing. Kept free of
+//! GPUI so they are tested directly.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use tandem_core::chat::{ActivityKind, ChatItem, ItemKind, TodoItem, ToolDetail, ToolResult};
+
+/// How many values an `ItemCache` holds before adding one first forgets those of items
+/// its task no longer has.
+pub const CACHED_ITEMS: usize = 512;
+
+/// Values worked out for the chat items of one task, by item id. Showing another task
+/// forgets them all. Once it holds its limit, adding a value first forgets those whose
+/// item the task no longer has, but never the task's own: they are drawn on every frame,
+/// so it grows with a task that has more.
+pub struct ItemCache<V> {
+    task: Option<String>,
+    values: HashMap<i64, V>,
+    limit: usize,
+}
+
+impl<V> Default for ItemCache<V> {
+    fn default() -> Self {
+        ItemCache::new(CACHED_ITEMS)
+    }
+}
+
+impl<V> ItemCache<V> {
+    pub fn new(limit: usize) -> Self {
+        ItemCache {
+            task: None,
+            values: HashMap::new(),
+            limit,
+        }
+    }
+
+    /// Makes `task` (by id) the one whose items the cache holds, forgetting the values of
+    /// any other.
+    pub fn show_task(&mut self, task: Option<&str>) {
+        if self.task.as_deref() != task {
+            self.values.clear();
+            self.task = task.map(str::to_owned);
+        }
+    }
+
+    pub fn get(&self, id: i64) -> Option<&V> {
+        self.values.get(&id)
+    }
+
+    /// Keeps `value` for item `id`; `items` are the task's items.
+    pub fn insert(&mut self, id: i64, value: V, items: &[ChatItem]) {
+        if self.values.len() >= self.limit {
+            let current: HashSet<i64> = items.iter().map(|item| item.id).collect();
+            self.values.retain(|id, _| current.contains(id));
+        }
+        self.values.insert(id, value);
+    }
+
+    pub fn clear(&mut self) {
+        self.values.clear();
+        self.task = None;
+    }
+}
+
+/// The status dot beside one of Claude's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DotState {
+    /// Still going: pulses in the text colour.
+    Working,
+    /// A tool call that returned: green.
+    Done,
+    /// A tool call that returned an error: red.
+    Failed,
+    /// A tool call cut off by the end of its turn, or a notice: grey.
+    Stopped,
+    /// Finished text or a card: the text colour.
+    Plain,
+}
+
+/// Whether `item` was made during the turn that is running, which started at
+/// `turn_started_ms` (`None` when no turn runs).
+pub fn in_running_turn(item: &ChatItem, turn_started_ms: Option<i64>) -> bool {
+    turn_started_ms.is_some_and(|started| item.created_at_ms >= started)
+}
+
+/// The dot of a row of Claude's, given whether its item belongs to the running turn. A
+/// tool call works until its result arrives and is grey when its turn ended first; a call
+/// saved before calls had ids never gets a result, so its dot stays plain. A pending
+/// permission works too, waiting for the user.
+pub fn dot_state(kind: &ItemKind, in_turn: bool) -> DotState {
+    let waiting = if in_turn {
+        DotState::Working
+    } else {
+        DotState::Stopped
+    };
+    match kind {
+        ItemKind::Activity {
+            result: Some(result),
+            ..
+        } if result.is_error => DotState::Failed,
+        ItemKind::Activity {
+            result: Some(_), ..
+        } => DotState::Done,
+        ItemKind::Activity { id: None, .. } => DotState::Plain,
+        ItemKind::Activity { .. } => waiting,
+        ItemKind::Check { result } if result.passed => DotState::Done,
+        ItemKind::Permission {
+            allowed: Some(true),
+            ..
+        } => DotState::Done,
+        ItemKind::Permission {
+            allowed: Some(false),
+            ..
+        } => DotState::Stopped,
+        ItemKind::Permission { allowed: None, .. } => waiting,
+        ItemKind::Notice { .. } => DotState::Stopped,
+        ItemKind::User { .. }
+        | ItemKind::Assistant { .. }
+        | ItemKind::Check { .. }
+        | ItemKind::Plan { .. }
+        | ItemKind::Changes { .. } => DotState::Plain,
+    }
+}
+
+/// What the gutter of one of Claude's rows draws besides its dot: the "Claude" header
+/// above the row, which starts each run of Claude's rows, and the connector lines to the
+/// rows before and after it in the same run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gutter {
+    pub header: bool,
+    pub line_above: bool,
+    pub line_below: bool,
+}
+
+/// One row of the chat transcript, top to bottom. Items are indexes into the items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// A message from the user, on the right.
+    You(usize),
+    /// One of Claude's items on the left timeline, with the subagent calls made under it.
+    Claude {
+        item: usize,
+        nested: Vec<usize>,
+        gutter: Gutter,
+    },
+    /// Claude's reply as it arrives.
+    Streaming(Gutter),
+    /// What Claude is doing while a turn runs.
+    Working(Gutter),
+}
+
+/// The transcript's rows for `items`, followed by the streaming reply and the working
+/// row when they show. Tool calls a subagent made (`parent` set) sit under the call that
+/// started the subagent, and calls of a subagent started by another subagent under the
+/// outermost one; a call whose subagent is not in the chat keeps a row of its own.
+pub fn timeline(items: &[ChatItem], streaming: bool, working: bool) -> Vec<Row> {
+    // The top-level row each tool use id belongs to.
+    let mut owner = std::collections::HashMap::<&str, usize>::new();
+    // (item, nested items) of each top-level row, and `None` for each tail row.
+    let mut rows: Vec<Option<(usize, Vec<usize>)>> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if let ItemKind::Activity { id, parent, .. } = &item.kind {
+            let parent_row = parent
+                .as_deref()
+                .and_then(|parent| owner.get(parent).copied());
+            if let Some(row) = parent_row {
+                if let Some(Some((_, nested))) = rows.get_mut(row) {
+                    nested.push(index);
+                }
+                if let Some(id) = id {
+                    owner.insert(id, row);
+                }
+                continue;
+            }
+            if let Some(id) = id {
+                owner.insert(id, rows.len());
+            }
+        }
+        rows.push(Some((index, Vec::new())));
+    }
+    let you = |row: &Option<(usize, Vec<usize>)>| matches!(row, Some((index, _)) if matches!(items[*index].kind, ItemKind::User { .. }));
+    let tail = usize::from(streaming) + usize::from(working);
+    rows.extend(std::iter::repeat_n(None, tail));
+    let claude_at = |at: Option<usize>| at.and_then(|at| rows.get(at)).is_some_and(|row| !you(row));
+    let mut shown = Vec::with_capacity(rows.len());
+    for (at, row) in rows.iter().enumerate() {
+        let line_above = claude_at(at.checked_sub(1));
+        let gutter = Gutter {
+            header: !line_above,
+            line_above,
+            line_below: claude_at(Some(at + 1)),
+        };
+        shown.push(match row {
+            Some((index, _)) if you(row) => Row::You(*index),
+            Some((index, nested)) => Row::Claude {
+                item: *index,
+                nested: nested.clone(),
+                gutter,
+            },
+            None if streaming && at + tail == rows.len() => Row::Streaming(gutter),
+            None => Row::Working(gutter),
+        });
+    }
+    shown
+}
+
+/// The gutter of the `index`th of `count` calls nested under a subagent call: joined to
+/// its neighbours, with no header.
+pub fn nested_gutter(index: usize, count: usize) -> Gutter {
+    Gutter {
+        header: false,
+        line_above: index > 0,
+        line_below: index + 1 < count,
+    }
+}
+
+/// The toggle under folded lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldToggle {
+    /// This many lines are hidden.
+    More(usize),
+    /// Everything shows; the toggle folds it again.
+    Less,
+}
+
+/// How many lines of each part of a card show (such as a command and its output, with
+/// `totals` lines and at most `limits` lines when folded), and the toggle under them. A
+/// part only one line over its limit shows whole, since the toggle would take that line's
+/// place.
+pub fn fold(
+    totals: &[usize],
+    limits: &[usize],
+    expanded: bool,
+) -> (Vec<usize>, Option<FoldToggle>) {
+    let foldable = |(total, limit): (&usize, &usize)| *total > limit + 1;
+    if !totals.iter().zip(limits).any(foldable) {
+        return (totals.to_vec(), None);
+    }
+    if expanded {
+        return (totals.to_vec(), Some(FoldToggle::Less));
+    }
+    let shown: Vec<usize> = totals
+        .iter()
+        .zip(limits)
+        .map(|pair| if foldable(pair) { *pair.1 } else { *pair.0 })
+        .collect();
+    let hidden = totals.iter().sum::<usize>() - shown.iter().sum::<usize>();
+    (shown, Some(FoldToggle::More(hidden)))
+}
+
+/// The words on a fold toggle.
+pub fn fold_label(toggle: FoldToggle) -> String {
+    match toggle {
+        FoldToggle::More(1) => "Show 1 more line".into(),
+        FoldToggle::More(hidden) => format!("Show {hidden} more lines"),
+        FoldToggle::Less => "Show less".into(),
+    }
+}
+
+/// How a line of a diff changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffSign {
+    Same,
+    Removed,
+    Added,
+    /// Between two edits of a multi-edit; its text is empty.
+    Gap,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine {
+    pub sign: DiffSign,
+    pub text: String,
+}
+
+/// The most cells the line diff fills in; past it, the changed middle shows as removed
+/// then added whole.
+const DIFF_CELLS: usize = 400_000;
+
+/// A line diff of `old` and `new`: their longest common lines stay, and within each
+/// change the removed lines come before the added ones.
+pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let line = |sign, text: &str| DiffLine {
+        sign,
+        text: text.to_owned(),
+    };
+    let (old_mid, new_mid) = (
+        &old[prefix..old.len() - suffix],
+        &new[prefix..new.len() - suffix],
+    );
+    let mut diff: Vec<DiffLine> = old[..prefix]
+        .iter()
+        .map(|text| line(DiffSign::Same, text))
+        .collect();
+    let (n, m) = (old_mid.len(), new_mid.len());
+    if n.saturating_mul(m) > DIFF_CELLS {
+        diff.extend(old_mid.iter().map(|text| line(DiffSign::Removed, text)));
+        diff.extend(new_mid.iter().map(|text| line(DiffSign::Added, text)));
+    } else {
+        // shared[i][j]: the longest common lines of old_mid[i..] and new_mid[j..].
+        let width = m + 1;
+        let mut shared = vec![0u32; (n + 1) * width];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                shared[i * width + j] = if old_mid[i] == new_mid[j] {
+                    shared[(i + 1) * width + j + 1] + 1
+                } else {
+                    shared[(i + 1) * width + j].max(shared[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n || j < m {
+            if i < n && j < m && old_mid[i] == new_mid[j] {
+                diff.push(line(DiffSign::Same, old_mid[i]));
+                (i, j) = (i + 1, j + 1);
+            } else if i < n && (j == m || shared[(i + 1) * width + j] >= shared[i * width + j + 1])
+            {
+                diff.push(line(DiffSign::Removed, old_mid[i]));
+                i += 1;
+            } else {
+                diff.push(line(DiffSign::Added, new_mid[j]));
+                j += 1;
+            }
+        }
+    }
+    diff.extend(
+        old[old.len() - suffix..]
+            .iter()
+            .map(|text| line(DiffSign::Same, text)),
+    );
+    diff
+}
+
+/// A diff as the lines of a unified diff: each after its sign (` `, `-` or `+`), with an
+/// `@@` hunk mark between the edits of a multi-edit.
+pub fn diff_text(lines: &[DiffLine]) -> String {
+    lines
+        .iter()
+        .map(|line| match line.sign {
+            DiffSign::Same => format!(" {}", line.text),
+            DiffSign::Removed => format!("-{}", line.text),
+            DiffSign::Added => format!("+{}", line.text),
+            DiffSign::Gap => "@@".to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The (added, removed) line counts of a diff.
+pub fn diff_counts(lines: &[DiffLine]) -> (usize, usize) {
+    let count = |sign| lines.iter().filter(|line| line.sign == sign).count();
+    (count(DiffSign::Added), count(DiffSign::Removed))
+}
+
+/// Tool output as plain text: terminal escape sequences and other control characters
+/// removed, each line as a terminal leaves it after carriage returns overwrite it (the
+/// text after the last one), and no blank lines at the end.
+pub fn plain_output(text: &str) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                // A control sequence: parameters and intermediates up to a final byte.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // An operating system command, ended by BEL or ESC \.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' {
+                            break;
+                        }
+                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                // Intermediates, then the final byte, as in ESC ( B.
+                Some(c) if ('\u{20}'..='\u{2f}').contains(&c) => {
+                    while chars
+                        .next_if(|c| ('\u{20}'..='\u{2f}').contains(c))
+                        .is_some()
+                    {}
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\n' | '\t' | '\r' => clean.push(c),
+            c if c.is_control() => {}
+            c => clean.push(c),
+        }
+    }
+    let lines: Vec<&str> = clean
+        .lines()
+        .map(|line| {
+            line.rsplit('\r')
+                .find(|part| !part.is_empty())
+                .unwrap_or_default()
+        })
+        .collect();
+    let end = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(0, |last| last + 1);
+    lines[..end].join("\n")
+}
+
+/// Lines of code joined for one text element: `text` holds them with line breaks between
+/// and tabs as four spaces, and `lines` the byte range of each in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CodeText {
+    pub text: String,
+    pub lines: Vec<Range<usize>>,
+}
+
+/// `lines` as one `CodeText`.
+pub fn code_text<'a>(lines: impl IntoIterator<Item = &'a str>) -> CodeText {
+    let mut code = CodeText::default();
+    for (index, line) in lines.into_iter().enumerate() {
+        if index > 0 {
+            code.text.push('\n');
+        }
+        let start = code.text.len();
+        code.text.push_str(&line.replace('\t', "    "));
+        code.lines.push(start..code.text.len());
+    }
+    code
+}
+
+/// `runs` (sorted byte ranges of a text that do not overlap) cut at the text's `lines`,
+/// each line's runs counted from the line's start.
+pub fn split_runs<T: Clone>(
+    runs: &[(Range<usize>, T)],
+    lines: &[Range<usize>],
+) -> Vec<Vec<(Range<usize>, T)>> {
+    lines
+        .iter()
+        .map(|line| {
+            runs.iter()
+                .filter(|(run, _)| run.start < line.end && line.start < run.end)
+                .map(|(run, style)| {
+                    let start = run.start.max(line.start) - line.start;
+                    let end = run.end.min(line.end) - line.start;
+                    (start..end, style.clone())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The lines a Read call read, from its 1-based first line `offset` and line count
+/// `limit`; `None` for the whole file.
+pub fn read_range(offset: Option<u64>, limit: Option<u64>) -> Option<String> {
+    let first = offset.unwrap_or(1).max(1);
+    match (offset, limit) {
+        (None, None) => None,
+        (_, Some(1)) => Some(format!("line {first}")),
+        (_, Some(count)) => Some(format!(
+            "lines {first}–{}",
+            first.saturating_add(count.saturating_sub(1))
+        )),
+        (Some(_), None) => Some(format!("from line {first}")),
+    }
+}
+
+/// The box before a todo: ☐ pending, ◐ in progress, ☑ completed.
+pub fn todo_mark(status: &str) -> &'static str {
+    match status {
+        "in_progress" => "◐",
+        "completed" => "☑",
+        _ => "☐",
+    }
+}
+
+/// Which search tool ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchKind {
+    Grep,
+    Glob,
+}
+
+/// Whether a line of search output is a note rather than a hit.
+fn search_note(line: &str) -> bool {
+    line.starts_with("Found ")
+        || line.starts_with("No files found")
+        || line.starts_with("No matches found")
+        || line.starts_with("(Results are truncated")
+}
+
+/// The hits in a search tool's output, one per line, with paths inside the project at
+/// `root` made relative to it.
+pub fn search_results(output: &str, root: &str) -> Vec<String> {
+    let prefix = format!("{}/", root.trim_end_matches('/'));
+    output
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && !search_note(line))
+        .map(|line| line.strip_prefix(&prefix).unwrap_or(line).to_owned())
+        .collect()
+}
+
+/// What a search found, from its output: the count it states ("12 files"), else its hits
+/// counted as files (Glob) or lines (Grep), or "No matches". `None` for empty output.
+pub fn search_count(kind: SearchKind, output: &str) -> Option<String> {
+    let first = output.lines().next()?.trim();
+    if let Some(found) = first.strip_prefix("Found ") {
+        return Some(found.trim_end_matches('.').to_owned());
+    }
+    if first.starts_with("No files found") || first.starts_with("No matches found") {
+        return Some("No matches".into());
+    }
+    let hits = output
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !search_note(line.trim()))
+        .count();
+    let unit = match kind {
+        SearchKind::Glob => "file",
+        SearchKind::Grep => "line",
+    };
+    Some(counted(hits, unit))
+}
+
+/// `count` of `unit`: "1 file", "3 files".
+pub fn counted(count: usize, unit: &str) -> String {
+    if count == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{count} {unit}s")
+    }
+}
+
+/// The line at the top of a tool call: what it did (bold), what it acted on (a path,
+/// pattern, URL or query, in the code font), a note in the secondary colour, and for
+/// edits the added and removed line counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolSummary {
+    pub title: String,
+    pub subject: Option<String>,
+    pub note: Option<String>,
+    /// (added, removed) lines.
+    pub counts: Option<(usize, usize)>,
+}
+
+/// What shows under a tool call's summary line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolBody {
+    None,
+    /// A shell command and, once it returned, its plain output (`None` when empty).
+    Command {
+        command: String,
+        output: Option<String>,
+        failed: bool,
+    },
+    /// An edit's diff, coloured by the file's grammar when known.
+    Diff {
+        lines: Vec<DiffLine>,
+        grammar: Option<&'static str>,
+    },
+    /// A written file's text.
+    File {
+        text: String,
+        grammar: Option<&'static str>,
+    },
+    /// A search's hits.
+    Results(Vec<String>),
+    Todos(Vec<TodoItem>),
+    /// Another tool's input.
+    Json(String),
+}
+
+/// How the chat shows one tool call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolView {
+    pub summary: ToolSummary,
+    pub body: ToolBody,
+    /// The output of a call that failed, when the body does not show it already.
+    pub error: Option<String>,
+}
+
+/// Text that is not blank, trimmed.
+fn filled(text: Option<&str>) -> Option<String> {
+    text.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// "in <path>", "in <glob>" or "in <path> (<glob>)": where a search looked.
+fn search_place(path: Option<&str>, glob: Option<&str>) -> Option<String> {
+    match (filled(path), filled(glob)) {
+        (Some(path), Some(glob)) => Some(format!("in {path} ({glob})")),
+        (Some(place), None) | (None, Some(place)) => Some(format!("in {place}")),
+        (None, None) => None,
+    }
+}
+
+/// Notes joined with " · ".
+fn notes(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// How the chat shows a tool call of `kind` and `label` to `tool` with `detail` and,
+/// once it returned, `result`, in the project at `root`. A call saved without details
+/// shows its old one-line activity text as its title.
+pub fn tool_view(
+    kind: ActivityKind,
+    label: &str,
+    tool: Option<&str>,
+    detail: Option<&ToolDetail>,
+    result: Option<&ToolResult>,
+    root: &str,
+) -> ToolView {
+    let output = result.map(|result| {
+        let output = plain_output(&result.output);
+        if result.is_error {
+            // Claude Code wraps the errors it reports in these tags.
+            output
+                .replace("<tool_use_error>", "")
+                .replace("</tool_use_error>", "")
+        } else {
+            output
+        }
+    });
+    let error = result
+        .filter(|result| result.is_error)
+        .and(output.clone())
+        .filter(|output| !output.is_empty());
+    let summary = |title: &str, subject: Option<&str>, note: Option<String>| ToolSummary {
+        title: title.to_owned(),
+        subject: subject.map(str::to_owned),
+        note,
+        counts: None,
+    };
+    let Some(detail) = detail else {
+        return ToolView {
+            summary: summary(&tandem_claude::view::activity_text(kind, label), None, None),
+            body: ToolBody::None,
+            error,
+        };
+    };
+    let (summary, body) = match detail {
+        ToolDetail::Bash {
+            command,
+            description,
+            ..
+        } => {
+            let body = ToolBody::Command {
+                command: command.clone(),
+                output: output.filter(|output| !output.is_empty()),
+                failed: result.is_some_and(|result| result.is_error),
+            };
+            return ToolView {
+                summary: summary("Bash", None, filled(description.as_deref())),
+                body,
+                error: None,
+            };
+        }
+        ToolDetail::Edit {
+            path,
+            old,
+            new,
+            replace_all,
+            ..
+        } => {
+            let lines = line_diff(old, new);
+            let note = replace_all.then(|| "every occurrence".to_owned());
+            (
+                ToolSummary {
+                    counts: Some(diff_counts(&lines)),
+                    ..summary("Edit", Some(path), note)
+                },
+                ToolBody::Diff {
+                    lines,
+                    grammar: tandem_claude::view::grammar_for_path(path),
+                },
+            )
+        }
+        ToolDetail::MultiEdit { path, edits, .. } => {
+            let mut lines = Vec::new();
+            for (index, edit) in edits.iter().enumerate() {
+                if index > 0 {
+                    lines.push(DiffLine {
+                        sign: DiffSign::Gap,
+                        text: String::new(),
+                    });
+                }
+                lines.extend(line_diff(&edit.old, &edit.new));
+            }
+            (
+                ToolSummary {
+                    counts: Some(diff_counts(&lines)),
+                    ..summary("Edit", Some(path), Some(counted(edits.len(), "edit")))
+                },
+                ToolBody::Diff {
+                    lines,
+                    grammar: tandem_claude::view::grammar_for_path(path),
+                },
+            )
+        }
+        ToolDetail::Write { path, content, .. } => (
+            summary(
+                "Write",
+                Some(path),
+                Some(counted(content.lines().count(), "line")),
+            ),
+            ToolBody::File {
+                text: content.clone(),
+                grammar: tandem_claude::view::grammar_for_path(path),
+            },
+        ),
+        ToolDetail::Read {
+            path,
+            offset,
+            limit,
+            ..
+        } => (
+            summary("Read", Some(path), read_range(*offset, *limit)),
+            ToolBody::None,
+        ),
+        ToolDetail::Grep {
+            pattern,
+            path,
+            glob,
+            ..
+        } => search(
+            SearchKind::Grep,
+            pattern,
+            search_place(path.as_deref(), glob.as_deref()),
+            result.filter(|result| !result.is_error),
+            root,
+        ),
+        ToolDetail::Glob { pattern, path, .. } => search(
+            SearchKind::Glob,
+            pattern,
+            search_place(path.as_deref(), None),
+            result.filter(|result| !result.is_error),
+            root,
+        ),
+        ToolDetail::WebSearch { query, .. } => {
+            (summary("Web search", Some(query), None), ToolBody::None)
+        }
+        ToolDetail::WebFetch { url, .. } => (summary("Fetch", Some(url), None), ToolBody::None),
+        ToolDetail::TodoWrite { todos, .. } => {
+            let done = todos
+                .iter()
+                .filter(|todo| todo.status == "completed")
+                .count();
+            let note = (!todos.is_empty()).then(|| format!("{done} of {} done", todos.len()));
+            (summary("Todos", None, note), ToolBody::Todos(todos.clone()))
+        }
+        ToolDetail::Agent {
+            description,
+            subagent_type,
+            ..
+        } => (
+            summary(
+                "Agent",
+                filled(subagent_type.as_deref()).as_deref(),
+                filled(Some(description)),
+            ),
+            ToolBody::None,
+        ),
+        ToolDetail::Other { json, .. } => {
+            let title = tool
+                .filter(|tool| !tool.is_empty())
+                .map_or_else(|| label.to_owned(), tandem_claude::view::tool_display_name);
+            let pretty = serde_json::from_str::<serde_json::Value>(json)
+                .ok()
+                .and_then(|value| serde_json::to_string_pretty(&value).ok())
+                .unwrap_or_else(|| json.clone());
+            let body = if pretty.trim().is_empty() {
+                ToolBody::None
+            } else {
+                ToolBody::Json(pretty)
+            };
+            (summary(&title, None, None), body)
+        }
+    };
+    ToolView {
+        summary,
+        body,
+        error,
+    }
+}
+
+/// The summary and hits of a search for `pattern` in `place`.
+fn search(
+    kind: SearchKind,
+    pattern: &str,
+    place: Option<String>,
+    result: Option<&ToolResult>,
+    root: &str,
+) -> (ToolSummary, ToolBody) {
+    let count = result.and_then(|result| search_count(kind, &result.output));
+    let hits = result.map_or_else(Vec::new, |result| search_results(&result.output, root));
+    (
+        ToolSummary {
+            title: "Search".into(),
+            subject: Some(pattern.to_owned()),
+            note: notes([place, count]),
+            counts: None,
+        },
+        if hits.is_empty() {
+            ToolBody::None
+        } else {
+            ToolBody::Results(hits)
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests;

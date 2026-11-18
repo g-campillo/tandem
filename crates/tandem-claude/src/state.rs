@@ -1,7 +1,7 @@
 //! What the companion controller publishes for the UI, and what the UI sends it.
 
 use crate::install::Launch;
-use crate::protocol::ModelChoice;
+use crate::protocol::{ModelChoice, ProgressState, WireLimit};
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -76,6 +76,123 @@ pub enum TakeoverRequest {
     Rest,
 }
 
+/// What Claude is doing in the running turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub state: ProgressState,
+    /// The tool being called, when `state` is `Tool` and it is not one of Tandem's own.
+    pub tool: Option<String>,
+}
+
+/// How full the session's context window is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextUsage {
+    /// Prompt tokens the next request re-sends.
+    pub used: u64,
+    /// The context window.
+    pub max: u64,
+    /// `used` as a percentage of `max`.
+    pub percent: f64,
+}
+
+/// The prompt cache as of the last main-conversation response: requested at `at_ms`
+/// (epoch ms), it keeps the cached prefix warm for `ttl_secs` from then. `ttl_secs` is
+/// `None` when that response reported no cache tokens, so the cache is cold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheState {
+    pub at_ms: i64,
+    pub ttl_secs: Option<u32>,
+}
+
+impl CacheState {
+    /// Reads the helper's `cache` event; an unknown TTL text counts as cold.
+    pub fn from_wire(at_ms: i64, ttl: Option<&str>) -> CacheState {
+        CacheState {
+            at_ms,
+            ttl_secs: ttl.and_then(ttl_secs),
+        }
+    }
+}
+
+/// Seconds in a TTL such as `5m`, `1h` or `30s`.
+pub fn ttl_secs(ttl: &str) -> Option<u32> {
+    let unit = ttl.chars().last()?;
+    let count: u32 = ttl[..ttl.len() - unit.len_utf8()].parse().ok()?;
+    let scale = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        _ => return None,
+    };
+    count.checked_mul(scale).filter(|secs| *secs > 0)
+}
+
+/// One plan limit window: `pct` used (0–100, above 100 when exceeded), resetting at
+/// `resets_at_s` (epoch seconds) when known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitWindow {
+    pub pct: f64,
+    pub resets_at_s: Option<i64>,
+}
+
+impl From<&WireLimit> for LimitWindow {
+    fn from(wire: &WireLimit) -> LimitWindow {
+        LimitWindow {
+            pct: wire.pct,
+            resets_at_s: wire.resets_at,
+        }
+    }
+}
+
+/// Context, prompt cache and plan limits, for the usage rings. Not saved. The context and
+/// cache belong to the active task's session; the plan limits are the account's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageState {
+    pub context: Option<ContextUsage>,
+    /// The model the session runs on, such as `claude-opus-5-5`.
+    pub model: Option<String>,
+    pub cache: Option<CacheState>,
+    pub five_hour: Option<LimitWindow>,
+    pub seven_day: Option<LimitWindow>,
+    /// Weekly limits of single models, by name (such as "Fable"), in the order first seen.
+    pub scoped: Vec<(String, LimitWindow)>,
+}
+
+impl UsageState {
+    /// Applies a limits update: each window it names replaces the one known, and the
+    /// windows it leaves out stay as they were. A model's weekly window is the same one
+    /// under any case of its name, and keeps the name it was first seen with.
+    pub fn merge_limits(
+        &mut self,
+        five_hour: Option<LimitWindow>,
+        seven_day: Option<LimitWindow>,
+        scoped: Vec<(String, LimitWindow)>,
+    ) {
+        if five_hour.is_some() {
+            self.five_hour = five_hour;
+        }
+        if seven_day.is_some() {
+            self.seven_day = seven_day;
+        }
+        for (name, window) in scoped {
+            match self
+                .scoped
+                .iter_mut()
+                .find(|(known, _)| known.to_lowercase() == name.to_lowercase())
+            {
+                Some((_, known)) => *known = window,
+                None => self.scoped.push((name, window)),
+            }
+        }
+    }
+
+    /// Forgets what belongs to the session: its context and prompt cache.
+    pub fn forget_session(&mut self) {
+        self.context = None;
+        self.cache = None;
+    }
+}
+
 /// An immutable snapshot of everything the chat panel shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatState {
@@ -102,6 +219,11 @@ pub struct ChatState {
     /// Tandem is getting a takeover ready: taking the snapshot of the project and starting
     /// the turn. The editor stays read-only, as it does while the takeover turn runs.
     pub preparing_takeover: bool,
+    /// What Claude is doing in the running turn, once the helper said.
+    pub progress: Option<Progress>,
+    /// When the running turn started (epoch ms).
+    pub turn_started_ms: Option<i64>,
+    pub usage: UsageState,
 }
 
 impl ChatState {
@@ -123,6 +245,9 @@ impl ChatState {
             guidance: None,
             change_sets: Vec::new(),
             preparing_takeover: false,
+            progress: None,
+            turn_started_ms: None,
+            usage: UsageState::default(),
         }
     }
 }
@@ -165,6 +290,13 @@ pub enum Command {
         change_set: String,
         path: Option<String>,
     },
+    /// "Commit" or "Commit & push" on the Task complete card: Claude commits the finished
+    /// task's changes with git, and pushes them when `push` is set.
+    CommitWork {
+        push: bool,
+    },
+    /// "Close task" on the Task complete card: mark the finished task closed.
+    CloseTask,
     Reconnect,
     Shutdown,
 }
@@ -211,4 +343,90 @@ pub struct CompanionConfig {
     pub launch: Option<Launch>,
     /// Never start the helper (`TANDEM_CLAUDE_OFFLINE=1`).
     pub offline: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(pct: f64) -> LimitWindow {
+        LimitWindow {
+            pct,
+            resets_at_s: Some(100),
+        }
+    }
+
+    #[test]
+    fn ttl_texts_turn_into_seconds() {
+        assert_eq!(ttl_secs("5m"), Some(300));
+        assert_eq!(ttl_secs("1h"), Some(3600));
+        assert_eq!(ttl_secs("30s"), Some(30));
+        for bad in ["", "h", "0m", "5d", "-5m", "fivem", "5 m", "é"] {
+            assert_eq!(ttl_secs(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_cache_event_with_no_or_an_unknown_ttl_is_cold() {
+        assert_eq!(
+            CacheState::from_wire(7, Some("1h")),
+            CacheState {
+                at_ms: 7,
+                ttl_secs: Some(3600)
+            }
+        );
+        assert_eq!(CacheState::from_wire(7, None).ttl_secs, None);
+        assert_eq!(CacheState::from_wire(7, Some("soon")).ttl_secs, None);
+    }
+
+    #[test]
+    fn limits_merge_per_window_and_keep_what_an_update_leaves_out() {
+        let mut usage = UsageState::default();
+        usage.merge_limits(
+            Some(window(10.0)),
+            None,
+            vec![("Fable".into(), window(5.0))],
+        );
+        usage.merge_limits(
+            None,
+            Some(window(20.0)),
+            vec![("Opus".into(), window(1.0)), ("Fable".into(), window(6.0))],
+        );
+        assert_eq!(usage.five_hour, Some(window(10.0)));
+        assert_eq!(usage.seven_day, Some(window(20.0)));
+        assert_eq!(
+            usage.scoped,
+            vec![("Fable".into(), window(6.0)), ("Opus".into(), window(1.0))]
+        );
+    }
+
+    #[test]
+    fn a_model_limit_is_one_ring_whatever_the_case_of_its_name() {
+        let mut usage = UsageState::default();
+        usage.merge_limits(None, None, vec![("Opus".into(), window(10.0))]);
+        usage.merge_limits(None, None, vec![("opus".into(), window(12.0))]);
+        assert_eq!(usage.scoped, vec![("Opus".into(), window(12.0))]);
+    }
+
+    #[test]
+    fn forgetting_the_session_keeps_the_plan_limits_and_model() {
+        let mut usage = UsageState {
+            context: Some(ContextUsage {
+                used: 1,
+                max: 2,
+                percent: 50.0,
+            }),
+            model: Some("m".into()),
+            cache: Some(CacheState::from_wire(1, Some("5m"))),
+            five_hour: Some(window(1.0)),
+            seven_day: Some(window(2.0)),
+            scoped: vec![("Fable".into(), window(3.0))],
+        };
+        usage.forget_session();
+        assert_eq!(usage.context, None);
+        assert_eq!(usage.cache, None);
+        assert_eq!(usage.model.as_deref(), Some("m"));
+        assert_eq!(usage.five_hour, Some(window(1.0)));
+        assert_eq!(usage.scoped.len(), 1);
+    }
 }

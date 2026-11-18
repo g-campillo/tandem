@@ -77,8 +77,12 @@ pub fn check_title(result: &CheckResult) -> String {
     }
 }
 
-/// The name of a task's phase, as the task menu shows it.
-pub fn phase_name(phase: Phase) -> &'static str {
+/// Where a task is, as the task menu shows it: its phase, or "Closed" once the user closed
+/// the finished task.
+pub fn task_status(phase: Phase, closed: bool) -> &'static str {
+    if closed {
+        return "Closed";
+    }
     match phase {
         Phase::Discuss => "Discuss",
         Phase::Plan => "Plan",
@@ -88,11 +92,13 @@ pub fn phase_name(phase: Phase) -> &'static str {
 }
 
 /// The accessible name of the task button in the chat header, given the active task's
-/// title and phase: it says the button opens the task menu and, because the header shows
-/// no phase, which phase the task is in.
-pub fn task_menu_name(task: Option<(&str, Phase)>) -> String {
+/// title, phase and whether it is closed: it says the button opens the task menu and,
+/// because the header shows no phase, where the task is.
+pub fn task_menu_name(task: Option<(&str, Phase, bool)>) -> String {
     match task {
-        Some((title, phase)) => format!("Task menu: {title} ({})", phase_name(phase)),
+        Some((title, phase, closed)) => {
+            format!("Task menu: {title} ({})", task_status(phase, closed))
+        }
         None => "Task menu".to_owned(),
     }
 }
@@ -335,26 +341,37 @@ mod tests {
     fn task_menu_name_names_the_menu_the_task_and_its_phase() {
         let cases = [
             (
-                Some(("New task", Phase::Discuss)),
+                Some(("New task", Phase::Discuss, false)),
                 "Task menu: New task (Discuss)",
             ),
             (
-                Some(("Add a --json flag to the CLI", Phase::Plan)),
+                Some(("Add a --json flag to the CLI", Phase::Plan, false)),
                 "Task menu: Add a --json flag to the CLI (Plan)",
             ),
             (
-                Some(("Fix the parser", Phase::Build)),
+                Some(("Fix the parser", Phase::Build, false)),
                 "Task menu: Fix the parser (Build)",
             ),
             (
-                Some(("Fix the parser", Phase::Done)),
+                Some(("Fix the parser", Phase::Done, false)),
                 "Task menu: Fix the parser (Done)",
+            ),
+            (
+                Some(("Fix the parser", Phase::Done, true)),
+                "Task menu: Fix the parser (Closed)",
             ),
             (None, "Task menu"),
         ];
         for (task, expected) in cases {
             assert_eq!(task_menu_name(task), expected, "{task:?}");
         }
+    }
+
+    #[test]
+    fn a_closed_task_shows_closed_instead_of_its_phase() {
+        assert_eq!(task_status(Phase::Done, false), "Done");
+        assert_eq!(task_status(Phase::Done, true), "Closed");
+        assert_eq!(task_status(Phase::Build, false), "Build");
     }
 
     #[test]

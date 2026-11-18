@@ -16,7 +16,8 @@ const RANK_LIMIT: usize = 200;
 pub(super) const VISIBLE_ROWS: usize = 12;
 /// How far PageUp and PageDown move the selection.
 const PAGE_ROWS: isize = 12;
-/// The height of a row, which is also one row of wheel movement.
+/// The height of a row with the default 13 px editor text; it grows with larger text. A
+/// row's height is also one row of wheel movement.
 pub(super) const ROW_HEIGHT: f32 = 22.;
 /// How long the selection rests on a server entry before its details are asked for.
 const DETAILS_DELAY: Duration = Duration::from_millis(120);
@@ -752,12 +753,13 @@ impl Workspace {
         true
     }
 
-    /// Moves the rows on screen by the wheel's movement `dy` (toward the top when positive).
-    pub(super) fn scroll_completion(&mut self, dy: Pixels, cx: &mut Context<Self>) {
+    /// Moves the rows on screen by the wheel's movement `dy` (toward the top when positive)
+    /// over rows `row` high.
+    pub(super) fn scroll_completion(&mut self, dy: Pixels, row: Pixels, cx: &mut Context<Self>) {
         let Some(list) = self.ide.completion.as_mut() else {
             return;
         };
-        list.wheel -= f32::from(dy) / ROW_HEIGHT;
+        list.wheel -= f32::from(dy) / f32::from(row);
         let rows = list.wheel.trunc();
         list.wheel -= rows;
         let top = scrolled_top(list.top, list.ranked.len(), VISIBLE_ROWS, rows as isize);

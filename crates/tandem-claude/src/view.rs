@@ -1,16 +1,22 @@
 //! Pure decisions the chat panel makes from a `ChatState`, kept here so they are tested
 //! without a UI.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
-use crate::protocol::ModelChoice;
-use crate::state::{ChatState, Connection, TurnKind};
+use crate::protocol::{ModelChoice, ProgressState};
+use crate::state::{CacheState, ChatState, Connection, Progress, TurnKind};
+use chrono::{DateTime, TimeZone};
 use tandem_core::breakdown::part_spans;
 use tandem_core::chat::{
-    ActivityKind, BreakdownItem, ChangeKind, Decision, EditAction, EditLocation, Guidance,
-    HelpLevel, ItemKind, PermissionMode, Phase, Placement, StepKind, normalize_language,
+    ActivityKind, BreakdownItem, ChangeKind, ChangeSet, Decision, EditAction, EditLocation,
+    Guidance, HelpLevel, ItemKind, PermissionMode, Phase, Placement, Plan, StepKind,
+    normalize_language,
 };
+
+mod rings;
+pub use rings::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerMode {
@@ -242,6 +248,76 @@ pub fn final_card(state: &ChatState) -> bool {
                 .as_ref()
                 .is_some_and(|plan| task.current_step >= plan.steps.len())
     })
+}
+
+/// The "Task complete" card pinned above the composer once the task passed its final
+/// check, until the user closes the task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoneCard {
+    pub goal: String,
+    /// What the task took, such as "4 steps · 6 files changed".
+    pub summary: String,
+    /// The project is in a git work tree, so Commit and Commit & push are offered.
+    pub git: bool,
+    /// Claude is connected and no turn runs: Commit and Commit & push work.
+    pub can_act: bool,
+    /// No turn runs: Close task works, also without Claude.
+    pub can_close: bool,
+}
+
+/// The Task complete card: `Some` in Done while the task is not closed. `git` says whether
+/// the project is in a git work tree.
+pub fn done_card(state: &ChatState, git: bool) -> Option<DoneCard> {
+    let task = state
+        .task
+        .as_ref()
+        .filter(|task| task.phase == Phase::Done && !task.closed)?;
+    let idle = state.turn.is_none();
+    Some(DoneCard {
+        goal: task
+            .plan
+            .as_ref()
+            .map_or_else(|| task.title.clone(), |plan| plan.goal.clone()),
+        summary: task
+            .plan
+            .as_ref()
+            .map(|plan| done_summary(plan, &state.change_sets))
+            .unwrap_or_default(),
+        git,
+        can_act: idle && matches!(state.connection, Connection::Ready { .. }),
+        can_close: idle,
+    })
+}
+
+/// "4 steps · 6 files changed": the plan's steps, and the files its file steps name or
+/// Claude's takeovers changed and the user did not undo. Files changed only by a command
+/// step are not known, so they are not counted.
+fn done_summary(plan: &Plan, change_sets: &[ChangeSet]) -> String {
+    let planned = plan
+        .steps
+        .iter()
+        .filter(|step| step.kind != StepKind::RunCommand)
+        .map(|step| step.target.as_str());
+    let taken_over = change_sets
+        .iter()
+        .flat_map(|set| &set.files)
+        .filter(|file| file.decision != Decision::Undone)
+        .map(|file| file.path.as_str());
+    let files: BTreeSet<&str> = planned.chain(taken_over).collect();
+    let steps = counted(plan.steps.len(), "step", "steps");
+    if files.is_empty() {
+        steps
+    } else {
+        format!(
+            "{steps} · {} changed",
+            counted(files.len(), "file", "files")
+        )
+    }
+}
+
+/// "1 step", "3 steps".
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// Whether Claude is editing files: a takeover turn runs or its snapshot is being taken.
@@ -665,12 +741,230 @@ fn inline_image(text: &str) -> Option<(&str, &str, usize)> {
     ))
 }
 
+/// The prompt cache as the usage ring shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheView {
+    /// The cached prefix is still inside its TTL: it goes cold in `left_s` seconds, at
+    /// `expires_at_ms`, with `pct_elapsed` of its `ttl_secs` gone.
+    Warm {
+        left_s: u64,
+        expires_at_ms: i64,
+        pct_elapsed: u8,
+        ttl_secs: u32,
+    },
+    /// The TTL passed, or the last response reported no cache tokens.
+    Cold,
+    /// No response has reported cache tokens yet.
+    Unknown,
+}
+
+/// Claude Code's prompt cache rule: the prefix is warm until the TTL the last response
+/// wrote has passed since that response's request. The countdown and the share elapsed
+/// are worked out as Claude Code's status line input and the user's status line do: the
+/// expiry is rounded up to a whole second and the seconds left are rounded down.
+pub fn cache_status(cache: Option<&CacheState>, now_ms: i64) -> CacheView {
+    let Some(cache) = cache else {
+        return CacheView::Unknown;
+    };
+    let Some(ttl_secs) = cache.ttl_secs else {
+        return CacheView::Cold;
+    };
+    let ttl_ms = i64::from(ttl_secs) * 1000;
+    let expires_at_ms = cache.at_ms.saturating_add(ttl_ms);
+    if now_ms.saturating_sub(cache.at_ms) >= ttl_ms {
+        return CacheView::Cold;
+    }
+    let left_s = (up_to_second(expires_at_ms) - now_ms)
+        .div_euclid(1000)
+        .max(0)
+        .unsigned_abs();
+    CacheView::Warm {
+        left_s,
+        expires_at_ms,
+        pct_elapsed: pct_elapsed(left_s, ttl_secs),
+        ttl_secs,
+    }
+}
+
+/// Epoch milliseconds `ms` rounded up to a whole second.
+fn up_to_second(ms: i64) -> i64 {
+    (ms.div_euclid(1000) + i64::from(ms.rem_euclid(1000) > 0)) * 1000
+}
+
+/// The share of a `ttl_secs` TTL gone with `left_s` seconds of it left, in whole percent.
+fn pct_elapsed(left_s: u64, ttl_secs: u32) -> u8 {
+    // Seconds left of a TTL that fits in a u32 are well inside f64's exact range.
+    let elapsed = 100.0 - left_s as f64 * 100.0 / f64::from(ttl_secs);
+    elapsed.round().clamp(0.0, 100.0) as u8
+}
+
+/// How close a usage figure is to its limit, for the ring's colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitLevel {
+    Ok,
+    /// 50 % or more.
+    Warn,
+    /// 80 % or more.
+    Crit,
+}
+
+/// The status line's thresholds: yellow at 50 % used, red at 80 %, on the rounded value.
+pub fn limit_color_level(pct: f64) -> LimitLevel {
+    let rounded = if pct.is_nan() { 0.0 } else { pct.round() };
+    if rounded >= 80.0 {
+        LimitLevel::Crit
+    } else if rounded >= 50.0 {
+        LimitLevel::Warn
+    } else {
+        LimitLevel::Ok
+    }
+}
+
+/// `whole` tenths of a unit as the status line prints them: "84.2", or "200" when there
+/// are no tenths.
+fn tenths(whole: u64, unit: &str) -> String {
+    match whole % 10 {
+        0 => format!("{}{unit}", whole / 10),
+        tenth => format!("{}.{tenth}{unit}", whole / 10),
+    }
+}
+
+/// A token count as the status line prints it: "999", "84.2k", "200k", "1M", "1.1M".
+pub fn format_tokens(count: u64) -> String {
+    if count >= 1_000_000 {
+        tenths(count.saturating_add(50_000) / 100_000, "M")
+    } else if count >= 1000 {
+        tenths((count + 50) / 100, "k")
+    } else {
+        count.to_string()
+    }
+}
+
+/// Time left as the status line prints it: "4h 05m 06s", or "3d 04h 05m 06s" with `days`.
+/// Negative times count as zero.
+pub fn format_countdown(secs: i64, days: bool) -> String {
+    let secs = secs.max(0);
+    let (minutes, seconds) = ((secs % 3600) / 60, secs % 60);
+    if days {
+        format!(
+            "{}d {:02}h {minutes:02}m {seconds:02}s",
+            secs / 86_400,
+            (secs % 86_400) / 3600
+        )
+    } else {
+        format!("{}h {minutes:02}m {seconds:02}s", secs / 3600)
+    }
+}
+
+/// How much of a clock time to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockStyle {
+    /// "2:41:07 PM"
+    Seconds,
+    /// "3:40 PM"
+    Minutes,
+    /// "Mon 9:00 AM"
+    Weekday,
+}
+
+/// An epoch time in milliseconds as a local clock time.
+pub fn format_clock(ms: i64, style: ClockStyle) -> String {
+    format_clock_in(ms, style, &chrono::Local)
+}
+
+/// `format_clock` in time zone `zone`; empty for a time out of range.
+pub fn format_clock_in<Z: TimeZone>(ms: i64, style: ClockStyle, zone: &Z) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
+    let Some(time) = DateTime::from_timestamp_millis(ms) else {
+        return String::new();
+    };
+    let pattern = match style {
+        ClockStyle::Seconds => "%-I:%M:%S %p",
+        ClockStyle::Minutes => "%-I:%M %p",
+        ClockStyle::Weekday => "%a %-I:%M %p",
+    };
+    time.with_timezone(zone).format(pattern).to_string()
+}
+
+/// A tool's name as the chat shows it: an MCP tool (`mcp__<server>__<tool>`) as
+/// "<tool> (<server>)", any other name as it is.
+pub fn tool_display_name(tool: &str) -> String {
+    match tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+    {
+        Some((server, name)) if !server.is_empty() && !name.is_empty() => {
+            format!("{name} ({server})")
+        }
+        _ => tool.to_owned(),
+    }
+}
+
+/// What the working row says Claude is doing.
+pub fn progress_label(progress: Option<&Progress>) -> String {
+    let Some(progress) = progress else {
+        return "Working…".into();
+    };
+    match (progress.state, progress.tool.as_deref()) {
+        (ProgressState::Thinking, _) => "Thinking…".into(),
+        (ProgressState::Responding, _) => "Writing…".into(),
+        (ProgressState::Compacting, _) => "Compacting…".into(),
+        (ProgressState::Tool, Some(tool)) if !tool.is_empty() => {
+            format!("Running {}…", tool_display_name(tool))
+        }
+        (ProgressState::Tool | ProgressState::Working, _) => "Working…".into(),
+    }
+}
+
+/// How long a turn has run: "12s", "1m 05s", "1h 02m 03s". Negative times count as zero.
+pub fn format_elapsed(ms: i64) -> String {
+    let secs = ms.max(0) / 1000;
+    let (hours, minutes, seconds) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m {seconds:02}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+/// The row at the bottom of the chat while Claude works.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkingRow {
+    pub label: String,
+    /// How long the turn has run, when it runs and its start is known.
+    pub elapsed: Option<String>,
+}
+
+/// The working row at `now_ms`: what Claude is doing and for how long while a turn runs,
+/// "Preparing takeover…" while a takeover gets ready, and nothing otherwise.
+pub fn working_row(state: &ChatState, now_ms: i64) -> Option<WorkingRow> {
+    if state.turn.is_some() {
+        Some(WorkingRow {
+            label: progress_label(state.progress.as_ref()),
+            elapsed: state
+                .turn_started_ms
+                .map(|started| format_elapsed(now_ms - started)),
+        })
+    } else if state.preparing_takeover {
+        Some(WorkingRow {
+            label: "Preparing takeover…".into(),
+            elapsed: None,
+        })
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 // A part found once has a list of one span, so `vec![4..16]` is the intended value.
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
-    use crate::state::TurnKind;
+    use crate::state::{CacheState, TurnKind};
     use tandem_core::chat::{
         ChangeSet, ChangeSetStatus, ChatItem, ChatTask, FileChange, ItemKind, Plan, PlanStep,
         TakeoverScope,
@@ -1062,6 +1356,88 @@ mod tests {
         state.task = None;
         assert_eq!(step_card(&state), None);
         assert!(!final_card(&state));
+    }
+
+    /// `guided_state` with every step finished and the final check passed.
+    fn done_state() -> ChatState {
+        let mut state = guided_state(2);
+        state.task.as_mut().unwrap().phase = Phase::Done;
+        state
+    }
+
+    #[test]
+    fn the_done_card_shows_once_the_task_is_done_until_it_is_closed() {
+        let mut state = done_state();
+        assert!(done_card(&state, true).is_some());
+        assert!(done_card(&state, false).is_some());
+        for phase in [Phase::Discuss, Phase::Plan, Phase::Build] {
+            state.task.as_mut().unwrap().phase = phase;
+            assert_eq!(done_card(&state, true), None, "{phase:?}");
+        }
+        state.task.as_mut().unwrap().phase = Phase::Done;
+        state.task.as_mut().unwrap().closed = true;
+        assert_eq!(done_card(&state, true), None);
+        state.task = None;
+        assert_eq!(done_card(&state, true), None);
+    }
+
+    #[test]
+    fn the_done_card_names_the_goal_and_what_the_task_took() {
+        let state = done_state();
+        assert_eq!(
+            done_card(&state, true),
+            Some(DoneCard {
+                goal: "g".into(),
+                summary: "2 steps · 1 file changed".into(),
+                git: true,
+                can_act: true,
+                can_close: true,
+            })
+        );
+        assert!(!done_card(&state, false).unwrap().git);
+    }
+
+    #[test]
+    fn the_done_summary_counts_each_changed_file_once() {
+        let mut state = done_state();
+        state.change_sets = vec![ChangeSet {
+            id: "set-1".into(),
+            task_id: "t".into(),
+            scope: TakeoverScope::Rest(0),
+            status: ChangeSetStatus::Resolved,
+            files: vec![
+                change("src/a.rs", ChangeKind::Modified, Decision::Kept, true),
+                change("src/b.rs", ChangeKind::Created, Decision::Undecided, true),
+                change("src/c.rs", ChangeKind::Modified, Decision::Undone, true),
+            ],
+            created_at_ms: 1,
+        }];
+        assert_eq!(
+            done_card(&state, true).unwrap().summary,
+            "2 steps · 2 files changed"
+        );
+
+        let task = state.task.as_mut().unwrap();
+        let plan = task.plan.as_mut().unwrap();
+        plan.steps.truncate(1);
+        plan.steps[0].kind = StepKind::RunCommand;
+        state.change_sets.clear();
+        assert_eq!(done_card(&state, true).unwrap().summary, "1 step");
+    }
+
+    #[test]
+    fn commit_needs_claude_and_close_only_needs_no_turn() {
+        let mut state = done_state();
+        state.turn = Some(TurnKind::Chat);
+        let card = done_card(&state, true).unwrap();
+        assert!(!card.can_act);
+        assert!(!card.can_close);
+
+        state.turn = None;
+        state.connection = Connection::Starting;
+        let card = done_card(&state, true).unwrap();
+        assert!(!card.can_act);
+        assert!(card.can_close);
     }
 
     fn takeover_turn() -> TurnKind {
@@ -1640,5 +2016,281 @@ mod tests {
                 "{text:?} became {shown:?}"
             );
         }
+    }
+
+    // ----- Usage rings -----
+
+    fn cache(at_ms: i64, ttl_secs: Option<u32>) -> CacheState {
+        CacheState { at_ms, ttl_secs }
+    }
+
+    #[test]
+    fn the_cache_is_unknown_before_a_response_and_cold_without_cache_tokens() {
+        assert_eq!(cache_status(None, 1_000), CacheView::Unknown);
+        assert_eq!(cache_status(Some(&cache(0, None)), 1_000), CacheView::Cold);
+    }
+
+    #[test]
+    fn a_warm_cache_counts_down_like_the_status_line() {
+        let five_minutes = cache(1_000_000, Some(300));
+        assert_eq!(
+            cache_status(Some(&five_minutes), 1_000_000),
+            CacheView::Warm {
+                left_s: 300,
+                expires_at_ms: 1_300_000,
+                pct_elapsed: 0,
+                ttl_secs: 300,
+            }
+        );
+        assert_eq!(
+            cache_status(Some(&five_minutes), 1_000_500),
+            CacheView::Warm {
+                left_s: 299,
+                expires_at_ms: 1_300_000,
+                pct_elapsed: 0,
+                ttl_secs: 300,
+            },
+            "half a second in, 4:59 is left"
+        );
+        assert_eq!(
+            cache_status(Some(&five_minutes), 1_150_000),
+            CacheView::Warm {
+                left_s: 150,
+                expires_at_ms: 1_300_000,
+                pct_elapsed: 50,
+                ttl_secs: 300,
+            }
+        );
+        assert!(matches!(
+            cache_status(Some(&five_minutes), 1_299_999),
+            CacheView::Warm {
+                left_s: 0,
+                pct_elapsed: 100,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_cache_goes_cold_once_its_ttl_has_passed() {
+        let hour = cache(0, Some(3600));
+        assert!(matches!(
+            cache_status(Some(&hour), 3_599_999),
+            CacheView::Warm { .. }
+        ));
+        assert_eq!(cache_status(Some(&hour), 3_600_000), CacheView::Cold);
+        assert_eq!(cache_status(Some(&hour), 9_000_000), CacheView::Cold);
+    }
+
+    #[test]
+    fn a_cache_stamped_in_the_future_counts_as_just_written() {
+        assert!(matches!(
+            cache_status(Some(&cache(5_000, Some(300))), 4_000),
+            CacheView::Warm {
+                left_s: 301,
+                pct_elapsed: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn limit_levels_turn_yellow_at_50_and_red_at_80() {
+        for (pct, level) in [
+            (0.0, LimitLevel::Ok),
+            (49.4, LimitLevel::Ok),
+            (49.5, LimitLevel::Warn),
+            (50.0, LimitLevel::Warn),
+            (79.0, LimitLevel::Warn),
+            (79.5, LimitLevel::Crit),
+            (80.0, LimitLevel::Crit),
+            (140.0, LimitLevel::Crit),
+            (-3.0, LimitLevel::Ok),
+            (f64::NAN, LimitLevel::Ok),
+        ] {
+            assert_eq!(limit_color_level(pct), level, "{pct}");
+        }
+    }
+
+    #[test]
+    fn token_counts_use_the_status_line_units() {
+        for (count, text) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1k"),
+            (1049, "1k"),
+            (1050, "1.1k"),
+            (84_210, "84.2k"),
+            (200_000, "200k"),
+            (999_999, "1000k"),
+            (1_000_000, "1M"),
+            (1_050_000, "1.1M"),
+            (12_345_678, "12.3M"),
+        ] {
+            assert_eq!(format_tokens(count), text, "{count}");
+        }
+    }
+
+    #[test]
+    fn countdowns_pad_minutes_and_seconds_and_optionally_show_days() {
+        assert_eq!(format_countdown(4 * 3600 + 5 * 60 + 6, false), "4h 05m 06s");
+        assert_eq!(format_countdown(27 * 3600, false), "27h 00m 00s");
+        assert_eq!(
+            format_countdown(3 * 86_400 + 4 * 3600 + 5 * 60 + 6, true),
+            "3d 04h 05m 06s"
+        );
+        assert_eq!(format_countdown(59, true), "0d 00h 00m 59s");
+        assert_eq!(format_countdown(-5, false), "0h 00m 00s");
+    }
+
+    #[test]
+    fn clock_times_read_like_the_status_line() {
+        // 2026-11-16 was a Monday.
+        let at = |hour: i64, minute: i64, second: i64| {
+            1_794_787_200_000 + ((hour * 60 + minute) * 60 + second) * 1000
+        };
+        let utc = chrono::Utc;
+        assert_eq!(
+            format_clock_in(at(14, 41, 7), ClockStyle::Seconds, &utc),
+            "2:41:07 PM"
+        );
+        assert_eq!(
+            format_clock_in(at(15, 40, 59), ClockStyle::Minutes, &utc),
+            "3:40 PM"
+        );
+        assert_eq!(
+            format_clock_in(at(9, 0, 0), ClockStyle::Weekday, &utc),
+            "Mon 9:00 AM"
+        );
+        assert_eq!(
+            format_clock_in(at(0, 5, 0), ClockStyle::Minutes, &utc),
+            "12:05 AM"
+        );
+        let madrid = chrono::FixedOffset::east_opt(3600).unwrap();
+        assert_eq!(
+            format_clock_in(at(23, 30, 0), ClockStyle::Weekday, &madrid),
+            "Tue 12:30 AM"
+        );
+        assert_eq!(format_clock_in(i64::MAX, ClockStyle::Minutes, &utc), "");
+    }
+
+    #[test]
+    fn tool_display_name_reads_mcp_names_as_tool_then_server() {
+        assert_eq!(tool_display_name("Bash"), "Bash");
+        assert_eq!(
+            tool_display_name("mcp__brain__brain_search"),
+            "brain_search (brain)"
+        );
+        assert_eq!(
+            tool_display_name("mcp__claude_ai_Gmail__search"),
+            "search (claude_ai_Gmail)"
+        );
+        // A name that is not a full MCP name stays as it is.
+        assert_eq!(tool_display_name("mcp__lonely"), "mcp__lonely");
+        assert_eq!(tool_display_name(""), "");
+    }
+
+    #[test]
+    fn progress_label_says_what_claude_is_doing() {
+        use crate::protocol::ProgressState;
+        use crate::state::Progress;
+        let progress = |state, tool: Option<&str>| Progress {
+            state,
+            tool: tool.map(str::to_owned),
+        };
+        assert_eq!(progress_label(None), "Working…");
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Thinking, None))),
+            "Thinking…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Responding, None))),
+            "Writing…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Tool, Some("Bash")))),
+            "Running Bash…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(
+                ProgressState::Tool,
+                Some("mcp__brain__brain_search")
+            ))),
+            "Running brain_search (brain)…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Tool, None))),
+            "Working…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Compacting, None))),
+            "Compacting…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Working, None))),
+            "Working…"
+        );
+    }
+
+    #[test]
+    fn format_elapsed_counts_seconds_then_minutes_then_hours() {
+        assert_eq!(format_elapsed(0), "0s");
+        assert_eq!(format_elapsed(999), "0s");
+        assert_eq!(format_elapsed(12_400), "12s");
+        assert_eq!(format_elapsed(59_999), "59s");
+        assert_eq!(format_elapsed(60_000), "1m 00s");
+        assert_eq!(format_elapsed(65_000), "1m 05s");
+        assert_eq!(format_elapsed(3_599_000), "59m 59s");
+        assert_eq!(format_elapsed(3_600_000), "1h 00m 00s");
+        assert_eq!(format_elapsed(3_723_000), "1h 02m 03s");
+        // A clock that went backwards counts as no time.
+        assert_eq!(format_elapsed(-5_000), "0s");
+    }
+
+    #[test]
+    fn working_row_shows_while_a_turn_runs_or_a_takeover_is_prepared() {
+        use crate::protocol::ProgressState;
+        use crate::state::Progress;
+        let mut state = state();
+        assert_eq!(working_row(&state, 10_000), None);
+
+        state.preparing_takeover = true;
+        assert_eq!(
+            working_row(&state, 10_000),
+            Some(WorkingRow {
+                label: "Preparing takeover…".into(),
+                elapsed: None,
+            })
+        );
+
+        state.preparing_takeover = false;
+        state.turn = Some(TurnKind::Chat);
+        state.turn_started_ms = Some(1_000);
+        assert_eq!(
+            working_row(&state, 13_500),
+            Some(WorkingRow {
+                label: "Working…".into(),
+                elapsed: Some("12s".into()),
+            })
+        );
+
+        state.progress = Some(Progress {
+            state: ProgressState::Tool,
+            tool: Some("Bash".into()),
+        });
+        assert_eq!(
+            working_row(&state, 66_000),
+            Some(WorkingRow {
+                label: "Running Bash…".into(),
+                elapsed: Some("1m 05s".into()),
+            })
+        );
+
+        // A turn whose start is unknown shows no time.
+        state.turn_started_ms = None;
+        assert_eq!(
+            working_row(&state, 66_000).and_then(|row| row.elapsed),
+            None
+        );
     }
 }

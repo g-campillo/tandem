@@ -1,6 +1,7 @@
 //! Commands that move between tabs, problems, search matches, lines and earlier locations.
 use super::history::{Location, NavHistory, parse_line_target};
 use super::*;
+use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{RopeExt as _, WindowExt as _};
 use std::cell::Cell;
@@ -239,6 +240,8 @@ impl Workspace {
         });
         let weak = cx.entity().downgrade();
         let first = Cell::new(true);
+        // Dialogs are drawn outside the workspace, so they do not inherit its font features.
+        let face = self.look.fonts.interface.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
                 input.focus_handle(cx).focus(window, cx);
@@ -248,6 +251,7 @@ impl Workspace {
             // calls `on_ok`; returning `true` closes the dialog.
             dialog
                 .title("Go to Line")
+                .face_family(&face)
                 .w(px(360.))
                 .child(Input::new(&input))
                 .on_ok(move |_, window, cx| {

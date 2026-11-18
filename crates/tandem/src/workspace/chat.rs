@@ -1,7 +1,10 @@
 //! The chat panel's state in the workspace and its link to the companion controller.
 use super::chat_logic::{CodeHover, Reveal, SavePlan, TabFacts, reveal_plan, takeover_save_plan};
+use super::chat_tools::ToolCache;
+use super::usage_rings::UsageRings;
 use super::*;
 use gpui_kit::component::input::TextareaState;
+use std::cell::RefCell;
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
 use tandem_claude::{
     BufferText, ChatState, Companion, CompanionConfig, HostAnswer, HostAsk, HostQuestion, Signal,
@@ -40,6 +43,15 @@ pub(super) struct ChatUi {
     pub hover: Option<CodeHover>,
     /// An "Open file" waiting for its file to become the active tab, and when it was asked.
     pub reveal: Option<(OpenTarget, Instant)>,
+    /// The tool calls (by item id) whose folded lines, search hits or subagent calls the
+    /// user opened.
+    pub expanded: HashSet<i64>,
+    /// The shown task's tool calls ready to draw, by item id.
+    pub tools: RefCell<ToolCache>,
+    /// Re-renders the chat once a second while a turn runs, so its time counts up.
+    pub ticker: Option<Task<()>>,
+    /// The usage rings beside the composer's Send button.
+    pub rings: Entity<UsageRings>,
     _composer_events: Subscription,
 }
 
@@ -74,6 +86,10 @@ impl ChatUi {
             pending: None,
             hover: None,
             reveal: None,
+            expanded: HashSet::new(),
+            tools: RefCell::default(),
+            ticker: None,
+            rings: cx.new(|_| UsageRings::new()),
             _composer_events: events,
         }
     }
@@ -125,6 +141,10 @@ impl Workspace {
         self.chat.pending = None;
         self.chat.hover = None;
         self.chat.reveal = None;
+        self.chat.expanded.clear();
+        self.chat.tools.borrow_mut().clear();
+        self.chat.ticker = None;
+        self.chat.rings.update(cx, |rings, cx| rings.clear(cx));
         let Some(project) = &self.project else {
             return;
         };
@@ -177,6 +197,21 @@ impl Workspace {
                 }
                 self.chat.was_running = running;
                 self.chat.decided = decided;
+                self.chat
+                    .rings
+                    .update(cx, |rings, cx| rings.set_state(&state, cx));
+                if !running {
+                    self.chat.ticker = None;
+                } else if self.chat.ticker.is_none() {
+                    self.chat.ticker = Some(cx.spawn(async move |view, cx| {
+                        loop {
+                            smol::Timer::after(Duration::from_secs(1)).await;
+                            if view.update(cx, |_, cx| cx.notify()).is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                }
                 cx.notify();
             }
             Signal::Host(ask) => self.answer_host(ask, cx),

@@ -5,7 +5,7 @@ use tandem_core::Store;
 use tandem_core::chat::{
     ActivityKind, BreakdownItem, ChangeKind, ChangeSet, ChangeSetStatus, ChatPrefs, Decision,
     EditAction, EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode, PermissionMode,
-    Phase, Placement, Plan, PlanStep, StepKind, TakeoverScope,
+    Phase, Placement, Plan, PlanStep, StepKind, TakeoverScope, ToolDetail, ToolResult,
 };
 
 /// Lets `now_ms()` move on so update-time ordering is observable.
@@ -169,6 +169,29 @@ fn saved_task_state_survives_a_reopen() {
 }
 
 #[test]
+fn a_closed_task_stays_closed_after_a_reopen_and_in_the_list() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut task = Store::open(directory.path())
+        .unwrap()
+        .create_chat_task("/p")
+        .unwrap();
+    assert!(!task.closed);
+    task.phase = Phase::Done;
+    task.closed = true;
+    Store::open(directory.path())
+        .unwrap()
+        .save_chat_task(&task)
+        .unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let loaded = store.chat_task(&task.id).unwrap().unwrap();
+    assert!(loaded.closed);
+    assert_eq!(loaded.phase, Phase::Done);
+    let summary = &store.chat_tasks("/p").unwrap()[0];
+    assert!(summary.closed);
+    assert_eq!(summary.phase, Phase::Done);
+}
+
+#[test]
 fn saving_refuses_unknown_tasks_and_project_moves() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = Store::open(directory.path()).unwrap();
@@ -202,6 +225,48 @@ fn selection_survives_a_reopen_and_stays_in_its_project() {
 }
 
 #[test]
+fn a_tool_call_and_its_result_survive_a_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let task_id;
+    let item_id;
+    let call = ItemKind::Activity {
+        kind: ActivityKind::Edit,
+        label: "src/cli.rs".into(),
+        id: Some("toolu_1".into()),
+        tool: Some("Edit".into()),
+        parent: None,
+        detail: Some(ToolDetail::Edit {
+            path: "src/cli.rs".into(),
+            old: "a".into(),
+            new: "b".into(),
+            replace_all: false,
+            truncated: false,
+        }),
+        result: None,
+    };
+    let mut finished = call.clone();
+    if let ItemKind::Activity { result, .. } = &mut finished {
+        *result = Some(ToolResult {
+            output: "The file was updated.".into(),
+            is_error: false,
+            truncated: false,
+        });
+    }
+    {
+        let mut store = Store::open(directory.path()).unwrap();
+        let task = store.create_chat_task("/p").unwrap();
+        task_id = task.id;
+        item_id = store.append_chat_item(&task_id, &call).unwrap().id;
+        store.update_chat_item(item_id, &finished).unwrap();
+    }
+    let store = Store::open(directory.path()).unwrap();
+    let items = store.chat_items(&task_id).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, item_id);
+    assert_eq!(items[0].kind, finished);
+}
+
+#[test]
 fn items_keep_their_order_and_belong_to_one_task() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = Store::open(directory.path()).unwrap();
@@ -211,10 +276,7 @@ fn items_keep_their_order_and_belong_to_one_task() {
         ItemKind::User {
             text: "Add a --json flag".into(),
         },
-        ItemKind::Activity {
-            kind: ActivityKind::Read,
-            label: "src/cli.rs".into(),
-        },
+        ItemKind::activity(ActivityKind::Read, "src/cli.rs"),
         ItemKind::Permission {
             title: "Run npm install".into(),
             detail: "Installs a package".into(),
