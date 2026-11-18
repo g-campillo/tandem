@@ -63,8 +63,9 @@ export function writtenTtl(usage) {
 /**
  * Follows the main conversation's prompt cache with Claude Code's own ledger rules: each
  * response is an entry stamped with its request time; its TTL is the one it wrote, or the
- * previous entry's when it wrote nothing; the cached prefix stays warm for that TTL after
- * the last entry, if that entry reported cache tokens.
+ * previous entry's when it wrote nothing or its write has no TTL breakdown (the default
+ * before any entry); the cached prefix stays warm for that TTL after the last entry, if
+ * that entry reported cache tokens.
  */
 export function createCacheLedger({ defaultTtl = SUBSCRIPTION_TTL } = {}) {
   let last = null;
@@ -78,8 +79,8 @@ export function createCacheLedger({ defaultTtl = SUBSCRIPTION_TTL } = {}) {
     record(at, usage) {
       const created = count(usage?.cache_creation_input_tokens);
       const cached = count(usage?.cache_read_input_tokens) + created > 0;
-      const ttl =
-        created === 0 && last !== null ? last.ttl : (writtenTtl(usage) ?? defaultTtl);
+      const written = created > 0 ? writtenTtl(usage) : undefined;
+      const ttl = written ?? last?.ttl ?? defaultTtl;
       last = { at, ttl };
       observed ||= cached;
       if (!observed) {
@@ -170,9 +171,14 @@ function sameWindow(a, b) {
   return a?.pct === b?.pct && a?.resets_at === b?.resets_at;
 }
 
-/** The plan limits known so far; each update replaces the windows it names. */
+/**
+ * The plan limits known so far; each update replaces the windows it names. A model's
+ * weekly window is one window under any case of its name, since rate limit events name
+ * it ("Opus") and the usage answer has the server's label; it keeps the name seen first.
+ */
 export function createLimits() {
   const windows = { five_hour: null, seven_day: null };
+  /** Model windows by lower-case name: `{ name, pct, resets_at }`. */
   const scoped = new Map();
   return {
     /** Applies a partial update; true when anything changed. */
@@ -186,8 +192,10 @@ export function createLimits() {
         }
       }
       for (const { name, pct, resets_at } of update?.scoped ?? []) {
-        if (!sameWindow(scoped.get(name), { pct, resets_at })) {
-          scoped.set(name, { pct, resets_at });
+        const key = name.toLowerCase();
+        const known = scoped.get(key);
+        if (!sameWindow(known, { pct, resets_at })) {
+          scoped.set(key, { name: known?.name ?? name, pct, resets_at });
           changed = true;
         }
       }
@@ -197,7 +205,7 @@ export function createLimits() {
       return {
         five_hour: windows.five_hour,
         seven_day: windows.seven_day,
-        scoped: [...scoped].map(([name, window]) => ({ name, ...window })),
+        scoped: [...scoped.values()].map((window) => ({ ...window })),
       };
     },
   };

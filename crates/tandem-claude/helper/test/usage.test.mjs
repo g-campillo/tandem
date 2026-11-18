@@ -88,6 +88,13 @@ test('without a breakdown or an earlier write the TTL is the subscription defaul
   });
 });
 
+test('a cache write without a breakdown keeps the TTL written before it', () => {
+  const ledger = createCacheLedger();
+  ledger.record(1000, usage(0, 500, { m5: 500 }));
+  const plain = { input_tokens: 1, cache_read_input_tokens: 500, cache_creation_input_tokens: 9 };
+  assert.deepEqual(ledger.record(2000, plain), { at_ms: 2000, ttl: '5m' });
+});
+
 test('a response without cache tokens is cold once caching was seen, else unknown', () => {
   const ledger = createCacheLedger();
   assert.equal(ledger.record(1000, usage(0, 0)), null, 'caching not seen yet');
@@ -211,4 +218,20 @@ test('limits merge per window and the newest value wins', () => {
     ],
   });
   assert.deepEqual(createLimits().snapshot(), { five_hour: null, seven_day: null, scoped: [] });
+});
+
+test('a model limit is one window whatever the case of its name', () => {
+  const limits = createLimits();
+  limits.merge(limitsFromRateLimit({ rateLimitType: 'seven_day_opus', utilization: 0.1 }));
+  assert.equal(
+    limits.merge(
+      limitsFromUsage({
+        rate_limits_available: true,
+        rate_limits: { model_scoped: [{ display_name: 'opus', utilization: 12, resets_at: null }] },
+      }),
+    ),
+    true,
+  );
+  assert.deepEqual(limits.snapshot().scoped, [{ name: 'Opus', pct: 12, resets_at: null }]);
+  assert.equal(limits.merge({ scoped: [{ name: 'OPUS', pct: 12, resets_at: null }] }), false);
 });

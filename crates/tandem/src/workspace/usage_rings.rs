@@ -1,7 +1,9 @@
 //! The usage rings under the composer: the session's context, the plan limits and the
 //! prompt cache, each a small ring with a card of details on hover. The rings are their
-//! own view with their own timer, so a countdown redraws them without touching the
-//! workspace's state, and the timer runs only while a countdown needs it.
+//! own view with their own timer. Each time the timer fires GPUI draws the window again,
+//! the workspace included, so it fires only when what the rings show changes with time:
+//! every second while a hover card counts down, otherwise when the cache ring's fill moves
+//! on by a percent, the cache goes cold or a limit's reset time passes.
 
 use crate::appearance::{Palette, RADIUS_CARD, RADIUS_CONTROL, interface_text, palette, ui_fonts};
 use gpui_kit::component::hover_card::HoverCard;
@@ -29,7 +31,7 @@ pub(super) struct UsageRings {
     shown: bool,
     /// The rings whose hover card is open, by key: their countdowns tick every second.
     open: HashSet<String>,
-    /// Redraws the rings when a countdown moves on or a reset passes.
+    /// Redraws the rings when what they show changes with time (`view::rings_refresh_in`).
     refresh: Option<Task<()>>,
 }
 

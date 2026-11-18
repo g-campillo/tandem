@@ -1224,6 +1224,7 @@ fn a_restart_shows_the_same_step_and_guidance_without_a_turn() {
 
 const TASK_CLOSED: &str = "Task closed.";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
+const NO_PLAN_TO_COMMIT: &str = "Cannot commit: this task has no plan.";
 
 /// Makes the harness's project a git work tree on branch `main`.
 fn make_git_repository(harness: &Harness) {
@@ -1310,6 +1311,25 @@ fn commit_outside_a_git_repository_says_so_and_starts_nothing() {
     });
     assert!(user_texts(&state).is_empty());
     assert_eq!(state.turn, None);
+    harness.finish();
+}
+
+#[test]
+fn commit_without_a_plan_says_so_and_starts_nothing() {
+    let mut harness = Harness::new();
+    make_git_repository(&harness);
+    let mut task = store_task(&harness, Phase::Done, 3);
+    task.plan = None;
+    harness.with_store(|store| store.save_chat_task(&task).unwrap());
+    harness.start(&[preamble(), closing()].concat());
+    harness.wait_ready();
+    harness.send(Command::CommitWork { push: false });
+    let state = harness.wait_for("the banner", |state| {
+        state.banner.as_deref() == Some(NO_PLAN_TO_COMMIT)
+    });
+    assert!(user_texts(&state).is_empty());
+    assert_eq!(state.turn, None);
+    assert!(harness.sent_of("turn").is_empty());
     harness.finish();
 }
 

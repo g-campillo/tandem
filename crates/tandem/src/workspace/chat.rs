@@ -46,7 +46,7 @@ pub(super) struct ChatUi {
     /// The tool calls (by item id) whose folded lines, search hits or subagent calls the
     /// user opened.
     pub expanded: HashSet<i64>,
-    /// Tool calls ready to draw, by item id.
+    /// The shown task's tool calls ready to draw, by item id.
     pub tools: RefCell<ToolCache>,
     /// Re-renders the chat once a second while a turn runs, so its time counts up.
     pub ticker: Option<Task<()>>,

@@ -68,6 +68,7 @@ const ANSWER_FAILED: &str = "Tandem could not send this answer.";
 const COMMIT: &str = "Commit the changes";
 const COMMIT_AND_PUSH: &str = "Commit and push the changes";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
+const NO_PLAN_TO_COMMIT: &str = "Cannot commit: this task has no plan.";
 const TASK_CLOSED: &str = "Task closed.";
 
 /// The UI's handle on the controller thread.
@@ -1225,8 +1226,11 @@ impl Controller {
 
     /// "Commit" or "Commit & push" on the Task complete card: a chat turn in which Claude
     /// commits the finished task's changes with git, and pushes them when `push` is set.
-    /// It runs under the guided policy, so files stay closed to Claude's edit tools and the
-    /// permission mode decides whether each git command asks first.
+    /// It runs under the guided policy: in Ask and Auto Claude's edit tools stay closed, in
+    /// Bypass they do not. Which files go into the commit rests on Claude following the
+    /// prompt (stage the task's files by name, leave out unrelated and secret ones) and on
+    /// the permission mode, which decides whether each git command asks first. A task
+    /// without a plan has nothing to describe the commit with, so the banner says so.
     fn commit_work(&mut self, push: bool) {
         let state = self.snapshot();
         let Some(task) = state.task.as_ref().filter(|task| {
@@ -1238,7 +1242,7 @@ impl Controller {
             return;
         };
         let Some(plan) = &task.plan else {
-            return;
+            return self.set_banner(NO_PLAN_TO_COMMIT);
         };
         if tandem_core::git::head_branch(&self.project.root).is_none() {
             return self.set_banner(NOT_A_REPOSITORY);

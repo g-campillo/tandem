@@ -228,6 +228,40 @@ function* toolsScenario(cwd) {
   };
 }
 
+/**
+ * A main response with cache usage, then the synthetic assistant message Claude Code sends
+ * for an API error: model `<synthetic>`, `error` set and no usage.
+ */
+function* apiErrorScenario() {
+  yield REQUESTING;
+  yield stream({ type: 'message_start', message: { id: 'msg_ok' } });
+  yield assistantMessage('msg_ok', [{ type: 'text', text: 'On it.' }], TOOLS_USAGE.second);
+  yield REQUESTING;
+  yield {
+    type: 'assistant',
+    parent_tool_use_id: null,
+    error: 'rate_limit',
+    message: {
+      id: 'msg_synthetic',
+      role: 'assistant',
+      model: '<synthetic>',
+      content: [{ type: 'text', text: "You've hit your limit" }],
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+      },
+    },
+  };
+  yield {
+    type: 'result',
+    subtype: 'success',
+    is_error: true,
+    modelUsage: { [TOOLS_MODEL]: { contextWindow: 200_000 } },
+  };
+}
+
 export function query({ prompt, options }) {
   const record = { options, calls: [], prompts: [] };
   queries.push(record);
@@ -282,6 +316,23 @@ export function query({ prompt, options }) {
       switch (message.message.content) {
         case 'tools':
           yield* toolsScenario(options.cwd);
+          break;
+        case 'api_error':
+          yield* apiErrorScenario();
+          break;
+        case 'cut_off':
+          // A real response stopped by the output limit: it has an error and real usage.
+          yield REQUESTING;
+          yield {
+            ...assistantMessage('msg_long', [{ type: 'text', text: 'Long' }], TOOLS_USAGE.second),
+            error: 'max_output_tokens',
+          };
+          yield {
+            type: 'result',
+            subtype: 'success',
+            is_error: true,
+            modelUsage: { [TOOLS_MODEL]: { contextWindow: 200_000 } },
+          };
           break;
         case 'plan':
           yield {

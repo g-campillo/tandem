@@ -160,7 +160,8 @@ pub struct UsageState {
 
 impl UsageState {
     /// Applies a limits update: each window it names replaces the one known, and the
-    /// windows it leaves out stay as they were.
+    /// windows it leaves out stay as they were. A model's weekly window is the same one
+    /// under any case of its name, and keeps the name it was first seen with.
     pub fn merge_limits(
         &mut self,
         five_hour: Option<LimitWindow>,
@@ -174,7 +175,11 @@ impl UsageState {
             self.seven_day = seven_day;
         }
         for (name, window) in scoped {
-            match self.scoped.iter_mut().find(|(known, _)| *known == name) {
+            match self
+                .scoped
+                .iter_mut()
+                .find(|(known, _)| known.to_lowercase() == name.to_lowercase())
+            {
                 Some((_, known)) => *known = window,
                 None => self.scoped.push((name, window)),
             }
@@ -393,6 +398,14 @@ mod tests {
             usage.scoped,
             vec![("Fable".into(), window(6.0)), ("Opus".into(), window(1.0))]
         );
+    }
+
+    #[test]
+    fn a_model_limit_is_one_ring_whatever_the_case_of_its_name() {
+        let mut usage = UsageState::default();
+        usage.merge_limits(None, None, vec![("Opus".into(), window(10.0))]);
+        usage.merge_limits(None, None, vec![("opus".into(), window(12.0))]);
+        assert_eq!(usage.scoped, vec![("Opus".into(), window(12.0))]);
     }
 
     #[test]

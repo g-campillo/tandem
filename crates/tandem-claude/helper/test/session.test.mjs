@@ -1252,6 +1252,90 @@ test('context usage and plan limits are asked for after open and after each turn
   );
 });
 
+test('the synthetic message of an API error leaves the context and cache alone', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('api_error');
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  assert.equal(finished.error, RATE_LIMIT_TEXT);
+  assert.deepEqual(
+    eventsNamed(h, 'cache', from).map(({ ttl }) => ttl),
+    ['1h'],
+    'only the real response reports the cache',
+  );
+  assert.deepEqual(
+    eventsNamed(h, 'usage_context', from).map(({ used, model }) => [used, model]),
+    [[5345, TOOLS_MODEL]],
+  );
+});
+
+test('a real response with an error still counts for the context and cache', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('cut_off');
+  await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  assert.deepEqual(
+    eventsNamed(h, 'cache', from).map(({ ttl }) => ttl),
+    ['1h'],
+  );
+  assert.deepEqual(
+    eventsNamed(h, 'usage_context', from).map(({ used, model }) => [used, model]),
+    [[5345, TOOLS_MODEL]],
+  );
+});
+
+test('an empty context before any main response is no data', async () => {
+  const h = start({ MOCK_USAGE: 'ok' });
+  const { query } = await h.open();
+  let asks = 0;
+  // Claude Code counts nothing in a session that has not called the model yet.
+  const empty = { ...mockSdk.CONTEXT_USAGE, totalTokens: 0, percentage: 0 };
+  query.query.getContextUsage = async () => (asks++ === 0 ? empty : mockSdk.CONTEXT_USAGE);
+  await h.waitFor(isEvent('limits'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(asks, 1);
+  assert.deepEqual(eventsNamed(h, 'usage_context'), []);
+
+  const { from } = await runTools(h);
+  await h.waitFor((frame) => isEvent('usage_context')(frame) && frame.used === 84_210, from);
+  assert.deepEqual(
+    eventsNamed(h, 'usage_context', from).map(({ used, max }) => [used, max]),
+    [
+      [5030, 200_000],
+      [5345, 200_000],
+      [84_210, 200_000],
+    ],
+    'the window it named lets the first responses show live',
+  );
+});
+
+test('a context answer never replaces a newer figure', async () => {
+  const h = start({ MOCK_USAGE: 'ok' });
+  const { query } = await h.open();
+  const answers = [];
+  query.query.getContextUsage = () => new Promise((resolve) => answers.push(resolve));
+  await h.waitFor(isEvent('limits'));
+  const context = (used) => ({ ...mockSdk.CONTEXT_USAGE, totalTokens: used });
+  answers[0](context(20_000));
+  await h.waitFor((frame) => isEvent('usage_context')(frame) && frame.used === 20_000);
+
+  // Asked after this turn, answered only after the next turn's responses came in.
+  const hello = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: hello }));
+  const { from } = await runTools(h);
+  assert.equal(answers.length, 3);
+  answers[1](context(1_000));
+  await new Promise((resolve) => setImmediate(resolve));
+  answers[2](context(84_210));
+  await h.waitFor((frame) => isEvent('usage_context')(frame) && frame.used === 84_210, from);
+  assert.deepEqual(
+    eventsNamed(h, 'usage_context').map(({ used }) => used),
+    [20_000, 5030, 5345, 84_210],
+  );
+});
+
 test('usage calls that fail or throw never break the session or a turn', async () => {
   for (const mode of ['fail', 'throw']) {
     const h = start({ MOCK_USAGE: mode });

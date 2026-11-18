@@ -191,9 +191,10 @@ pub fn takeover_chat(plan: &Plan, current: usize, text: &str) -> String {
 }
 
 /// The message for "Commit" (`push` false) or "Commit & push" on the Task complete card:
-/// the task's goal and steps, how to commit only its changes, and whether to push.
-/// `unsaved` lists the files with unsaved changes in the editor, which git does not see.
-/// The turn runs git only, so it keeps the rule against changing project files.
+/// the task's goal and steps, how to commit only its changes (staging its files by name,
+/// never everything), and whether to push. `unsaved` lists the files with unsaved changes
+/// in the editor, which git does not see. The turn runs git only, so it keeps the rule
+/// against changing project files.
 pub fn commit(plan: &Plan, push: bool, unsaved: &[String]) -> String {
     let mut lines = vec![
         if push {
@@ -217,7 +218,7 @@ pub fn commit(plan: &Plan, push: bool, unsaved: &[String]) -> String {
             unsaved.join(", ")
         ));
     }
-    lines.push("First run git status and git diff (staged and unstaged) to see what changed. Commit only this task's changes: leave out unrelated changes and files that may hold secrets (such as .env files, keys or credentials), and when you are not sure whether a file belongs, ask the user in chat before committing. Write a clear commit message that follows this repository's conventions (see git log) and the commit rules in your CLAUDE.md instructions and the project's CLAUDE.md files, if any.".to_owned());
+    lines.push("First run git status and git diff (staged and unstaged) to see what changed. Commit only this task's changes: leave out unrelated changes and files that may hold secrets (such as .env files, keys or credentials), and when you are not sure whether a file belongs, ask the user in chat before committing. Stage this task's files by name (git add <path>...); do not use git add -A, git add . or git commit -a. Write a clear commit message that follows this repository's conventions (see git log) and the commit rules in your CLAUDE.md instructions and the project's CLAUDE.md files, if any.".to_owned());
     lines.push("Do not change project files, amend earlier commits, rebase or force-push: this turn only runs git. If there is nothing to commit, or git refuses (for example because a hook fails), stop and tell the user why.".to_owned());
     lines.push(if push {
         "After the commit, push the current branch to its remote, and set its upstream if it has none. Finish with the commit hash, where it was pushed, and one short sentence on what the commit holds."
@@ -756,7 +757,7 @@ mod tests {
     }
 
     /// The rules every commit message repeats, after the goal and the steps.
-    const COMMIT_RULES: &str = "First run git status and git diff (staged and unstaged) to see what changed. Commit only this task's changes: leave out unrelated changes and files that may hold secrets (such as .env files, keys or credentials), and when you are not sure whether a file belongs, ask the user in chat before committing. Write a clear commit message that follows this repository's conventions (see git log) and the commit rules in your CLAUDE.md instructions and the project's CLAUDE.md files, if any.\n\
+    const COMMIT_RULES: &str = "First run git status and git diff (staged and unstaged) to see what changed. Commit only this task's changes: leave out unrelated changes and files that may hold secrets (such as .env files, keys or credentials), and when you are not sure whether a file belongs, ask the user in chat before committing. Stage this task's files by name (git add <path>...); do not use git add -A, git add . or git commit -a. Write a clear commit message that follows this repository's conventions (see git log) and the commit rules in your CLAUDE.md instructions and the project's CLAUDE.md files, if any.\n\
          Do not change project files, amend earlier commits, rebase or force-push: this turn only runs git. If there is nothing to commit, or git refuses (for example because a hook fails), stop and tell the user why.";
 
     #[test]
@@ -791,6 +792,17 @@ mod tests {
                  After the commit, push the current branch to its remote, and set its upstream if it has none. Finish with the commit hash, where it was pushed, and one short sentence on what the commit holds."
             )
         );
+    }
+
+    #[test]
+    fn commit_stages_the_task_files_by_name_and_never_everything() {
+        for push in [false, true] {
+            let prompt = commit(&guided_plan(), push, &[]);
+            assert!(
+                prompt.contains("Stage this task's files by name (git add <path>...); do not use git add -A, git add . or git commit -a."),
+                "{prompt}"
+            );
+        }
     }
 
     #[test]

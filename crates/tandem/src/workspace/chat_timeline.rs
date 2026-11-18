@@ -1,10 +1,69 @@
 //! The chat timeline's pure decisions: which side each item sits on, where Claude's
 //! header and the connector lines go, which tool calls nest under a subagent call, each
-//! row's status dot, and what each tool call shows (its summary line, diff, folded output
-//! and search results). Kept free of GPUI so they are tested directly.
+//! row's status dot, what each tool call shows (its summary line, diff, folded output
+//! and search results), and which worked-out calls are kept for drawing. Kept free of
+//! GPUI so they are tested directly.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use tandem_core::chat::{ActivityKind, ChatItem, ItemKind, TodoItem, ToolDetail, ToolResult};
+
+/// How many values an `ItemCache` holds before adding one first forgets those of items
+/// its task no longer has.
+pub const CACHED_ITEMS: usize = 512;
+
+/// Values worked out for the chat items of one task, by item id. Showing another task
+/// forgets them all. Once it holds its limit, adding a value first forgets those whose
+/// item the task no longer has, but never the task's own: they are drawn on every frame,
+/// so it grows with a task that has more.
+pub struct ItemCache<V> {
+    task: Option<String>,
+    values: HashMap<i64, V>,
+    limit: usize,
+}
+
+impl<V> Default for ItemCache<V> {
+    fn default() -> Self {
+        ItemCache::new(CACHED_ITEMS)
+    }
+}
+
+impl<V> ItemCache<V> {
+    pub fn new(limit: usize) -> Self {
+        ItemCache {
+            task: None,
+            values: HashMap::new(),
+            limit,
+        }
+    }
+
+    /// Makes `task` (by id) the one whose items the cache holds, forgetting the values of
+    /// any other.
+    pub fn show_task(&mut self, task: Option<&str>) {
+        if self.task.as_deref() != task {
+            self.values.clear();
+            self.task = task.map(str::to_owned);
+        }
+    }
+
+    pub fn get(&self, id: i64) -> Option<&V> {
+        self.values.get(&id)
+    }
+
+    /// Keeps `value` for item `id`; `items` are the task's items.
+    pub fn insert(&mut self, id: i64, value: V, items: &[ChatItem]) {
+        if self.values.len() >= self.limit {
+            let current: HashSet<i64> = items.iter().map(|item| item.id).collect();
+            self.values.retain(|id, _| current.contains(id));
+        }
+        self.values.insert(id, value);
+    }
+
+    pub fn clear(&mut self) {
+        self.values.clear();
+        self.task = None;
+    }
+}
 
 /// The status dot beside one of Claude's rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +341,21 @@ pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
             .map(|text| line(DiffSign::Same, text)),
     );
     diff
+}
+
+/// A diff as the lines of a unified diff: each after its sign (` `, `-` or `+`), with an
+/// `@@` hunk mark between the edits of a multi-edit.
+pub fn diff_text(lines: &[DiffLine]) -> String {
+    lines
+        .iter()
+        .map(|line| match line.sign {
+            DiffSign::Same => format!(" {}", line.text),
+            DiffSign::Removed => format!("-{}", line.text),
+            DiffSign::Added => format!("+{}", line.text),
+            DiffSign::Gap => "@@".to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The (added, removed) line counts of a diff.

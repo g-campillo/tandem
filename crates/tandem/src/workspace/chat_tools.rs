@@ -3,8 +3,8 @@
 //! (a command, a diff, a written file or JSON, coloured by its grammar), its folded output
 //! and the calls a subagent made under it.
 use super::chat_timeline::{
-    CodeText, DiffSign, DotState, FoldToggle, Gutter, ToolBody, ToolView, code_text, counted, fold,
-    fold_label, nested_gutter, split_runs, todo_mark, tool_view,
+    CodeText, DiffSign, DotState, FoldToggle, Gutter, ItemCache, ToolBody, ToolView, code_text,
+    counted, diff_text, fold, fold_label, nested_gutter, split_runs, todo_mark, tool_view,
 };
 use super::chat_view::copy_button;
 use super::code_view::syntax_runs;
@@ -31,10 +31,8 @@ const DOT: f32 = 8.;
 const CODE_LINES: usize = 12;
 const OUTPUT_LINES: usize = 8;
 
-/// Tool calls ready to draw, by chat item id.
-pub(super) type ToolCache = HashMap<i64, Rc<PreparedTool>>;
-/// The most calls the cache keeps before it starts over.
-const CACHED_TOOLS: usize = 512;
+/// The shown task's tool calls ready to draw, by chat item id.
+pub(super) type ToolCache = ItemCache<Rc<PreparedTool>>;
 
 /// One line of a tool call's code card, with its syntax colours.
 pub(super) struct CodeLine {
@@ -106,7 +104,7 @@ fn prepare(kind: &ItemKind, root: &str, theme: Arc<HighlightTheme>) -> Option<Pr
                     .map(|line| (line.sign, line.text.clone()))
                     .collect(),
                 *grammar,
-                None,
+                Some(diff_text(lines)),
             ),
             ToolBody::File { text, grammar } => (
                 text.lines().map(same).collect(),
@@ -263,13 +261,20 @@ pub(super) fn claude_header(p: Palette, small: Pixels) -> Div {
 }
 
 impl Workspace {
-    /// The tool call `item` worked out for drawing, from the cache when it is current.
-    fn prepared_tool(&self, item: &ChatItem, cx: &App) -> Option<Rc<PreparedTool>> {
+    /// The tool call `item` of `state`'s task worked out for drawing, from the cache when
+    /// it is current.
+    fn prepared_tool(
+        &self,
+        state: &ChatState,
+        item: &ChatItem,
+        cx: &App,
+    ) -> Option<Rc<PreparedTool>> {
         let theme = cx.theme().highlight_theme.clone();
         let result = result_key(&item.kind);
         let mut cache = self.chat.tools.borrow_mut();
+        cache.show_task(state.task.as_ref().map(|task| task.id.as_str()));
         if let Some(hit) = cache
-            .get(&item.id)
+            .get(item.id)
             .filter(|hit| hit.result == result && Arc::ptr_eq(&hit.theme, &theme))
         {
             return Some(hit.clone());
@@ -280,10 +285,7 @@ impl Workspace {
             .map(|project| project.root.to_string_lossy().into_owned())
             .unwrap_or_default();
         let prepared = Rc::new(prepare(&item.kind, &root, theme)?);
-        if cache.len() >= CACHED_TOOLS {
-            cache.clear();
-        }
-        cache.insert(item.id, prepared.clone());
+        cache.insert(item.id, prepared.clone(), &state.items);
         Some(prepared)
     }
 
@@ -305,7 +307,7 @@ impl Workspace {
         nested: &[usize],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(tool) = self.prepared_tool(item, cx) else {
+        let Some(tool) = self.prepared_tool(state, item, cx) else {
             return div().into_any_element();
         };
         let p = palette(cx.theme().mode);

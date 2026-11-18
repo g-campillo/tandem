@@ -774,17 +774,28 @@ pub fn cache_status(cache: Option<&CacheState>, now_ms: i64) -> CacheView {
     if now_ms.saturating_sub(cache.at_ms) >= ttl_ms {
         return CacheView::Cold;
     }
-    let expires_at_s =
-        expires_at_ms.div_euclid(1000) + i64::from(expires_at_ms.rem_euclid(1000) > 0);
-    let left_s = (expires_at_s * 1000 - now_ms).div_euclid(1000).max(0);
-    // Seconds left of a TTL that fits in a u32 are well inside f64's exact range.
-    let elapsed = 100.0 - left_s as f64 * 100.0 / f64::from(ttl_secs);
+    let left_s = (up_to_second(expires_at_ms) - now_ms)
+        .div_euclid(1000)
+        .max(0)
+        .unsigned_abs();
     CacheView::Warm {
-        left_s: left_s.unsigned_abs(),
+        left_s,
         expires_at_ms,
-        pct_elapsed: elapsed.round().clamp(0.0, 100.0) as u8,
+        pct_elapsed: pct_elapsed(left_s, ttl_secs),
         ttl_secs,
     }
+}
+
+/// Epoch milliseconds `ms` rounded up to a whole second.
+fn up_to_second(ms: i64) -> i64 {
+    (ms.div_euclid(1000) + i64::from(ms.rem_euclid(1000) > 0)) * 1000
+}
+
+/// The share of a `ttl_secs` TTL gone with `left_s` seconds of it left, in whole percent.
+fn pct_elapsed(left_s: u64, ttl_secs: u32) -> u8 {
+    // Seconds left of a TTL that fits in a u32 are well inside f64's exact range.
+    let elapsed = 100.0 - left_s as f64 * 100.0 / f64::from(ttl_secs);
+    elapsed.round().clamp(0.0, 100.0) as u8
 }
 
 /// How close a usage figure is to its limit, for the ring's colour.

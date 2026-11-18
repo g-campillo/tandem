@@ -887,3 +887,52 @@ fn a_call_without_details_is_the_old_one_line_activity() {
         }
     );
 }
+
+#[test]
+fn a_diff_copies_as_unified_diff_lines_with_a_hunk_mark_between_edits() {
+    let mut diff = line_diff("a\nb\nc", "a\nx\nc");
+    diff.push(DiffLine {
+        sign: DiffSign::Gap,
+        text: String::new(),
+    });
+    diff.extend(line_diff("", "new"));
+    assert_eq!(diff_text(&diff), " a\n-b\n+x\n c\n@@\n+new");
+    assert_eq!(diff_text(&[]), "");
+}
+
+#[test]
+fn the_item_cache_forgets_everything_when_another_task_shows() {
+    let mut cache = ItemCache::new(8);
+    cache.show_task(Some("a"));
+    cache.insert(1, "one", &[]);
+    cache.show_task(Some("a"));
+    assert_eq!(cache.get(1), Some(&"one"));
+    cache.show_task(Some("b"));
+    assert_eq!(cache.get(1), None);
+    cache.insert(1, "other", &[]);
+    cache.show_task(None);
+    assert_eq!(cache.get(1), None);
+}
+
+#[test]
+fn a_full_item_cache_forgets_only_what_the_task_no_longer_has() {
+    let task: Vec<ChatItem> = (1..=4).map(|id| item(id, reply("x"))).collect();
+    let mut cache = ItemCache::new(3);
+    cache.show_task(Some("a"));
+    for id in [1, 2, 9] {
+        cache.insert(id, id, &task[..2]);
+    }
+    cache.insert(3, 3, &task[..3]);
+    let kept = |cache: &ItemCache<i64>| -> Vec<i64> {
+        (1..=9).filter(|id| cache.get(*id).is_some()).collect()
+    };
+    assert_eq!(kept(&cache), [1, 2, 3], "9 left the task");
+    cache.insert(4, 4, &task);
+    assert_eq!(
+        kept(&cache),
+        [1, 2, 3, 4],
+        "the task's own calls stay, past the limit"
+    );
+    cache.clear();
+    assert_eq!(kept(&cache), Vec::<i64>::new());
+}

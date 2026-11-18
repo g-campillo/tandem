@@ -33,6 +33,8 @@ const MISSING_CONVERSATION = /No conversation found with session ID/;
 const TANDEM_TOOL_PREFIX = 'mcp__tandem__';
 /** The plan's usage is asked for at most this often after turns. */
 const USAGE_REFRESH_MS = 180_000;
+/** The model of the assistant message Claude Code makes up to report an API error. */
+const SYNTHETIC_MODEL = '<synthetic>';
 const THINKING_BLOCKS = new Set(['thinking', 'redacted_thinking']);
 const TOOL_BLOCKS = new Set(['tool_use', 'server_tool_use', 'mcp_tool_use']);
 
@@ -137,8 +139,17 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   /** The last progress sent in the running turn, as `state:tool`. */
   let progress = null;
   let sessionModel = null;
-  /** The main conversation's context: its last response's size, window and model. */
-  const context = { used: null, max: null, model: null, sent: null };
+  /**
+   * The main conversation's context: its last response's size, window and model, and the
+   * number of the figure last taken (`seq`, see `contextFigures`).
+   */
+  const context = { used: null, max: null, model: null, sent: null, seq: 0 };
+  /**
+   * Numbers the context figures in the order they come from: each ask for the context
+   * size and each main response takes the next one, so an answer to an earlier ask never
+   * replaces a newer figure.
+   */
+  let contextFigures = 0;
   const cacheLedger = createCacheLedger();
   /** When the main conversation's latest request went out, until its response arrives. */
   let requestedAt = null;
@@ -334,16 +345,27 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
    * A main-conversation response: its usage is the live context size, and the first
    * message of each response goes into the prompt cache ledger, stamped with the time its
    * request went out (Claude Code stamps the dispatch time), else when it began streaming.
+   * The message Claude Code makes up for an API error (such as a rate limit) carries no
+   * real usage, so it changes neither; a real response with an error (such as one cut off
+   * by the output limit) still counts.
    */
   function onMainUsage(message) {
     const usage = message.message?.usage;
     if (usage === null || typeof usage !== 'object') {
       return;
     }
+    if (
+      message.message.model === SYNTHETIC_MODEL ||
+      (message.error && contextTokens(usage) === 0)
+    ) {
+      return;
+    }
     if (typeof message.message.model === 'string') {
       context.model = message.message.model;
     }
     context.used = contextTokens(usage);
+    contextFigures += 1;
+    context.seq = contextFigures;
     reportContext(context.used, context.max, context.model);
     const id = message.message.id;
     if (id !== undefined && id === lastResponseId) {
@@ -464,18 +486,31 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     }
   }
 
-  /** Asks Claude Code how full the context is; without an answer, the last response tells. */
+  /**
+   * Asks Claude Code how full the context is; without an answer, the last response tells.
+   * An answer that comes after a newer figure (a later response, or the answer to a later
+   * ask) is dropped. Before the first main response an empty context is no figure: Claude
+   * Code has not measured the session yet, but the window it names is kept.
+   */
   async function refreshContext() {
     const ask = q?.getContextUsage;
     if (typeof ask === 'function' && !closed) {
+      contextFigures += 1;
+      const asked = contextFigures;
       try {
         const answer = await ask.call(q, { detail: 'summary' });
+        if (asked < context.seq) {
+          return;
+        }
         if (Number.isFinite(answer?.totalTokens) && answer.maxTokens > 0) {
+          context.seq = asked;
           context.max = answer.maxTokens;
           if (typeof answer.model === 'string') {
             context.model = answer.model;
           }
-          reportContext(answer.totalTokens, answer.maxTokens, context.model);
+          if (answer.totalTokens > 0 || context.used !== null) {
+            reportContext(answer.totalTokens, answer.maxTokens, context.model);
+          }
           return;
         }
       } catch {
