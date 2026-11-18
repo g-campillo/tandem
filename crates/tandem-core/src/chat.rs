@@ -911,6 +911,11 @@ pub struct ChatTask {
     pub session_started: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    /// The user closed the finished task with "Close task": its Task complete card is gone
+    /// and the task menu lists it as Closed. Its chat stays usable. Tasks saved before
+    /// tasks could be closed read as open.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 impl ChatTask {
@@ -929,6 +934,7 @@ impl ChatTask {
             session_started: false,
             created_at_ms: now,
             updated_at_ms: now,
+            closed: false,
         }
     }
 }
@@ -939,6 +945,9 @@ pub struct TaskSummary {
     pub title: String,
     pub phase: Phase,
     pub updated_at_ms: i64,
+    /// See `ChatTask::closed`.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1166,6 +1175,20 @@ mod tests {
         assert!(uuid::Uuid::parse_str(&task.id).is_ok());
         assert!(uuid::Uuid::parse_str(&task.session_id).is_ok());
         assert_ne!(task.id, task.session_id);
+        assert!(!task.closed);
+    }
+
+    #[test]
+    fn a_task_saved_before_tasks_could_be_closed_still_decodes_open() {
+        let saved_before = r#"{"id":"t","project":"/p","title":"Add a --json flag","phase":"done","mode":"guided","plan":null,"current_step":3,"session_id":"s","session_started":true,"created_at_ms":1,"updated_at_ms":2}"#;
+        let task: ChatTask = serde_json::from_str(saved_before).unwrap();
+        assert_eq!(task.phase, Phase::Done);
+        assert!(!task.closed);
+
+        let mut closed = task.clone();
+        closed.closed = true;
+        let json = serde_json::to_string(&closed).unwrap();
+        assert_eq!(serde_json::from_str::<ChatTask>(&json).unwrap(), closed);
     }
 
     fn step(kind: StepKind, target: &str, language: &str) -> PlanStep {

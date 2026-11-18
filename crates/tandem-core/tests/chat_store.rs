@@ -169,6 +169,29 @@ fn saved_task_state_survives_a_reopen() {
 }
 
 #[test]
+fn a_closed_task_stays_closed_after_a_reopen_and_in_the_list() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut task = Store::open(directory.path())
+        .unwrap()
+        .create_chat_task("/p")
+        .unwrap();
+    assert!(!task.closed);
+    task.phase = Phase::Done;
+    task.closed = true;
+    Store::open(directory.path())
+        .unwrap()
+        .save_chat_task(&task)
+        .unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let loaded = store.chat_task(&task.id).unwrap().unwrap();
+    assert!(loaded.closed);
+    assert_eq!(loaded.phase, Phase::Done);
+    let summary = &store.chat_tasks("/p").unwrap()[0];
+    assert!(summary.closed);
+    assert_eq!(summary.phase, Phase::Done);
+}
+
+#[test]
 fn saving_refuses_unknown_tasks_and_project_moves() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = Store::open(directory.path()).unwrap();

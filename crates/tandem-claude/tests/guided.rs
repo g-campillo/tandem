@@ -8,7 +8,7 @@ use std::sync::Arc;
 use support::{
     Harness, event, expect, preamble, reply_ok, tool_request, turn_finished, turn_ok_with,
 };
-use tandem_claude::view::{final_card, step_card};
+use tandem_claude::view::{done_card, final_card, step_card};
 use tandem_claude::{BufferText, ChatState, Command, TurnKind};
 use tandem_core::chat::{
     BreakdownItem, ChatTask, CheckResult, EditAction, EditLocation, Finding, Guidance, HelpLevel,
@@ -1217,5 +1217,164 @@ fn a_restart_shows_the_same_step_and_guidance_without_a_turn() {
     assert_eq!(card.guidance, Some(beginner_guidance()));
     assert!(card.can_act);
     assert!(harness.sent_of("turn").is_empty());
+    harness.finish();
+}
+
+// ----- Finishing a task: Commit, Commit & push, Close task -----
+
+const TASK_CLOSED: &str = "Task closed.";
+const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
+
+/// Makes the harness's project a git work tree on branch `main`.
+fn make_git_repository(harness: &Harness) {
+    let git = harness.project.join(".git");
+    std::fs::create_dir_all(&git).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+fn user_texts(state: &ChatState) -> Vec<&str> {
+    state
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn commit_and_commit_and_push_run_a_turn_that_commits_the_task() {
+    let mut harness = Harness::new();
+    make_git_repository(&harness);
+    let task = store_task(&harness, Phase::Done, 3);
+    harness.start(
+        &[
+            preamble(),
+            turn_ok_with(json!({"policy": "guided", "permission_mode": "ask"})),
+            vec![
+                assistant("Committed 1a2b3c4."),
+                turn_finished(3, "completed"),
+            ],
+            turn_ok_with(json!({"policy": "guided", "permission_mode": "ask"})),
+            vec![
+                assistant("Committed and pushed."),
+                turn_finished(4, "completed"),
+            ],
+            closing(),
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::CommitWork { push: false });
+    let state = finished_with(&harness, "Committed 1a2b3c4.");
+    assert_eq!(
+        turn_texts(&harness)[0],
+        tandem_claude::prompts::commit(&plan(), false, &[])
+    );
+    assert_eq!(user_texts(&state), ["Commit the changes"]);
+    let card = done_card(&state, true).expect("the card stays until the task is closed");
+    assert!(card.can_act);
+
+    harness.buffers.lock().unwrap().insert(
+        "src/cli.rs".into(),
+        BufferText {
+            text: "unsaved".into(),
+            dirty: true,
+        },
+    );
+    harness.send(Command::CommitWork { push: true });
+    let state = finished_with(&harness, "Committed and pushed.");
+    assert_eq!(
+        turn_texts(&harness)[1],
+        tandem_claude::prompts::commit(&plan(), true, &["src/cli.rs".to_owned()])
+    );
+    assert_eq!(
+        user_texts(&state),
+        ["Commit the changes", "Commit and push the changes"]
+    );
+    let saved = harness.with_store(|store| store.chat_task(&task.id).unwrap().unwrap());
+    assert_eq!((saved.phase, saved.closed), (Phase::Done, false));
+    harness.finish();
+}
+
+#[test]
+fn commit_outside_a_git_repository_says_so_and_starts_nothing() {
+    let mut harness = Harness::new();
+    store_task(&harness, Phase::Done, 3);
+    harness.start(&[preamble(), closing()].concat());
+    harness.wait_ready();
+    harness.send(Command::CommitWork { push: true });
+    let state = harness.wait_for("the banner", |state| {
+        state.banner.as_deref() == Some(NOT_A_REPOSITORY)
+    });
+    assert!(user_texts(&state).is_empty());
+    assert_eq!(state.turn, None);
+    harness.finish();
+}
+
+#[test]
+fn commit_and_close_wait_for_the_task_to_be_done() {
+    let mut harness = Harness::new();
+    make_git_repository(&harness);
+    let task = store_task(&harness, Phase::Build, 3);
+    harness.start(&[preamble(), closing()].concat());
+    harness.wait_ready();
+    harness.send(Command::CommitWork { push: false });
+    harness.send(Command::CloseTask);
+    // A later command that changes the state shows the two before it were handled.
+    harness.send(Command::SetModel("opus".into()));
+    let state = harness.wait_for("the model", |state| state.prefs.model == "opus");
+    assert!(state.items.is_empty());
+    assert_eq!(state.turn, None);
+    let saved = harness.with_store(|store| store.chat_task(&task.id).unwrap().unwrap());
+    assert_eq!((saved.phase, saved.closed), (Phase::Build, false));
+    harness.finish();
+}
+
+#[test]
+fn close_task_keeps_the_task_selected_and_its_chat_usable() {
+    let mut harness = Harness::new();
+    make_git_repository(&harness);
+    let task = store_task(&harness, Phase::Done, 3);
+    harness.start(
+        &[
+            preamble(),
+            turn_ok_with(json!({"policy": "guided"})),
+            vec![assistant("You're welcome."), turn_finished(3, "completed")],
+            closing(),
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::CloseTask);
+    harness.send(Command::CloseTask);
+    // Commit is no longer offered once the task is closed.
+    harness.send(Command::CommitWork { push: false });
+    harness.send(Command::Send("Thanks".into()));
+    let state = finished_with(&harness, "You're welcome.");
+
+    assert_eq!(notices(&state), [TASK_CLOSED]);
+    assert_eq!(user_texts(&state), ["Thanks"]);
+    let active = state.task.as_ref().unwrap();
+    assert_eq!(
+        (active.id.as_str(), active.closed),
+        (task.id.as_str(), true)
+    );
+    assert_eq!(done_card(&state, true), None);
+    assert!(state.tasks[0].closed);
+    assert!(
+        turn_texts(&harness)[0].starts_with("[Tandem] All steps of the plan are finished."),
+        "{}",
+        turn_texts(&harness)[0]
+    );
+    let (saved, selected) = harness.with_store(|store| {
+        (
+            store.chat_task(&task.id).unwrap().unwrap(),
+            store.selected_chat_task(&harness.key()).unwrap(),
+        )
+    });
+    assert_eq!((saved.phase, saved.closed), (Phase::Done, true));
+    assert_eq!(selected.as_deref(), Some(task.id.as_str()));
     harness.finish();
 }

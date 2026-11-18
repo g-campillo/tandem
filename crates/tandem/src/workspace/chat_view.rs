@@ -1,6 +1,6 @@
 //! The chat panel beside the editor: header, connection notice, transcript, the card of the
-//! step being built, and composer.
-use super::chat_logic::{check_title, finding_label, phase_name, task_menu_name};
+//! step being built (or of the finished task), and composer.
+use super::chat_logic::{check_title, finding_label, task_menu_name, task_status};
 use super::chat_timeline::{DotState, Gutter, Row, dot_state, in_running_turn, timeline};
 use super::chat_tools::{claude_header, timeline_row};
 use super::chrome_logic::tooltip;
@@ -24,8 +24,8 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_claude::prompts::kind_label;
 use tandem_claude::view::{
-    self, BlockKind, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, StepBlock, StepCard,
-    WorkingRow,
+    self, BlockKind, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, DoneCard, StepBlock,
+    StepCard, WorkingRow,
 };
 use tandem_claude::{ChatState, Connection, TakeoverRequest};
 use tandem_core::chat::{
@@ -246,7 +246,7 @@ impl Workspace {
             state
                 .task
                 .as_ref()
-                .map(|task| (task.title.as_str(), task.phase)),
+                .map(|task| (task.title.as_str(), task.phase, task.closed)),
         );
         let tasks: Vec<(String, String, bool)> = state
             .tasks
@@ -254,7 +254,7 @@ impl Workspace {
             .map(|task| {
                 (
                     task.id.clone(),
-                    format!("{} · {}", task.title, phase_name(task.phase)),
+                    format!("{} · {}", task.title, task_status(task.phase, task.closed)),
                     active.as_deref() == Some(task.id.as_str()),
                 )
             })
@@ -933,8 +933,9 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The card pinned above the composer during Build: the open step, or the final check
-    /// once every step is finished. It is at most `max_height` pixels tall.
+    /// The card pinned above the composer: during Build the open step, or the final check
+    /// once every step is finished; then the Task complete card until the task is closed.
+    /// It is at most `max_height` pixels tall.
     fn build_card(
         &self,
         state: &ChatState,
@@ -951,7 +952,11 @@ impl Workspace {
                     matches!(state.connection, Connection::Ready { .. }) && state.turn.is_none();
                 (self.final_card(can_act, cx), None)
             }
-            None => return None,
+            // The status bar's branch is how the workspace knows the project is in git.
+            None => (
+                self.done_card(view::done_card(state, self.branch.is_some())?, cx),
+                None,
+            ),
         };
         let p = palette(cx.theme().mode);
         Some(
@@ -1286,6 +1291,91 @@ impl Workspace {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The task passed its final check: the goal, what the task took, and Commit and Commit
+    /// & push (in a git project), which Claude carries out, and Close task. It sits on the
+    /// timeline with a green dot, like the cards in the transcript.
+    fn done_card(&self, card: DoneCard, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx.theme().mode);
+        let (_, small, _) = self.chat_sizes();
+        let commit =
+            |id: &'static str, label: &'static str, push: bool, tip: &'static str| {
+                compact_button(Button::new(id), label, cx)
+                    .icon(if push {
+                        Lucide::Upload
+                    } else {
+                        Lucide::GitCommitHorizontal
+                    })
+                    .tooltip(tip)
+                    .disabled(!card.can_act)
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        this.chat_command(Command::CommitWork { push })
+                    }))
+            };
+        let close = compact_button(Button::new("chat-close-task"), "Close task", cx)
+            .icon(Lucide::CircleCheckBig)
+            .tooltip("Mark the task closed. Its chat stays open.")
+            .disabled(!card.can_close)
+            .on_click(cx.listener(|this, _, _, _| this.chat_command(Command::CloseTask)));
+        let buttons = div()
+            .h_flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap_2()
+            .when(card.git, |d| {
+                d.child(
+                    commit(
+                        "chat-commit",
+                        "Commit",
+                        false,
+                        "Claude commits this task's changes",
+                    )
+                    .primary(),
+                )
+                .child(commit(
+                    "chat-commit-push",
+                    "Commit & push",
+                    true,
+                    "Claude commits this task's changes and pushes the branch",
+                ))
+            })
+            .child(if card.git { close } else { close.primary() });
+        let content = solid_section(div().id("chat-done-card"), cx)
+            .v_flex()
+            .min_w_0()
+            .min_h_0()
+            .vertical_only()
+            .gap_2()
+            .p_3()
+            .border_1()
+            .child(div().flex_shrink_0().font_semibold().child("Task complete"))
+            .child(div().flex_shrink_0().min_w_0().child(self.chat_markdown(
+                "chat-done-goal",
+                view::display_markdown(&card.goal),
+                cx,
+            )))
+            .when(!card.summary.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(small)
+                        .text_color(p.secondary_foreground)
+                        .child(card.summary.clone()),
+                )
+            })
+            .child(buttons);
+        timeline_row(
+            "chat-done-dot",
+            DotState::Done,
+            Gutter::default(),
+            self.dot_top(CARD_TEXT_TOP),
+            0.,
+            content,
+            p,
+        )
+        .min_h_0()
+        .into_any_element()
     }
 
     fn chat_composer(&self, state: &ChatState, cx: &mut Context<Self>) -> AnyElement {

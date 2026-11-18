@@ -285,6 +285,13 @@ pub enum Command {
         change_set: String,
         path: Option<String>,
     },
+    /// "Commit" or "Commit & push" on the Task complete card: Claude commits the finished
+    /// task's changes with git, and pushes them when `push` is set.
+    CommitWork {
+        push: bool,
+    },
+    /// "Close task" on the Task complete card: mark the finished task closed.
+    CloseTask,
     Reconnect,
     Shutdown,
 }

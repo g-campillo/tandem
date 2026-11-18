@@ -96,6 +96,7 @@ impl Store {
                     title: task.title,
                     phase: task.phase,
                     updated_at_ms: task.updated_at_ms,
+                    closed: task.closed,
                 })
             })
             .collect()

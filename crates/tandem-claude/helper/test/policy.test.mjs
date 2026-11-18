@@ -621,6 +621,40 @@ test('decide in ask, or in an unknown mode, decides as without a mode', () => {
   }
 });
 
+// Commit and Commit & push on the Task complete card run a guided turn in which Claude runs
+// git. Its reads are allowed; staging, committing and pushing are never refused, and only
+// the user's permission mode decides whether they ask first.
+test('the commit turn may run git add, commit and push, asked only in ask', () => {
+  const expected = { ask: ASK, auto: PASS, bypass: PASS };
+  for (const command of [
+    'git add src/cli.rs src/main.rs',
+    'git add -A',
+    'git commit -m "Print results as JSON when --json is set"',
+    'git add src/cli.rs && git commit -m "Add a --json flag"',
+    `git commit -m "$(cat <<'EOF'\nAdd a --json flag\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)"`,
+    'git push',
+    'git push -u origin HEAD',
+    'git push --set-upstream origin build/chat',
+  ]) {
+    for (const mode of MODES) {
+      assert.deepEqual(
+        decide({ policy: 'guided', mode, tool: 'Bash', input: { command }, cwd: project }),
+        expected[mode],
+        `${command} in ${mode}`,
+      );
+    }
+  }
+  for (const command of ['git status', 'git diff --staged', 'git log --oneline -10']) {
+    for (const mode of MODES) {
+      assert.deepEqual(
+        decide({ policy: 'guided', mode, tool: 'Bash', input: { command }, cwd: project }),
+        ALLOW,
+        `${command} in ${mode}`,
+      );
+    }
+  }
+});
+
 test('Bash without a command is asked only in ask', () => {
   const expected = { ask: ASK, auto: PASS, bypass: PASS };
   for (const mode of MODES) {

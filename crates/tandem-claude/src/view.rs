@@ -1,6 +1,7 @@
 //! Pure decisions the chat panel makes from a `ChatState`, kept here so they are tested
 //! without a UI.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -9,8 +10,9 @@ use crate::state::{CacheState, ChatState, Connection, Progress, TurnKind};
 use chrono::{DateTime, TimeZone};
 use tandem_core::breakdown::part_spans;
 use tandem_core::chat::{
-    ActivityKind, BreakdownItem, ChangeKind, Decision, EditAction, EditLocation, Guidance,
-    HelpLevel, ItemKind, PermissionMode, Phase, Placement, StepKind, normalize_language,
+    ActivityKind, BreakdownItem, ChangeKind, ChangeSet, Decision, EditAction, EditLocation,
+    Guidance, HelpLevel, ItemKind, PermissionMode, Phase, Placement, Plan, StepKind,
+    normalize_language,
 };
 
 mod rings;
@@ -246,6 +248,76 @@ pub fn final_card(state: &ChatState) -> bool {
                 .as_ref()
                 .is_some_and(|plan| task.current_step >= plan.steps.len())
     })
+}
+
+/// The "Task complete" card pinned above the composer once the task passed its final
+/// check, until the user closes the task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoneCard {
+    pub goal: String,
+    /// What the task took, such as "4 steps · 6 files changed".
+    pub summary: String,
+    /// The project is in a git work tree, so Commit and Commit & push are offered.
+    pub git: bool,
+    /// Claude is connected and no turn runs: Commit and Commit & push work.
+    pub can_act: bool,
+    /// No turn runs: Close task works, also without Claude.
+    pub can_close: bool,
+}
+
+/// The Task complete card: `Some` in Done while the task is not closed. `git` says whether
+/// the project is in a git work tree.
+pub fn done_card(state: &ChatState, git: bool) -> Option<DoneCard> {
+    let task = state
+        .task
+        .as_ref()
+        .filter(|task| task.phase == Phase::Done && !task.closed)?;
+    let idle = state.turn.is_none();
+    Some(DoneCard {
+        goal: task
+            .plan
+            .as_ref()
+            .map_or_else(|| task.title.clone(), |plan| plan.goal.clone()),
+        summary: task
+            .plan
+            .as_ref()
+            .map(|plan| done_summary(plan, &state.change_sets))
+            .unwrap_or_default(),
+        git,
+        can_act: idle && matches!(state.connection, Connection::Ready { .. }),
+        can_close: idle,
+    })
+}
+
+/// "4 steps · 6 files changed": the plan's steps, and the files its file steps name or
+/// Claude's takeovers changed and the user did not undo. Files changed only by a command
+/// step are not known, so they are not counted.
+fn done_summary(plan: &Plan, change_sets: &[ChangeSet]) -> String {
+    let planned = plan
+        .steps
+        .iter()
+        .filter(|step| step.kind != StepKind::RunCommand)
+        .map(|step| step.target.as_str());
+    let taken_over = change_sets
+        .iter()
+        .flat_map(|set| &set.files)
+        .filter(|file| file.decision != Decision::Undone)
+        .map(|file| file.path.as_str());
+    let files: BTreeSet<&str> = planned.chain(taken_over).collect();
+    let steps = counted(plan.steps.len(), "step", "steps");
+    if files.is_empty() {
+        steps
+    } else {
+        format!(
+            "{steps} · {} changed",
+            counted(files.len(), "file", "files")
+        )
+    }
+}
+
+/// "1 step", "3 steps".
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// Whether Claude is editing files: a takeover turn runs or its snapshot is being taken.
@@ -1273,6 +1345,88 @@ mod tests {
         state.task = None;
         assert_eq!(step_card(&state), None);
         assert!(!final_card(&state));
+    }
+
+    /// `guided_state` with every step finished and the final check passed.
+    fn done_state() -> ChatState {
+        let mut state = guided_state(2);
+        state.task.as_mut().unwrap().phase = Phase::Done;
+        state
+    }
+
+    #[test]
+    fn the_done_card_shows_once_the_task_is_done_until_it_is_closed() {
+        let mut state = done_state();
+        assert!(done_card(&state, true).is_some());
+        assert!(done_card(&state, false).is_some());
+        for phase in [Phase::Discuss, Phase::Plan, Phase::Build] {
+            state.task.as_mut().unwrap().phase = phase;
+            assert_eq!(done_card(&state, true), None, "{phase:?}");
+        }
+        state.task.as_mut().unwrap().phase = Phase::Done;
+        state.task.as_mut().unwrap().closed = true;
+        assert_eq!(done_card(&state, true), None);
+        state.task = None;
+        assert_eq!(done_card(&state, true), None);
+    }
+
+    #[test]
+    fn the_done_card_names_the_goal_and_what_the_task_took() {
+        let state = done_state();
+        assert_eq!(
+            done_card(&state, true),
+            Some(DoneCard {
+                goal: "g".into(),
+                summary: "2 steps · 1 file changed".into(),
+                git: true,
+                can_act: true,
+                can_close: true,
+            })
+        );
+        assert!(!done_card(&state, false).unwrap().git);
+    }
+
+    #[test]
+    fn the_done_summary_counts_each_changed_file_once() {
+        let mut state = done_state();
+        state.change_sets = vec![ChangeSet {
+            id: "set-1".into(),
+            task_id: "t".into(),
+            scope: TakeoverScope::Rest(0),
+            status: ChangeSetStatus::Resolved,
+            files: vec![
+                change("src/a.rs", ChangeKind::Modified, Decision::Kept, true),
+                change("src/b.rs", ChangeKind::Created, Decision::Undecided, true),
+                change("src/c.rs", ChangeKind::Modified, Decision::Undone, true),
+            ],
+            created_at_ms: 1,
+        }];
+        assert_eq!(
+            done_card(&state, true).unwrap().summary,
+            "2 steps · 2 files changed"
+        );
+
+        let task = state.task.as_mut().unwrap();
+        let plan = task.plan.as_mut().unwrap();
+        plan.steps.truncate(1);
+        plan.steps[0].kind = StepKind::RunCommand;
+        state.change_sets.clear();
+        assert_eq!(done_card(&state, true).unwrap().summary, "1 step");
+    }
+
+    #[test]
+    fn commit_needs_claude_and_close_only_needs_no_turn() {
+        let mut state = done_state();
+        state.turn = Some(TurnKind::Chat);
+        let card = done_card(&state, true).unwrap();
+        assert!(!card.can_act);
+        assert!(!card.can_close);
+
+        state.turn = None;
+        state.connection = Connection::Starting;
+        let card = done_card(&state, true).unwrap();
+        assert!(!card.can_act);
+        assert!(card.can_close);
     }
 
     fn takeover_turn() -> TurnKind {

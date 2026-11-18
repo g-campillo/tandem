@@ -30,7 +30,7 @@ Tandem keeps its state (open tabs, drafts, chat tasks) in `~/Library/Application
 2. **Plan.** Claude proposes a plan card: the goal, the "done when" criteria, and small numbered steps, each one file to create, one edit, or one command. Ask for changes until it is right, then choose **I'll write it** or **You do it**.
 3. **Build.** The active step is pinned above the composer with guidance: what to do, why, where, and code or pseudocode you can copy. Point at a part of the code to see what it does. Write it, then press **Check my work** (⌥⌘C). A pass moves on to the next step.
 4. **Hand over when you want.** **Do it for me** lets Claude do the active step; **Build the rest for me** lets it do every remaining step.
-5. **Done.** After the last step, Claude checks the task against its "done when" criteria. When they are met, the task is complete.
+5. **Done.** After the last step, Claude checks the task against its "done when" criteria. When they are met, a **Task complete** card shows the goal and what the task took. In a git project it offers **Commit** and **Commit & push**: Claude reviews the changes, writes the message following the repository's conventions and your `CLAUDE.md`, and runs git, asking first as your Permissions setting says. **Close task** marks the task closed and keeps its chat open.
 
 ## Editor commands
 

@@ -64,6 +64,11 @@ const PLAN_LOCKED: &str = "The plan cannot change during Build. Adapt inside the
 const TOOL_UNAVAILABLE: &str = "This tool is not available right now.";
 const PATH_OUTSIDE: &str = "Give a path inside the project.";
 const ANSWER_FAILED: &str = "Tandem could not send this answer.";
+/// What the transcript shows for the user's Commit and Commit & push.
+const COMMIT: &str = "Commit the changes";
+const COMMIT_AND_PUSH: &str = "Commit and push the changes";
+const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
+const TASK_CLOSED: &str = "Task closed.";
 
 /// The UI's handle on the controller thread.
 pub struct Companion {
@@ -395,6 +400,8 @@ impl Controller {
             Command::Takeover { request, saved } => self.take_over(request, &saved),
             Command::Keep { change_set, path } => self.keep(&change_set, path.as_deref()),
             Command::Undo { change_set, path } => self.undo(&change_set, path.as_deref()),
+            Command::CommitWork { push } => self.commit_work(push),
+            Command::CloseTask => self.close_task(),
             Command::Reconnect => {
                 if self.snapshot().turn.is_none() {
                     self.connect();
@@ -1214,6 +1221,58 @@ impl Controller {
             self.save_task(task);
         }
         self.start_turn(TurnKind::Chat, prompt, policy);
+    }
+
+    /// "Commit" or "Commit & push" on the Task complete card: a chat turn in which Claude
+    /// commits the finished task's changes with git, and pushes them when `push` is set.
+    /// It runs under the guided policy, so files stay closed to Claude's edit tools and the
+    /// permission mode decides whether each git command asks first.
+    fn commit_work(&mut self, push: bool) {
+        let state = self.snapshot();
+        let Some(task) = state.task.as_ref().filter(|task| {
+            task.phase == Phase::Done
+                && !task.closed
+                && state.turn.is_none()
+                && matches!(state.connection, Connection::Ready { .. })
+        }) else {
+            return;
+        };
+        let Some(plan) = &task.plan else {
+            return;
+        };
+        if tandem_core::git::head_branch(&self.project.root).is_none() {
+            return self.set_banner(NOT_A_REPOSITORY);
+        }
+        let unsaved = self.dirty_paths();
+        let mut prompt = if self.recap {
+            prompts::recap_block(task, &state.items)
+        } else {
+            String::new()
+        };
+        prompt.push_str(&prompts::commit(plan, push, &unsaved));
+        self.append_item(ItemKind::User {
+            text: (if push { COMMIT_AND_PUSH } else { COMMIT }).to_owned(),
+        });
+        self.start_turn(TurnKind::Chat, prompt, Policy::Guided);
+    }
+
+    /// "Close task" on the Task complete card: marks the finished task closed, which takes
+    /// the card away. The task stays selected and its chat usable. Works without Claude.
+    fn close_task(&mut self) {
+        let state = self.snapshot();
+        let Some(task) = state
+            .task
+            .as_ref()
+            .filter(|task| task.phase == Phase::Done && !task.closed && state.turn.is_none())
+        else {
+            return;
+        };
+        let mut task = task.clone();
+        task.closed = true;
+        self.save_task(task);
+        self.append_item(ItemKind::Notice {
+            text: TASK_CLOSED.into(),
+        });
     }
 
     /// Starts a turn; `false` when the helper refused it (the banner says why).
