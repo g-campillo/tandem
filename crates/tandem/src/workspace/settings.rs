@@ -25,10 +25,26 @@ use tandem_core::chat::{HelpLevel, PermissionMode};
 
 const SUBSCRIPTION_NOTE: &str = "Tandem uses your Claude subscription through Claude Code. It never asks for or stores an API key.";
 const USE_MY_SETUP_NOTE: &str = "Loads your Claude Code settings, CLAUDE.md files, MCP servers, skills, plugins and this project's .claude folder, as running claude here would. Turn it off for projects you do not trust.";
-const PERMISSIONS_NOTE: &str = "Ask asks before commands Tandem does not allow, Auto asks only about risky ones, and Bypass never asks and lets Claude edit files outside a takeover. Undo cannot reverse what runs outside a takeover.";
+const PERMISSIONS_NOTE: &str = "Ask asks before commands Tandem does not allow, Auto asks only about risky ones, and Bypass never asks and lets Claude edit files outside a takeover. Undo cannot reverse what runs outside a takeover. Switching to or from Bypass reopens the session and waits until Claude is idle.";
 const HELP_LEVEL_NOTE: &str = "Every level explains why. Beginner shows the full code, Intermediate pseudocode, and Expert a short description.";
 const LIMITS_NOTE: &str = "A local ad hoc macOS build: not notarized, and untested on other Macs and on Windows. It opens UTF-8 files up to 2 MiB in at most 32 tabs, and undo lasts one session.";
 
+/// The titles of Behaviour's settings.
+const USE_MY_SETUP: &str = "Use my Claude Code setup";
+const PERMISSIONS: &str = "Permissions";
+
+/// What a search for Use my Claude Code setup matches, besides its title and description.
+const USE_MY_SETUP_KEYWORDS: &[&str] = &["claude.md", "mcp", "skills", "plugins", "trust"];
+/// What a search for Permissions matches, besides its title and description.
+const PERMISSIONS_KEYWORDS: &[&str] = &["ask", "auto", "bypass", "approve", "mode"];
+/// What a search for the help levels matches.
+const HELP_LEVEL_KEYWORDS: &[&str] = &[
+    "help level",
+    "beginner",
+    "intermediate",
+    "expert",
+    "guidance",
+];
 /// What a search for the Claude connection matches.
 const ACCOUNT_KEYWORDS: &[&str] = &["account", "sign in", "login", "subscription", "connection"];
 /// What a search for the Node.js and helper paths matches.
@@ -340,6 +356,18 @@ pub(super) fn custom_row(
         .children(control.map(|control| div().flex_none().child(control)))
 }
 
+/// A row drawn by `render`, which a search finds by any of `shown` (the text it shows: its
+/// title and what is under it) or of `keywords`. The toolkit matches a row it does not draw
+/// itself by its keywords alone, so the text it shows goes in with them.
+pub(super) fn searchable_row<E: IntoElement>(
+    shown: impl IntoIterator<Item = SharedString>,
+    keywords: &[&'static str],
+    render: impl Fn(&RenderOptions, &mut Window, &mut App) -> E + 'static,
+) -> SettingItem {
+    let keywords = keywords.iter().map(|keyword| SharedString::from(*keyword));
+    SettingItem::render(render).keywords(shown.into_iter().chain(keywords))
+}
+
 /// A setting whose control is wider than a switch or a menu, such as a slider or a font
 /// list, in a row laid out by `custom_row`. The toolkit's own row keeps a long description
 /// at three fifths of the row, which pushes a wide control out of the card; here the
@@ -352,11 +380,8 @@ pub(super) fn wide_item(
     control: impl Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> SettingItem {
     let title = title.into();
-    let search: Vec<SharedString> = std::iter::once(title.clone())
-        .chain(description.map(SharedString::from))
-        .chain(keywords.iter().map(|keyword| SharedString::from(*keyword)))
-        .collect();
-    SettingItem::render(move |options, window, cx| {
+    let shown = std::iter::once(title.clone()).chain(description.map(SharedString::from));
+    searchable_row(shown, keywords, move |options, window, cx| {
         let p = palette(cx.theme().mode);
         let detail = description.map(|text| {
             div()
@@ -368,11 +393,11 @@ pub(super) fn wide_item(
         let control = control(options, window, cx);
         custom_row(options, title.clone(), detail, Some(control))
     })
-    .keywords(search)
 }
 
 /// A row titled `title` that shows `text` (a path or a command) in the code font, scrolled
-/// sideways when it is wider than the row.
+/// sideways when it is wider than the row. A search finds it by its title, its text or any
+/// of `keywords`.
 pub(super) fn code_row(
     id: impl Into<SharedString>,
     title: impl Into<SharedString>,
@@ -380,7 +405,8 @@ pub(super) fn code_row(
     keywords: &[&'static str],
 ) -> SettingItem {
     let (id, title, text) = (id.into(), title.into(), text.into());
-    SettingItem::render(move |options, _, cx| {
+    let shown = [title.clone(), text.clone()];
+    searchable_row(shown, keywords, move |options, _, cx| {
         custom_row(
             options,
             title.clone(),
@@ -392,13 +418,12 @@ pub(super) fn code_row(
             None,
         )
     })
-    .keywords(keywords.iter().copied())
 }
 
 /// Muted text in a row of its own.
 pub(super) fn text_row(text: impl Into<SharedString>, keywords: &[&'static str]) -> SettingItem {
     let text = text.into();
-    SettingItem::render(move |_, _, cx| {
+    searchable_row([text.clone()], keywords, move |_, _, cx| {
         let p = palette(cx.theme().mode);
         div()
             .min_w_0()
@@ -406,7 +431,6 @@ pub(super) fn text_row(text: impl Into<SharedString>, keywords: &[&'static str])
             .text_color(p.secondary_foreground)
             .child(note(text.clone()))
     })
-    .keywords(keywords.iter().copied())
 }
 
 /// A line of muted text in a row of its own, scrolled sideways when it is wider than the
@@ -417,7 +441,7 @@ pub(super) fn line_row(
     keywords: &[&'static str],
 ) -> SettingItem {
     let (id, text) = (id.into(), text.into());
-    SettingItem::render(move |_, _, cx| {
+    searchable_row([text.clone()], keywords, move |_, _, cx| {
         let p = palette(cx.theme().mode);
         side_scroll(id.clone()).min_w_0().child(
             div()
@@ -429,7 +453,6 @@ pub(super) fn line_row(
                 .child(note(text.clone())),
         )
     })
-    .keywords(keywords.iter().copied())
 }
 
 /// A warning, or an error when `error`, in a row of its own.
@@ -439,7 +462,7 @@ pub(super) fn notice_row(
     keywords: &[&'static str],
 ) -> SettingItem {
     let text = text.into();
-    SettingItem::render(move |_, _, cx| {
+    searchable_row([text.clone()], keywords, move |_, _, cx| {
         let content = div().text_sm().child(note(text.clone()));
         if error {
             panel_error(content, cx)
@@ -447,7 +470,42 @@ pub(super) fn notice_row(
             panel_warning(content, cx)
         }
     })
-    .keywords(keywords.iter().copied())
+}
+
+/// The row with the command that signs in to Claude, and a button that copies it.
+fn sign_in_row(command: SharedString) -> SettingItem {
+    const TITLE: &str = "Sign-in command";
+    let shown = [TITLE.into(), command.clone()];
+    searchable_row(shown, ACCOUNT_KEYWORDS, move |options, _, cx| {
+        custom_row(
+            options,
+            TITLE,
+            Some(
+                code_note("sign-in", command.clone(), cx)
+                    .mt_1()
+                    .into_any_element(),
+            ),
+            Some(copy_button("copy-sign-in", command.to_string()).into_any_element()),
+        )
+    })
+}
+
+/// Behaviour's row while no folder is open, which a search for its settings finds.
+fn no_folder_behaviour_row() -> SettingItem {
+    let keywords: Vec<&'static str> = [USE_MY_SETUP, PERMISSIONS]
+        .into_iter()
+        .chain(USE_MY_SETUP_KEYWORDS.iter().copied())
+        .chain(PERMISSIONS_KEYWORDS.iter().copied())
+        .collect();
+    text_row("Open a folder to choose how Claude works in it.", &keywords)
+}
+
+/// Help level's row while no folder is open, which a search for help levels finds.
+fn no_folder_help_level_row() -> SettingItem {
+    text_row(
+        "Open a folder to choose a help level for each language.",
+        HELP_LEVEL_KEYWORDS,
+    )
 }
 
 impl Workspace {
@@ -545,14 +603,20 @@ impl Workspace {
         let account = SettingGroup::new()
             .title("Account")
             .description(SUBSCRIPTION_NOTE);
+        let behaviour = SettingGroup::new().title("Behaviour");
+        let help = SettingGroup::new()
+            .title("Help level")
+            .description(HELP_LEVEL_NOTE);
         let Some(state) = self.chat_state() else {
-            return page.group(
+            return page.groups([
                 account.item(
                     SettingItem::new("Connection", no_field())
                         .description("Open a folder to start a task with Claude.")
                         .keywords(ACCOUNT_KEYWORDS.iter().copied()),
                 ),
-            );
+                behaviour.item(no_folder_behaviour_row()),
+                help.item(no_folder_help_level_row()),
+            ]);
         };
         let weak = cx.entity().downgrade();
         let busy = state.turn.is_some();
@@ -577,21 +641,7 @@ impl Workspace {
             .and_then(|notice| notice.command)
             .map(SharedString::from)
         {
-            account_items.push(
-                SettingItem::render(move |options, _, cx| {
-                    custom_row(
-                        options,
-                        "Sign-in command",
-                        Some(
-                            code_note("sign-in", command.clone(), cx)
-                                .mt_1()
-                                .into_any_element(),
-                        ),
-                        Some(copy_button("copy-sign-in", command.to_string()).into_any_element()),
-                    )
-                })
-                .keywords(ACCOUNT_KEYWORDS.iter().copied()),
-            );
+            account_items.push(sign_in_row(command));
         }
 
         let setup_weak = weak.clone();
@@ -607,25 +657,21 @@ impl Workspace {
             })
             .collect();
         let permissions_weak = weak.clone();
-        let behaviour = SettingGroup::new().title("Behaviour").items([
+        let behaviour = behaviour.items([
             SettingItem::new(
-                "Use my Claude Code setup",
-                switch_field(
-                    "Use my Claude Code setup",
-                    state.prefs.use_my_setup,
-                    move |on, _, cx| {
-                        let _ = setup_weak
-                            .update(cx, |view, _| view.chat_command(Command::SetUseMySetup(on)));
-                    },
-                ),
+                USE_MY_SETUP,
+                switch_field(USE_MY_SETUP, state.prefs.use_my_setup, move |on, _, cx| {
+                    let _ = setup_weak
+                        .update(cx, |view, _| view.chat_command(Command::SetUseMySetup(on)));
+                }),
             )
             .description(USE_MY_SETUP_NOTE)
             .disabled(busy)
-            .keywords(["claude.md", "mcp", "skills", "plugins", "trust"]),
+            .keywords(USE_MY_SETUP_KEYWORDS.iter().copied()),
             SettingItem::new(
-                "Permissions",
+                PERMISSIONS,
                 menu_field(
-                    "Permissions",
+                    PERMISSIONS,
                     permissions,
                     state.prefs.permission_mode,
                     move |mode, _, cx| {
@@ -636,7 +682,7 @@ impl Workspace {
                 ),
             )
             .description(PERMISSIONS_NOTE)
-            .keywords(["ask", "auto", "bypass", "approve", "mode"]),
+            .keywords(PERMISSIONS_KEYWORDS.iter().copied()),
         ]);
 
         let levels = help_languages(state.prefs.help_levels.keys().map(String::as_str))
@@ -662,18 +708,9 @@ impl Workspace {
                         },
                     ),
                 )
-                .keywords([
-                    "help level",
-                    "beginner",
-                    "intermediate",
-                    "expert",
-                    "guidance",
-                ])
+                .keywords(HELP_LEVEL_KEYWORDS.iter().copied())
             });
-        let help = SettingGroup::new()
-            .title("Help level")
-            .description(HELP_LEVEL_NOTE)
-            .items(levels);
+        let help = help.items(levels);
 
         let mut groups = vec![account.items(account_items), behaviour, help];
         if let Some(install) = state.install.clone() {
@@ -724,15 +761,19 @@ impl Workspace {
             lines.push(text_row("Checking the Claude helper…", ABOUT_KEYWORDS));
         }
 
+        const RECOVERY_PROFILE: &str = "Recovery profile";
         let directory = self.store.lock().unwrap().directory.clone();
-        let recovery = directory.display().to_string();
+        let recovery = SharedString::from(directory.display().to_string());
         let folder_weak = weak.clone();
-        let mut recovery_items = vec![
-            SettingItem::render(move |options, _, cx| {
+        let shown = [RECOVERY_PROFILE.into(), recovery.clone()];
+        let mut recovery_items = vec![searchable_row(
+            shown,
+            &["state", "folder", "backup"],
+            move |options, _, cx| {
                 let directory = directory.clone();
                 custom_row(
                     options,
-                    "Recovery profile",
+                    RECOVERY_PROFILE,
                     Some(
                         code_note("recovery-profile", recovery.clone(), cx)
                             .mt_1()
@@ -750,9 +791,8 @@ impl Workspace {
                         .into_any_element(),
                     ),
                 )
-            })
-            .keywords(["recovery", "state", "folder", "backup"]),
-        ];
+            },
+        )];
         if let Some(notices) = self
             .settings
             .resources
@@ -786,8 +826,92 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{connection_status, release_line};
+    use super::{
+        RUNTIME_KEYWORDS, code_row, connection_status, line_row, no_folder_behaviour_row,
+        no_folder_help_level_row, notice_row, release_line, sign_in_row, text_row, wide_item,
+    };
+    use gpui_kit::IntoElement;
+    use gpui_kit::component::setting::SettingItem;
     use tandem_claude::Connection;
+
+    /// Whether a search for `query` finds `item`, as the toolkit decides it for a row drawn
+    /// by its own code: by its keywords alone, ignoring case.
+    fn found(item: &SettingItem, query: &str) -> bool {
+        let SettingItem::Element { keywords, .. } = item else {
+            panic!("expected a row drawn by its own code");
+        };
+        let query = query.to_lowercase();
+        keywords
+            .iter()
+            .any(|keyword| keyword.to_lowercase().contains(&query))
+    }
+
+    #[test]
+    fn a_code_row_is_found_by_its_title_its_text_and_its_keywords() {
+        let item = code_row(
+            "settings-node",
+            "Node.js",
+            "Node 22.11.0 · /opt/homebrew/bin/node",
+            RUNTIME_KEYWORDS,
+        );
+        assert!(found(&item, "node.js"));
+        assert!(found(&item, "homebrew"));
+        assert!(found(&item, "runtime"));
+        assert!(!found(&item, "toolchain"));
+        let item = code_row("rust-toolchain", "Toolchain", "stable · cargo", &[]);
+        assert!(found(&item, "toolchain"));
+        let item = code_row("install", "Install with", "brew install jdtls", &[]);
+        assert!(found(&item, "install with"));
+    }
+
+    #[test]
+    fn the_sign_in_command_row_is_found_by_its_title_and_the_command() {
+        let item = sign_in_row("claude auth login".into());
+        assert!(found(&item, "sign-in command"));
+        assert!(found(&item, "auth login"));
+        assert!(found(&item, "account"));
+    }
+
+    #[test]
+    fn rows_of_text_are_found_by_the_text_they_show() {
+        assert!(found(
+            &text_row("Checking the Claude helper…", &[]),
+            "claude helper"
+        ));
+        assert!(found(
+            &line_row("line", "Tandem 0.1.0 · macOS Apple Silicon", &[]),
+            "apple silicon"
+        ));
+        assert!(found(
+            &notice_row("Menlo is not installed.", false, &["font"]),
+            "not installed"
+        ));
+    }
+
+    #[test]
+    fn a_wide_item_is_found_by_its_title_its_description_and_its_keywords() {
+        let item = wide_item(
+            "Opacity",
+            Some("Fades the window."),
+            &["alpha"],
+            |_, _, _| gpui_kit::div().into_any_element(),
+        );
+        for query in ["opacity", "fades", "alpha"] {
+            assert!(found(&item, query), "{query}");
+        }
+    }
+
+    #[test]
+    fn without_a_folder_behaviour_and_help_level_are_found_by_the_settings_they_hold() {
+        let behaviour = no_folder_behaviour_row();
+        for query in ["permissions", "use my claude code setup", "bypass", "mcp"] {
+            assert!(found(&behaviour, query), "{query}");
+        }
+        let help = no_folder_help_level_row();
+        for query in ["help level", "expert", "open a folder"] {
+            assert!(found(&help, query), "{query}");
+        }
+    }
 
     #[test]
     fn a_ready_connection_shows_the_subscription_and_the_claude_code_version() {

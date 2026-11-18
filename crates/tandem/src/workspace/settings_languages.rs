@@ -2,8 +2,8 @@
 //! in tandem_core::SERVER_KINDS that the project uses, each with what was found, what is
 //! missing, and trusting the project.
 use super::settings::{
-    action_button, action_field, code_row, custom_row, no_field, notice_row, settings_page,
-    text_row,
+    action_button, action_field, code_row, custom_row, no_field, notice_row, searchable_row,
+    settings_page, text_row,
 };
 use super::*;
 use gpui_kit::assets::IconName as Lucide;
@@ -268,12 +268,15 @@ impl Workspace {
             self.dev.discovering,
             weak.clone(),
         );
-        items.push(
-            SettingItem::render(move |options, _, _| {
+        const INTERPRETER: &str = "Interpreter";
+        items.push(searchable_row(
+            [INTERPRETER.into()],
+            &["venv", "virtualenv", "python"],
+            move |options, _, _| {
                 let horizontal = options.layout().is_horizontal();
                 custom_row(
                     options,
-                    "Interpreter",
+                    INTERPRETER,
                     None,
                     Some(
                         div()
@@ -312,9 +315,8 @@ impl Workspace {
                             .into_any_element(),
                     ),
                 )
-            })
-            .keywords(["interpreter", "venv", "virtualenv", "python"]),
-        );
+            },
+        ));
         SettingGroup::new()
             .title("Python")
             .description("Completion and navigation from Pyright, with the interpreter below. Pyright does not format Python.")

@@ -1,7 +1,9 @@
 //! Application-owned semantic colors and fonts, reapplied after the toolkit loads a mode.
 use crate::workspace::fonts::{Face, FaceStyle, Fonts};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, Theme, ThemeMode, ThemeTokens};
+use gpui_kit::component::{
+    Icon, Selectable, Sizable, StyledExt, TITLE_BAR_HEIGHT, Theme, ThemeMode, ThemeTokens,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, BoxShadow, Div, Global, Hsla, IntoElement, ParentElement, SharedString, Subscription,
@@ -59,6 +61,15 @@ pub fn interface_text(delta: f32, cx: &App) -> Div {
 /// pixel for pixel with text of `size` pixels, so larger text never overflows it.
 pub fn row_height(base: f32, size: f32) -> f32 {
     (base + size - 13.).max(base)
+}
+
+/// The height of the command center in the title bar and the size of its text, for
+/// interface text of `size` pixels: 24 px with 12 px text at 13 px, both growing pixel for
+/// pixel with the interface until the command center is 4 px shorter than the toolkit's
+/// fixed title bar. Past that both stay put, so the text keeps 6 px above and below it.
+pub fn command_center_size(size: f32) -> (f32, f32) {
+    let height = row_height(24., size).min(f32::from(TITLE_BAR_HEIGHT) - 4.);
+    (height, (size - 1.).min(height - 12.))
 }
 
 /// The size of code in a card over the editor (completion details, signature help, the

@@ -22,8 +22,7 @@ mod tools;
 mod view;
 use chat::ChatUi;
 use chat_logic::{BottomTab, line_count_label, next_bottom};
-use fonts::FontArea;
-use look::{AreaFieldChange, FontChange, LookUi};
+use look::LookUi;
 use panes::PaneUi;
 pub use panes::SwapPanes;
 use settings::SettingsUi;
@@ -1236,12 +1235,10 @@ impl Workspace {
         self.bottom = next_bottom(self.bottom, BottomTab::Terminal);
         cx.notify();
     }
-    /// ⌘= and ⌘−: the editor's own font size, for every project.
+    /// ⌘= and ⌘−: the editor's font size, for every project.
     fn zoom(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let size = tandem_core::appearance::zoomed(self.look.fonts.editor.size, delta);
-        let field = AreaFieldChange::Size(Some(size));
-        let area = FontArea::Editor;
-        self.change_font(FontChange::Area { area, field }, window, cx);
+        let change = look::zoom_change(&self.look.prefs.fonts, delta);
+        self.change_font(change, window, cx);
     }
     fn navigation(&self, cx: &App) -> Vec<(String, String, usize, bool)> {
         let query = self.query.read(cx).text().to_string().to_lowercase();

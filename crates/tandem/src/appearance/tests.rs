@@ -1,6 +1,6 @@
 use super::{
-    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, card_line_height, palette,
-    popup_code_size, project, project_fonts, rem_size, row_height,
+    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, card_line_height,
+    command_center_size, palette, popup_code_size, project, project_fonts, rem_size, row_height,
 };
 use crate::workspace::fonts::{Face, Fonts, features};
 use gpui_kit::component::highlighter::HighlightTheme;
@@ -225,6 +225,28 @@ fn appearance_rows_keep_their_height_at_13_px_and_grow_pixel_for_pixel_with_larg
     assert_eq!(row_height(24., 10.), 24., "smaller text keeps the row");
     assert_eq!(row_height(24., 20.), 31.);
     assert_eq!(row_height(22., 30.), 39.);
+}
+
+#[test]
+fn appearance_the_command_center_grows_with_the_interface_until_it_fills_the_title_bar() {
+    assert_eq!(command_center_size(13.), (24., 12.), "unchanged at 13 px");
+    assert_eq!(command_center_size(10.), (24., 9.));
+    assert_eq!(command_center_size(17.), (28., 16.));
+    assert_eq!(command_center_size(19.), (30., 18.));
+    assert_eq!(
+        command_center_size(30.),
+        (30., 18.),
+        "the text stops growing too"
+    );
+    let title_bar = f32::from(gpui_kit::component::TITLE_BAR_HEIGHT);
+    for size in 10..=30 {
+        let (height, text) = command_center_size(f32::from(size as u8));
+        assert!(height < title_bar, "{size} px");
+        assert!(
+            text <= height - 12.,
+            "{size} px: 6 px of room above and below the text"
+        );
+    }
 }
 
 #[test]

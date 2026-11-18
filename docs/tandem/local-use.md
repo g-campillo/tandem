@@ -114,7 +114,7 @@ Settings → **Fonts** starts with the **Defaults** card: a **Text** font (the s
 
 Ligatures draw pairs such as `->`, `!=` and `>=` as one sign in fonts that have them, such as FiraCode; the ligature settings turn the OpenType features `calt` and `liga` on or off, as VS Code does. The interface's setting does not reach the tooltips of buttons, which always use the font's own setting. A saved font that is no longer installed is replaced by Menlo for code and by the system font for text. Settings then shows a warning such as `FiraCode Nerd Font is not installed, so code uses Menlo.` under that font, and the font list shows `<font> (not installed)`.
 
-⌘= and ⌘− change the editor's text size in every project, and the editor's size slider under Fonts moves with them. The text size a project had before is no longer used.
+⌘= and ⌘− change the editor's text size in every project, and the editor's **Size** menu under Fonts moves with them. When they bring it back to the code font's size, the menu shows its `Default` entry again (`Default (13 px)` with the code font at 13 px) and the editor follows the code font's size from then on. The text size a project had before is no longer used.
 
 Fonts saved by an earlier Tandem, one per pane, are read once and kept as the areas' own settings where they differ from the new defaults. Tandem then saves the new form; an earlier Tandem that reads it ignores what it does not know and shows its own default fonts.
 

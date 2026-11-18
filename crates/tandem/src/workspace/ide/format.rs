@@ -65,8 +65,6 @@ impl Workspace {
     ) {
         // An earlier Format Document still waiting for the server must not apply later.
         self.ide.formatting = None;
-        // Settings → Language tools has a Format Buffer button, so Settings may cover the
-        // editor.
         let Some(target) = self.active_ide_target() else {
             self.message("Open a file to use this command.", false, cx);
             return;

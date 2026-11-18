@@ -18,7 +18,9 @@ use gpui_kit::component::setting::{RenderOptions, SettingGroup, SettingItem, Set
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
-use tandem_core::appearance::{AppearancePrefs, family_of_label, font_choices, font_label};
+use tandem_core::appearance::{
+    AppearancePrefs, FontPrefs, family_of_label, font_choices, font_label,
+};
 
 const DEFAULTS_NOTE: &str = "Fonts apply to every project. Every area below follows one of these until you change it there.";
 const LIGATURES_NOTE: &str = "Draws pairs such as -> and != as one sign in fonts that have them.";
@@ -69,6 +71,54 @@ fn area_list(entry: &SharedString, choices: &[SharedString]) -> SearchableVec<Sh
 /// there.
 fn row_of(choices: &[SharedString], label: &str) -> Option<usize> {
     choices.iter().position(|choice| choice.as_ref() == label)
+}
+
+/// What an area's font list does to its selection to show the area's family.
+#[derive(Clone, Debug, PartialEq)]
+enum ListSelection {
+    /// Nothing: it already shows it.
+    Keep,
+    /// It selects this entry.
+    Select(SharedString),
+    /// It selects nothing: the area's own family is not installed, so it is not listed.
+    Clear,
+}
+
+/// How an area's font list changes to show the area's family.
+#[derive(Clone, Debug, PartialEq)]
+struct AreaListSync {
+    /// The list's new "Default (…)" entry, when following the default now gives another
+    /// family than the one its entry is named after.
+    entry: Option<SharedString>,
+    selection: ListSelection,
+}
+
+/// How the font list of `area` changes to show its family in `fonts`, given the `installed`
+/// families, the list's `choices` (the installed families as Settings names them), its
+/// "Default (…)" `entry` and the entry it has `selected`. A list selects its "Default (…)"
+/// entry while the area follows its default, else its own family when that is installed,
+/// else nothing.
+fn area_list_sync(
+    fonts: &FontPrefs,
+    installed: &[String],
+    area: FontArea,
+    choices: &[SharedString],
+    entry: &SharedString,
+    selected: Option<&SharedString>,
+) -> AreaListSync {
+    let followed = SharedString::from(default_entry(&followed_family(fonts, installed, area)));
+    let shown = SharedString::from(area_family_entry(fonts, area, &followed));
+    let listed = shown == followed || choices.contains(&shown);
+    let selection = match (listed, selected) {
+        (true, Some(selected)) if *selected == shown => ListSelection::Keep,
+        (true, _) => ListSelection::Select(shown),
+        (false, Some(_)) => ListSelection::Clear,
+        (false, None) => ListSelection::Keep,
+    };
+    AreaListSync {
+        entry: (followed != *entry).then_some(followed),
+        selection,
+    }
 }
 
 /// What an area's card says it covers and which default it follows.
@@ -261,22 +311,30 @@ impl LookControls {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let fonts = &prefs.fonts;
         for (index, area) in FontArea::ALL.into_iter().enumerate() {
             let state = &self.area_families[index];
-            let entry = SharedString::from(default_entry(&followed_family(fonts, installed, area)));
-            if entry != self.area_defaults[index] {
+            let selected = state.read(cx).selected_value().cloned();
+            let sync = area_list_sync(
+                &prefs.fonts,
+                installed,
+                area,
+                &self.choices,
+                &self.area_defaults[index],
+                selected.as_ref(),
+            );
+            if let Some(entry) = sync.entry {
                 let items = area_list(&entry, &self.choices);
                 state.update(cx, |state, cx| state.set_items(items, window, cx));
-                self.area_defaults[index] = entry.clone();
+                self.area_defaults[index] = entry;
             }
-            let shown = SharedString::from(area_family_entry(fonts, area, &entry));
-            let listed = shown == entry || self.choices.contains(&shown);
-            let selected = state.read(cx).selected_value().cloned();
-            if listed && selected.as_ref() != Some(&shown) {
-                state.update(cx, |state, cx| state.set_selected_value(&shown, window, cx));
-            } else if !listed && selected.is_some() {
-                state.update(cx, |state, cx| state.set_selected_index(None, window, cx));
+            match sync.selection {
+                ListSelection::Keep => {}
+                ListSelection::Select(shown) => {
+                    state.update(cx, |state, cx| state.set_selected_value(&shown, window, cx))
+                }
+                ListSelection::Clear => {
+                    state.update(cx, |state, cx| state.set_selected_index(None, window, cx))
+                }
             }
         }
     }
@@ -551,5 +609,154 @@ impl Workspace {
             .fonts
             .substitution(choice)
             .map(|substitution| notice_row(substitution.note(), false, FONT_KEYWORDS))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AreaListSync, ListSelection, area_list_sync};
+    use crate::workspace::fonts::FontArea;
+    use gpui_kit::SharedString;
+    use tandem_core::appearance::{FontPrefs, SYSTEM_FONT};
+
+    fn installed() -> Vec<String> {
+        vec!["FiraCode Nerd Font".into(), "Menlo".into()]
+    }
+
+    /// The installed families as the font lists show them.
+    fn choices() -> Vec<SharedString> {
+        ["System Font", "FiraCode Nerd Font", "Menlo"]
+            .map(SharedString::from)
+            .to_vec()
+    }
+
+    fn sync(
+        fonts: &FontPrefs,
+        area: FontArea,
+        entry: &str,
+        selected: Option<&str>,
+    ) -> AreaListSync {
+        let selected = selected.map(SharedString::from);
+        area_list_sync(
+            fonts,
+            &installed(),
+            area,
+            &choices(),
+            &entry.into(),
+            selected.as_ref(),
+        )
+    }
+
+    fn keep() -> AreaListSync {
+        AreaListSync {
+            entry: None,
+            selection: ListSelection::Keep,
+        }
+    }
+
+    fn select(entry: &str) -> AreaListSync {
+        AreaListSync {
+            entry: None,
+            selection: ListSelection::Select(entry.into()),
+        }
+    }
+
+    const EDITOR_DEFAULT: &str = "Default (FiraCode Nerd Font)";
+
+    #[test]
+    fn a_list_that_shows_the_areas_family_is_left_alone() {
+        let mut fonts = FontPrefs::default();
+        assert_eq!(
+            sync(
+                &fonts,
+                FontArea::Editor,
+                EDITOR_DEFAULT,
+                Some(EDITOR_DEFAULT)
+            ),
+            keep()
+        );
+        fonts.editor.family = Some("Menlo".into());
+        assert_eq!(
+            sync(&fonts, FontArea::Editor, EDITOR_DEFAULT, Some("Menlo")),
+            keep()
+        );
+    }
+
+    #[test]
+    fn a_list_moves_to_the_areas_own_family_or_back_to_its_default_entry() {
+        let mut fonts = FontPrefs::default();
+        assert_eq!(
+            sync(&fonts, FontArea::Editor, EDITOR_DEFAULT, Some("Menlo")),
+            select(EDITOR_DEFAULT)
+        );
+        assert_eq!(
+            sync(&fonts, FontArea::Editor, EDITOR_DEFAULT, None),
+            select(EDITOR_DEFAULT)
+        );
+        fonts.editor.family = Some("Menlo".into());
+        assert_eq!(
+            sync(
+                &fonts,
+                FontArea::Editor,
+                EDITOR_DEFAULT,
+                Some(EDITOR_DEFAULT)
+            ),
+            select("Menlo")
+        );
+        fonts.chat.family = Some(SYSTEM_FONT.into());
+        assert_eq!(
+            sync(&fonts, FontArea::Chat, "Default (System Font)", None),
+            select("System Font")
+        );
+    }
+
+    #[test]
+    fn a_new_default_family_renames_the_default_entry_and_a_following_list_selects_it() {
+        let mut fonts = FontPrefs::default();
+        fonts.code.family = "Menlo".into();
+        assert_eq!(
+            sync(
+                &fonts,
+                FontArea::Editor,
+                EDITOR_DEFAULT,
+                Some(EDITOR_DEFAULT)
+            ),
+            AreaListSync {
+                entry: Some("Default (Menlo)".into()),
+                selection: ListSelection::Select("Default (Menlo)".into()),
+            }
+        );
+        fonts.editor.family = Some("FiraCode Nerd Font".into());
+        assert_eq!(
+            sync(
+                &fonts,
+                FontArea::Editor,
+                EDITOR_DEFAULT,
+                Some("FiraCode Nerd Font")
+            ),
+            AreaListSync {
+                entry: Some("Default (Menlo)".into()),
+                selection: ListSelection::Keep,
+            }
+        );
+    }
+
+    #[test]
+    fn a_list_selects_nothing_while_the_areas_own_family_is_not_installed() {
+        let mut fonts = FontPrefs::default();
+        fonts.editor.family = Some("Comic Code".into());
+        assert_eq!(
+            sync(
+                &fonts,
+                FontArea::Editor,
+                EDITOR_DEFAULT,
+                Some(EDITOR_DEFAULT)
+            ),
+            AreaListSync {
+                entry: None,
+                selection: ListSelection::Clear,
+            }
+        );
+        assert_eq!(sync(&fonts, FontArea::Editor, EDITOR_DEFAULT, None), keep());
     }
 }
