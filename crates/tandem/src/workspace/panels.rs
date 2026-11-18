@@ -18,7 +18,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|s| self.language_manager().is_some_and(|m| m.is_current(s)));
         panel_body(cx)
-            .child(panel_heading(note("Current language buffer")))
+            .child(panel_heading(note("Current language buffer"), cx))
             .child(if self.dev.diagnostic_busy {
                 "Checking the current language snapshot…"
             } else if current && self.dev.problems.is_empty() {
@@ -32,6 +32,7 @@ impl Workspace {
                 path_button(
                     Button::new("refresh-diagnostics"),
                     "Check Language Snapshot",
+                    cx,
                 )
                 .icon(IconName::RefreshCw)
                 .disabled(self.dev.diagnostic_busy)
@@ -42,7 +43,7 @@ impl Workspace {
             .when(current, |d| {
                 d.children(self.dev.problems.iter().enumerate().map(|(i, item)| {
                     let item = item.clone();
-                    path_button(Button::new(("problem", i)), item.label).on_click(cx.listener(
+                    path_button(Button::new(("problem", i)), item.label, cx).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.open_file(item.path.clone(), false, Some(item.line), window, cx)
                         },
@@ -51,7 +52,7 @@ impl Workspace {
             })
             .when(navigation_current, |d| {
                 d.child(
-                    panel_heading(note("Navigation results"))
+                    panel_heading(note("Navigation results"), cx)
                         .mt_3()
                         .pt_3()
                         .border_t_1()
@@ -59,7 +60,7 @@ impl Workspace {
                 )
                 .children(self.dev.navigation.iter().enumerate().map(|(i, item)| {
                     let item = item.clone();
-                    path_button(Button::new(("location", i)), item.label).on_click(cx.listener(
+                    path_button(Button::new(("location", i)), item.label, cx).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.open_file(item.path.clone(), false, Some(item.line), window, cx)
                         },

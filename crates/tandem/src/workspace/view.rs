@@ -2,6 +2,7 @@ use super::chat_logic::step_card_max_height;
 use super::chrome::file_icon_image;
 use super::chrome_logic::{file_icon, tab_labels, tab_name, tooltip};
 use super::commands::shortcut;
+use super::fonts::FaceStyle;
 use super::pane_logic::{pane_geometry, row_width, terminal_columns};
 use super::*;
 use crate::appearance::{
@@ -52,8 +53,7 @@ impl Workspace {
                                 Button::new(SharedString::from(format!("nav:{path}"))),
                                 icons,
                                 label,
-                                face.family.clone(),
-                                face.size,
+                                &face,
                             )
                             .tooltip(path.clone()),
                             selected,
@@ -86,6 +86,7 @@ impl Workspace {
                     path_button(
                         Button::new(("hit", i)),
                         format!("{}:{}  {}", hit.path, hit.line, hit.preview),
+                        cx,
                     ),
                     false,
                     cx,
@@ -168,6 +169,7 @@ impl Workspace {
                             } else {
                                 "Search"
                             },
+                            cx,
                         )
                         .primary()
                         .on_click(cx.listener(|this, _, window, cx| this.submit_query(window, cx))),
@@ -411,7 +413,7 @@ impl Workspace {
             .map(|(index, root)| {
                 let path = PathBuf::from(root);
                 navigation_button(
-                    path_button(Button::new(("recent", index)), root.clone()),
+                    path_button(Button::new(("recent", index)), root.clone(), cx),
                     false,
                     cx,
                 )
@@ -452,7 +454,7 @@ impl Workspace {
                     )
                     .when(self.project.is_none(), |d| {
                         d.child(
-                            compact_button(Button::new("welcome-open-folder"), "Open Folder…")
+                            compact_button(Button::new("welcome-open-folder"), "Open Folder…", cx)
                                 .icon(IconName::FolderOpen)
                                 .primary()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -495,15 +497,20 @@ impl Workspace {
                         .px_2()
                         .pb_2()
                         .child(
-                            compact_button(Button::new("use-disk"), "Use Disk Version").on_click(
-                                cx.listener(|this, _, window, cx| this.use_disk(window, cx)),
-                            ),
+                            compact_button(Button::new("use-disk"), "Use Disk Version", cx)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.use_disk(window, cx)),
+                                ),
                         )
                         .child(
-                            compact_button(Button::new("save-conflict-copy"), "Save Draft Copy…")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.save_copy(window, cx)),
-                                ),
+                            compact_button(
+                                Button::new("save-conflict-copy"),
+                                "Save Draft Copy…",
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_copy(window, cx)),
+                            ),
                         ),
                 )
             })
@@ -519,18 +526,23 @@ impl Workspace {
                         .text_size(px(13.))
                         .child("Unsaved changes")
                         .child(
-                            compact_button(Button::new("keep-draft-close"), "Keep Draft & Close")
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            compact_button(
+                                Button::new("keep-draft-close"),
+                                "Keep Draft & Close",
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
                                     this.close_file(true, window, cx)
-                                })),
-                        )
-                        .child(
-                            compact_button(Button::new("cancel-close"), "Keep Editing").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.close_pending = false;
-                                    cx.notify();
                                 }),
                             ),
+                        )
+                        .child(
+                            compact_button(Button::new("cancel-close"), "Keep Editing", cx)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_pending = false;
+                                    cx.notify();
+                                })),
                         ),
                 )
             })
@@ -619,7 +631,7 @@ impl Workspace {
             .border_color(p.border)
             .child(
                 navigation_button(
-                    compact_button(Button::new("bottom-terminal"), "Terminal")
+                    compact_button(Button::new("bottom-terminal"), "Terminal", cx)
                         .icon(IconName::SquareTerminal),
                     bottom == BottomTab::Terminal,
                     cx,
@@ -631,6 +643,7 @@ impl Workspace {
                     compact_button(
                         Button::new("bottom-problems"),
                         format!("Problems ({})", self.dev.problems.len()),
+                        cx,
                     )
                     .icon(IconName::TriangleAlert),
                     bottom == BottomTab::Problems,
@@ -737,7 +750,8 @@ impl Render for Workspace {
             .size_full()
             .bg(p.chrome())
             .text_color(p.foreground)
-            .text_size(px(13.))
+            // Everything inside inherits the interface font unless it sets its own.
+            .face(&self.look.fonts.interface)
             .child(self.title_bar(cx))
             .when(self.show_recent, |d| {
                 d.child(
@@ -763,7 +777,7 @@ impl Render for Workspace {
                         .children(self.recent.iter().take(8).enumerate().map(|(index, root)| {
                             let path = PathBuf::from(root);
                             navigation_button(
-                                path_button(Button::new(("recent-list", index)), root.clone()),
+                                path_button(Button::new(("recent-list", index)), root.clone(), cx),
                                 false,
                                 cx,
                             )

@@ -524,7 +524,7 @@ impl Workspace {
         };
         let direction_button =
             |id: &'static str, label: &'static str, direction| {
-                compact_button(Button::new(id), label)
+                compact_button(Button::new(id), label, cx)
                     .selected(tree.direction == direction)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.reroot_calls(direction, window, cx)
@@ -535,7 +535,7 @@ impl Workspace {
             .items_center()
             .gap_2()
             .min_w_0()
-            .child(panel_heading(note(heading)).flex_1())
+            .child(panel_heading(note(heading), cx).flex_1())
             .child(direction_button(
                 "calls-incoming",
                 "Incoming",
@@ -547,7 +547,7 @@ impl Workspace {
                 CallDirection::Outgoing,
             ))
             .child(
-                compact_button(Button::new("calls-clear"), "Clear")
+                compact_button(Button::new("calls-clear"), "Clear", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.clear_calls(cx))),
             );
         let rows = tree.rows().into_iter().map(|row| {

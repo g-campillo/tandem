@@ -2,8 +2,9 @@
 //! window draws the workspace's view, so a change made in it reaches the editor at once
 //! and a change made elsewhere shows in it. Its traffic lights close it, and so does ⌘W
 //! (handled with the other app-wide shortcuts in `install_actions`).
+use super::fonts::FaceStyle;
 use super::*;
-use crate::appearance::palette;
+use crate::appearance::{palette, ui_fonts};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 
 /// The root of the Settings window.
@@ -65,7 +66,7 @@ impl Render for SettingsWindow {
             .size_full()
             .bg(p.surface)
             .text_color(p.foreground)
-            .text_size(px(13.))
+            .face(&ui_fonts(cx).interface)
             .children(content)
     }
 }

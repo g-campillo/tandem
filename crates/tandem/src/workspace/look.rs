@@ -1,9 +1,12 @@
 //! How the window looks: the saved appearance, and applying its opacity and blur to the
 //! native window.
-use super::fonts::{self, FontPane, pane_fonts};
+use super::fonts::{FontArea, Fonts};
 use super::*;
 use crate::native_window;
-use tandem_core::appearance::{AppearancePrefs, BLUR_MAX, OPACITY, blur_radius, window_alpha};
+use tandem_core::appearance::{
+    AppearancePrefs, AreaFont, BLUR_MAX, FontPrefs, OPACITY, blur_radius, family_of_label,
+    font_label, window_alpha,
+};
 
 /// How the blur behind the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +28,7 @@ pub(super) struct LookUi {
     /// The installed font families.
     pub installed: Vec<String>,
     /// The fonts on screen.
-    pub fonts: fonts::PaneFonts,
+    pub fonts: Fonts,
 }
 
 impl LookUi {
@@ -34,7 +37,7 @@ impl LookUi {
     pub fn load(store: &Store, installed: Vec<String>) -> Self {
         let prefs = store.appearance_prefs().unwrap_or_default();
         Self {
-            fonts: pane_fonts(&prefs.fonts, &installed),
+            fonts: Fonts::resolve(&prefs.fonts, &installed),
             saved: prefs.clone(),
             prefs,
             blur: BlurBackend::WindowServer,
@@ -53,14 +56,36 @@ pub(super) fn window_background(backend: BlurBackend, blur: u8) -> WindowBackgro
     }
 }
 
-/// A change to one pane's font made in Settings.
+/// A change to one value of a default font, made in Settings.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum FieldChange {
+    /// A blank family is the default's own.
+    Family(String),
+    Size(f32),
+    Ligatures(bool),
+}
+
+/// A change to one of an area's own values, made in Settings or with ⌘= and ⌘−. `None`
+/// makes the area follow its default for that value again.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum AreaFieldChange {
+    /// A blank family follows the default.
+    Family(Option<String>),
+    Size(Option<f32>),
+    Ligatures(Option<bool>),
+}
+
+/// A change to the fonts.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum FontChange {
-    Family(FontPane, String),
-    /// The chat has one size: `ChatText` and `ChatCode` both set it.
-    Size(FontPane, f32),
-    /// Only code fonts have ligatures; for `ChatText` and `Explorer` nothing changes.
-    Ligatures(FontPane, bool),
+    /// A change to the code default when `code`, else to the text default.
+    Default { code: bool, field: FieldChange },
+    Area {
+        area: FontArea,
+        field: AreaFieldChange,
+    },
+    /// `area` follows its default in everything again.
+    ResetArea(FontArea),
 }
 
 /// `prefs` after `change`, normalized.
@@ -68,49 +93,49 @@ pub(super) fn with_font_change(prefs: &AppearancePrefs, change: FontChange) -> A
     let mut changed = prefs.clone();
     let fonts = &mut changed.fonts;
     match change {
-        FontChange::Family(pane, family) => match pane {
-            FontPane::Editor => fonts.editor.family = family,
-            FontPane::Terminal => fonts.terminal.family = family,
-            FontPane::ChatText => fonts.chat.family = family,
-            FontPane::ChatCode => fonts.chat.code_family = family,
-            FontPane::Explorer => fonts.explorer.family = family,
-        },
-        FontChange::Size(pane, size) => match pane {
-            FontPane::Editor => fonts.editor.size = size,
-            FontPane::Terminal => fonts.terminal.size = size,
-            FontPane::ChatText | FontPane::ChatCode => fonts.chat.size = size,
-            FontPane::Explorer => fonts.explorer.size = size,
-        },
-        FontChange::Ligatures(pane, ligatures) => match pane {
-            FontPane::Editor => fonts.editor.ligatures = ligatures,
-            FontPane::Terminal => fonts.terminal.ligatures = ligatures,
-            FontPane::ChatCode => fonts.chat.code_ligatures = ligatures,
-            FontPane::ChatText | FontPane::Explorer => {}
-        },
+        FontChange::Default { code, field } => {
+            let font = fonts.default_mut(code);
+            match field {
+                FieldChange::Family(family) => font.family = family,
+                FieldChange::Size(size) => font.size = size,
+                FieldChange::Ligatures(ligatures) => font.ligatures = ligatures,
+            }
+        }
+        FontChange::Area { area, field } => {
+            let font = fonts.area_mut(area);
+            match field {
+                AreaFieldChange::Family(family) => font.family = family,
+                AreaFieldChange::Size(size) => font.size = size,
+                AreaFieldChange::Ligatures(ligatures) => font.ligatures = ligatures,
+            }
+        }
+        FontChange::ResetArea(area) => *fonts.area_mut(area) = AreaFont::default(),
     }
     changed.normalized()
 }
 
-/// The saved family of `pane`: the family `FontChange::Family(pane, …)` sets.
-pub(super) fn pane_family(prefs: &AppearancePrefs, pane: FontPane) -> &str {
-    let fonts = &prefs.fonts;
-    match pane {
-        FontPane::Editor => &fonts.editor.family,
-        FontPane::Terminal => &fonts.terminal.family,
-        FontPane::ChatText => &fonts.chat.family,
-        FontPane::ChatCode => &fonts.chat.code_family,
-        FontPane::Explorer => &fonts.explorer.family,
+/// The first entry of an area's font list, which makes it follow its default: "Default
+/// (FiraCode Nerd Font)", named after the family following draws it in.
+pub(super) fn default_entry(followed: &str) -> String {
+    format!("Default ({})", font_label(followed))
+}
+
+/// The family an entry of an area's font list stands for: `None` for the "Default (…)"
+/// entry, which follows the default.
+pub(super) fn area_family_of_entry(entry: &str) -> Option<String> {
+    if entry.starts_with("Default (") && entry.ends_with(')') {
+        None
+    } else {
+        Some(family_of_label(entry).to_owned())
     }
 }
 
-/// The saved size of `pane`: the size `FontChange::Size(pane, …)` sets.
-pub(super) fn pane_size(prefs: &AppearancePrefs, pane: FontPane) -> f32 {
-    let fonts = &prefs.fonts;
-    match pane {
-        FontPane::Editor => fonts.editor.size,
-        FontPane::Terminal => fonts.terminal.size,
-        FontPane::ChatText | FontPane::ChatCode => fonts.chat.size,
-        FontPane::Explorer => fonts.explorer.size,
+/// The entry of `area`'s font list that shows its family: `default_entry` while it follows
+/// its default, else the label of its own family.
+pub(super) fn area_family_entry(prefs: &FontPrefs, area: FontArea, default_entry: &str) -> String {
+    match &prefs.area(area).family {
+        Some(family) => font_label(family).to_owned(),
+        None => default_entry.to_owned(),
     }
 }
 
@@ -179,12 +204,13 @@ impl Workspace {
         }
     }
 
-    /// Resolves the saved fonts against the installed families. The panes read
-    /// `self.look.fonts` when they are drawn; the toolkit's own code font (hover
-    /// signatures, Markdown code, the diff view) follows the editor's.
+    /// Resolves the saved fonts against the installed families and puts them on screen.
+    /// The panes read `self.look.fonts` when they are drawn and everything else
+    /// `appearance::ui_fonts`; the toolkit draws its own text in the interface font and its
+    /// own code (hover signatures, Markdown code, the diff view) in the code default.
     pub(super) fn apply_fonts(&mut self, cx: &mut Context<Self>) {
-        self.look.fonts = pane_fonts(&self.look.prefs.fonts, &self.look.installed);
-        crate::appearance::set_code_font(cx, self.look.fonts.editor.family.clone());
+        self.look.fonts = Fonts::resolve(&self.look.prefs.fonts, &self.look.installed);
+        crate::appearance::set_fonts(cx, &self.look.fonts);
         if let Some(terminal) = self.terminal.clone() {
             let font = self.terminal_font();
             terminal.update(cx, |terminal, cx| terminal.set_font(font, cx));
@@ -193,7 +219,7 @@ impl Workspace {
     }
 
     /// Applies a font change made in Settings or with ⌘= and ⌘−, and moves Settings'
-    /// sliders to it. Saving is left to `persist_look`.
+    /// controls to it. Saving is left to `persist_look`.
     pub(super) fn change_font(
         &mut self,
         change: FontChange,
@@ -206,7 +232,8 @@ impl Workspace {
         }
         self.look.prefs = prefs;
         self.apply_fonts(cx);
-        self.look_controls.sync(&self.look.prefs, window, cx);
+        self.look_controls
+            .sync(&self.look.prefs, &self.look.installed, window, cx);
     }
 
     /// The terminal's font as the terminal view takes it.
@@ -244,128 +271,187 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        BlurBackend, FontChange, blur_label, font_size_label, opacity_label, pane_family,
-        pane_size, window_background, with_font_change,
+        AreaFieldChange, BlurBackend, FieldChange, FontChange, area_family_entry,
+        area_family_of_entry, blur_label, default_entry, font_size_label, opacity_label,
+        window_background, with_font_change,
     };
-    use crate::workspace::fonts::FontPane;
+    use crate::workspace::fonts::FontArea;
     use gpui_kit::WindowBackgroundAppearance;
-    use tandem_core::appearance::{AppearancePrefs, SYSTEM_FONT};
+    use tandem_core::appearance::{AppearancePrefs, AreaFont, DefaultFont, SYSTEM_FONT};
 
-    #[test]
-    fn a_family_change_sets_exactly_the_named_panes_family() {
-        let prefs = AppearancePrefs::default();
-        let family = |pane| with_font_change(&prefs, FontChange::Family(pane, "Menlo".into()));
-
-        let mut expected = prefs.clone();
-        expected.fonts.editor.family = "Menlo".into();
-        assert_eq!(family(FontPane::Editor), expected);
-
-        let mut expected = prefs.clone();
-        expected.fonts.terminal.family = "Menlo".into();
-        assert_eq!(family(FontPane::Terminal), expected);
-
-        let mut expected = prefs.clone();
-        expected.fonts.chat.family = "Menlo".into();
-        assert_eq!(family(FontPane::ChatText), expected);
-
-        let mut expected = prefs.clone();
-        expected.fonts.chat.code_family = "Menlo".into();
-        assert_eq!(family(FontPane::ChatCode), expected);
-
-        let mut expected = prefs.clone();
-        expected.fonts.explorer.family = "Menlo".into();
-        assert_eq!(family(FontPane::Explorer), expected);
+    fn area(area: FontArea, field: AreaFieldChange) -> FontChange {
+        FontChange::Area { area, field }
     }
 
     #[test]
-    fn a_blank_family_becomes_that_panes_default() {
-        let mut prefs = AppearancePrefs::default();
-        prefs.fonts.terminal.family = "Menlo".into();
-        prefs.fonts.chat.code_family = "Menlo".into();
-        let changed = with_font_change(&prefs, FontChange::Family(FontPane::Terminal, " ".into()));
-        assert_eq!(changed.fonts.terminal.family, "FiraCode Nerd Font Mono");
+    fn a_default_change_sets_one_value_of_the_text_or_the_code_default() {
+        let prefs = AppearancePrefs::default();
         let changed = with_font_change(
             &prefs,
-            FontChange::Family(FontPane::ChatCode, String::new()),
+            FontChange::Default {
+                code: true,
+                field: FieldChange::Family("Menlo".into()),
+            },
         );
-        assert_eq!(changed.fonts.chat.code_family, "FiraCode Nerd Font");
-        assert_eq!(changed.fonts.terminal.family, "Menlo");
-    }
-
-    #[test]
-    fn a_size_change_sets_the_panes_size_rounded_and_clamped() {
-        let prefs = AppearancePrefs::default();
-        let changed = with_font_change(&prefs, FontChange::Size(FontPane::Editor, 99.));
         let mut expected = prefs.clone();
-        expected.fonts.editor.size = 30.;
+        expected.fonts.code.family = "Menlo".into();
         assert_eq!(changed, expected);
 
-        let changed = with_font_change(&prefs, FontChange::Size(FontPane::Terminal, 13.6));
+        let changed = with_font_change(
+            &prefs,
+            FontChange::Default {
+                code: false,
+                field: FieldChange::Size(15.),
+            },
+        );
         let mut expected = prefs.clone();
-        expected.fonts.terminal.size = 14.;
+        expected.fonts.text.size = 15.;
         assert_eq!(changed, expected);
 
-        let changed = with_font_change(&prefs, FontChange::Size(FontPane::Explorer, 2.));
-        assert_eq!(changed.fonts.explorer.size, 10.);
+        let changed = with_font_change(
+            &prefs,
+            FontChange::Default {
+                code: false,
+                field: FieldChange::Ligatures(false),
+            },
+        );
+        let mut expected = prefs.clone();
+        expected.fonts.text.ligatures = false;
+        assert_eq!(changed, expected);
     }
 
     #[test]
-    fn both_chat_panes_set_the_chats_one_size() {
-        let prefs = AppearancePrefs::default();
-        let mut expected = prefs.clone();
-        expected.fonts.chat.size = 16.;
+    fn a_default_keeps_its_own_family_when_given_a_blank_one_and_its_size_inside_the_limits() {
+        let mut prefs = AppearancePrefs::default();
+        prefs.fonts.text.family = "Helvetica".into();
+        prefs.fonts.code.family = "Menlo".into();
+        let blank = |code| FontChange::Default {
+            code,
+            field: FieldChange::Family(" ".into()),
+        };
         assert_eq!(
-            with_font_change(&prefs, FontChange::Size(FontPane::ChatCode, 16.)),
-            expected
+            with_font_change(&prefs, blank(true)).fonts.code,
+            DefaultFont::code()
         );
         assert_eq!(
-            with_font_change(&prefs, FontChange::Size(FontPane::ChatText, 16.)),
-            expected
+            with_font_change(&prefs, blank(false)).fonts.text,
+            DefaultFont {
+                family: SYSTEM_FONT.into(),
+                ..DefaultFont::text()
+            }
         );
+        let size = |size| FontChange::Default {
+            code: true,
+            field: FieldChange::Size(size),
+        };
+        assert_eq!(with_font_change(&prefs, size(99.)).fonts.code.size, 30.);
+        assert_eq!(with_font_change(&prefs, size(13.6)).fonts.code.size, 14.);
     }
 
     #[test]
-    fn ligatures_change_only_the_code_fonts() {
+    fn an_area_change_sets_or_clears_one_value_of_exactly_that_area() {
         let prefs = AppearancePrefs::default();
-        let off = |pane| with_font_change(&prefs, FontChange::Ligatures(pane, false));
+        for target in FontArea::ALL {
+            let changed = with_font_change(
+                &prefs,
+                area(target, AreaFieldChange::Family(Some("Menlo".into()))),
+            );
+            let changed =
+                with_font_change(&changed, area(target, AreaFieldChange::Size(Some(99.))));
+            let changed = with_font_change(
+                &changed,
+                area(target, AreaFieldChange::Ligatures(Some(false))),
+            );
+            for other in FontArea::ALL {
+                let expected = if other == target {
+                    AreaFont {
+                        family: Some("Menlo".into()),
+                        size: Some(30.),
+                        ligatures: Some(false),
+                    }
+                } else {
+                    AreaFont::default()
+                };
+                assert_eq!(*changed.fonts.area(other), expected, "{target:?} {other:?}");
+            }
+            assert_eq!(changed.fonts.text, prefs.fonts.text);
+            assert_eq!(changed.fonts.code, prefs.fonts.code);
 
-        let mut expected = prefs.clone();
-        expected.fonts.editor.ligatures = false;
-        assert_eq!(off(FontPane::Editor), expected);
-
-        let mut expected = prefs.clone();
-        expected.fonts.terminal.ligatures = false;
-        assert_eq!(off(FontPane::Terminal), expected);
-
-        let mut expected = prefs.clone();
-        expected.fonts.chat.code_ligatures = false;
-        assert_eq!(off(FontPane::ChatCode), expected);
-
-        assert_eq!(off(FontPane::ChatText), prefs);
-        assert_eq!(off(FontPane::Explorer), prefs);
-    }
-
-    #[test]
-    fn each_panes_family_and_size_read_back_what_a_change_set() {
-        let prefs = AppearancePrefs::default();
-        for pane in [
-            FontPane::Editor,
-            FontPane::Terminal,
-            FontPane::ChatText,
-            FontPane::ChatCode,
-            FontPane::Explorer,
-        ] {
-            let changed = with_font_change(&prefs, FontChange::Family(pane, "Menlo".into()));
-            assert_eq!(pane_family(&changed, pane), "Menlo", "{pane:?}");
-            let changed = with_font_change(&prefs, FontChange::Size(pane, 21.));
-            assert_eq!(pane_size(&changed, pane), 21., "{pane:?}");
+            let cleared = with_font_change(&changed, area(target, AreaFieldChange::Size(None)));
+            assert_eq!(cleared.fonts.area(target).size, None);
+            assert_eq!(cleared.fonts.area(target).family.as_deref(), Some("Menlo"));
         }
-        assert_eq!(pane_family(&prefs, FontPane::ChatText), SYSTEM_FONT);
-        assert_eq!(
-            pane_family(&prefs, FontPane::ChatCode),
-            "FiraCode Nerd Font"
+    }
+
+    #[test]
+    fn a_blank_area_family_follows_the_default() {
+        let mut prefs = AppearancePrefs::default();
+        prefs.fonts.chat.family = Some("Menlo".into());
+        let changed = with_font_change(
+            &prefs,
+            area(FontArea::Chat, AreaFieldChange::Family(Some("  ".into()))),
         );
-        assert_eq!(pane_size(&prefs, FontPane::ChatCode), 13.);
+        assert_eq!(changed.fonts.chat.family, None);
+    }
+
+    #[test]
+    fn resetting_an_area_makes_it_follow_its_default_in_everything() {
+        let mut prefs = AppearancePrefs::default();
+        prefs.fonts.editor = AreaFont {
+            family: Some("Menlo".into()),
+            size: Some(16.),
+            ligatures: Some(false),
+        };
+        prefs.fonts.terminal.size = Some(12.);
+        let changed = with_font_change(&prefs, FontChange::ResetArea(FontArea::Editor));
+        assert_eq!(changed.fonts.editor, AreaFont::default());
+        assert_eq!(changed.fonts.terminal.size, Some(12.));
+    }
+
+    #[test]
+    fn a_change_to_the_current_value_changes_nothing() {
+        let mut prefs = AppearancePrefs::default();
+        prefs.fonts.explorer.family = Some("Helvetica".into());
+        prefs.fonts.terminal.size = Some(15.);
+        for change in [
+            area(
+                FontArea::Explorer,
+                AreaFieldChange::Family(Some("Helvetica".into())),
+            ),
+            area(FontArea::Terminal, AreaFieldChange::Size(Some(15.))),
+            area(FontArea::Chat, AreaFieldChange::Ligatures(None)),
+            FontChange::ResetArea(FontArea::Interface),
+            FontChange::Default {
+                code: true,
+                field: FieldChange::Ligatures(true),
+            },
+        ] {
+            assert_eq!(with_font_change(&prefs, change), prefs);
+        }
+    }
+
+    #[test]
+    fn an_areas_font_list_starts_with_a_default_entry_named_after_the_followed_family() {
+        assert_eq!(
+            default_entry("FiraCode Nerd Font"),
+            "Default (FiraCode Nerd Font)"
+        );
+        assert_eq!(default_entry(SYSTEM_FONT), "Default (System Font)");
+        assert_eq!(area_family_of_entry("Default (System Font)"), None);
+        assert_eq!(area_family_of_entry("Menlo").as_deref(), Some("Menlo"));
+        assert_eq!(
+            area_family_of_entry("System Font").as_deref(),
+            Some(SYSTEM_FONT)
+        );
+
+        let mut prefs = AppearancePrefs::default().fonts;
+        prefs.chat.family = Some(SYSTEM_FONT.into());
+        let entry = default_entry("FiraCode Nerd Font");
+        assert_eq!(area_family_entry(&prefs, FontArea::Editor, &entry), entry);
+        assert_eq!(
+            area_family_entry(&prefs, FontArea::Chat, &entry),
+            "System Font"
+        );
     }
 
     #[test]
@@ -373,21 +459,6 @@ mod tests {
         assert_eq!(font_size_label(14.), "14 px");
         assert_eq!(font_size_label(10.), "10 px");
         assert_eq!(font_size_label(30.), "30 px");
-    }
-
-    #[test]
-    fn a_change_to_the_current_value_changes_nothing() {
-        let mut prefs = AppearancePrefs::default();
-        prefs.fonts.explorer.family = "Helvetica".into();
-        prefs.fonts.terminal.size = 15.;
-        for change in [
-            FontChange::Family(FontPane::Explorer, "Helvetica".into()),
-            FontChange::Size(FontPane::Terminal, 15.),
-            FontChange::Size(FontPane::ChatCode, 13.),
-            FontChange::Ligatures(FontPane::Editor, true),
-        ] {
-            assert_eq!(with_font_change(&prefs, change), prefs);
-        }
     }
 
     #[test]

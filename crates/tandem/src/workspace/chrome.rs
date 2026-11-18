@@ -298,6 +298,7 @@ impl Workspace {
             status_item(
                 Button::new("status-cursor"),
                 cursor_label(position.line, position.character),
+                cx,
             )
             .tooltip(tooltip("Go to Line", shortcut("Go to Line…")))
             .on_click(cx.listener(|this, _, window, cx| this.open_go_to_line(window, cx)))
@@ -313,6 +314,7 @@ impl Workspace {
                     status_item(
                         Button::new("status-permissions").icon(Lucide::Shield),
                         label,
+                        cx,
                     )
                 },
                 &state,

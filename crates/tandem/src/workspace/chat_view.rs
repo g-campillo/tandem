@@ -76,8 +76,9 @@ pub(super) fn help_level_menu(
     level: HelpLevel,
     enabled: bool,
     weak: &WeakEntity<Workspace>,
+    cx: &App,
 ) -> AnyElement {
-    let button = compact_button(Button::new(id), label)
+    let button = compact_button(Button::new(id), label, cx)
         .ghost()
         .accessibility_label(format!("Help level for {language}: {}", level.label()));
     if !enabled {
@@ -237,7 +238,7 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         // The default variant's border and fill and the caret make it read as a button
         // that opens a menu, not as text.
-        wrapping_button(Button::new("chat-task"), title)
+        wrapping_button(Button::new("chat-task"), title, cx)
             .accessibility_label(name)
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
@@ -351,7 +352,7 @@ impl Workspace {
             })
             .when(can_retry, |d| {
                 d.child(
-                    compact_button(Button::new("chat-reconnect"), "Reconnect")
+                    compact_button(Button::new("chat-reconnect"), "Reconnect", cx)
                         .icon(IconName::RefreshCw)
                         .disabled(busy)
                         .on_click(
@@ -416,7 +417,7 @@ impl Workspace {
                                 .flex_wrap()
                                 .gap_2()
                                 .child(
-                                    compact_button(Button::new(("chat-allow", id)), "Allow")
+                                    compact_button(Button::new(("chat-allow", id)), "Allow", cx)
                                         .icon(IconName::Check)
                                         .primary()
                                         .on_click(cx.listener(|this, _, _, _| {
@@ -424,7 +425,7 @@ impl Workspace {
                                         })),
                                 )
                                 .child(
-                                    compact_button(Button::new(("chat-deny", id)), "Deny")
+                                    compact_button(Button::new(("chat-deny", id)), "Deny", cx)
                                         .icon(IconName::Ban)
                                         .on_click(cx.listener(|this, _, _, _| {
                                             this.chat_command(Command::Permission { allow: false })
@@ -491,6 +492,7 @@ impl Workspace {
                             compact_button(
                                 Button::new(("chat-write-it", item_id as usize)),
                                 "I'll write it",
+                                cx,
                             )
                             .icon(Lucide::Pencil)
                             .primary()
@@ -504,6 +506,7 @@ impl Workspace {
                             compact_button(
                                 Button::new(("chat-you-do-it", item_id as usize)),
                                 "You do it",
+                                cx,
                             )
                             .icon(IconName::Bot)
                             .on_click(cx.listener(
@@ -541,6 +544,7 @@ impl Workspace {
                     if keep { "keep-all" } else { "undo-all" }
                 ))),
                 label,
+                cx,
             )
             .icon(if keep {
                 IconName::Check
@@ -617,7 +621,7 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .child(
-                    path_button(Button::new(id("open")), row.path.clone())
+                    path_button(Button::new(id("open")), row.path.clone(), cx)
                         .ghost()
                         .disabled(!can_act)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -643,7 +647,7 @@ impl Workspace {
                     .flex_none()
                     .gap_1()
                     .child(
-                        compact_button(Button::new(id("keep")), "Keep")
+                        compact_button(Button::new(id("keep")), "Keep", cx)
                             .icon(IconName::Check)
                             .disabled(!can_act)
                             .on_click(
@@ -651,7 +655,7 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        compact_button(Button::new(id("undo")), "Undo")
+                        compact_button(Button::new(id("undo")), "Undo", cx)
                             .icon(IconName::Undo2)
                             .disabled(!can_act || !row.undoable)
                             .when(!row.undoable, |button| {
@@ -755,6 +759,7 @@ impl Workspace {
                         "chat-finding-{item_id}-{index}"
                     ))),
                     label,
+                    cx,
                 )
                 .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -865,6 +870,7 @@ impl Workspace {
                         card.level,
                         can_act,
                         &weak,
+                        cx,
                     )),
             )
             .child(
@@ -884,7 +890,7 @@ impl Workspace {
                     .gap_2()
                     .when(card.kind != StepKind::RunCommand, |d| {
                         d.child(
-                            compact_button(Button::new(("chat-step-open", index)), "Open file")
+                            compact_button(Button::new(("chat-step-open", index)), "Open file", cx)
                                 .icon(Lucide::FileCode)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_step_file(window, cx)
@@ -892,18 +898,20 @@ impl Workspace {
                         )
                     })
                     .child(
-                        compact_button(Button::new(("chat-step-check", index)), "Check my work")
-                            .icon(IconName::Check)
-                            .primary()
-                            .disabled(!can_act)
-                            .on_click(
-                                cx.listener(|this, _, _, _| {
-                                    this.chat_command(Command::CheckMyWork)
-                                }),
-                            ),
+                        compact_button(
+                            Button::new(("chat-step-check", index)),
+                            "Check my work",
+                            cx,
+                        )
+                        .icon(IconName::Check)
+                        .primary()
+                        .disabled(!can_act)
+                        .on_click(
+                            cx.listener(|this, _, _, _| this.chat_command(Command::CheckMyWork)),
+                        ),
                     )
                     .child(
-                        compact_button(Button::new(("chat-step-do-it", index)), "Do it for me")
+                        compact_button(Button::new(("chat-step-do-it", index)), "Do it for me", cx)
                             .icon(Lucide::Play)
                             .disabled(!can_act)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -914,6 +922,7 @@ impl Workspace {
                         compact_button(
                             Button::new(("chat-step-build-rest", index)),
                             "Build the rest for me",
+                            cx,
                         )
                         .icon(Lucide::ListChecks)
                         .disabled(!can_act)
@@ -1042,9 +1051,13 @@ impl Workspace {
                         block.copy.clone(),
                     ))
                     .child(
-                        compact_button(Button::new(("chat-step-terminal", index)), "Open Terminal")
-                            .icon(IconName::SquareTerminal)
-                            .on_click(cx.listener(|this, _, _, cx| this.show_terminal(cx))),
+                        compact_button(
+                            Button::new(("chat-step-terminal", index)),
+                            "Open Terminal",
+                            cx,
+                        )
+                        .icon(IconName::SquareTerminal)
+                        .on_click(cx.listener(|this, _, _, cx| this.show_terminal(cx))),
                     ),
             ),
         }
@@ -1075,6 +1088,7 @@ impl Workspace {
                 compact_button(
                     Button::new(("chat-step-guide", card.index)),
                     "Guide me through this step",
+                    cx,
                 )
                 .icon(Lucide::Sparkles)
                 .disabled(!card.can_act)
@@ -1115,7 +1129,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .gap_2()
                     .child(
-                        compact_button(Button::new("chat-check-again"), "Check again")
+                        compact_button(Button::new("chat-check-again"), "Check again", cx)
                             .icon(IconName::Check)
                             .primary()
                             .disabled(!can_act)
@@ -1126,7 +1140,7 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        compact_button(Button::new("chat-fix-it"), "Fix it for me")
+                        compact_button(Button::new("chat-fix-it"), "Fix it for me", cx)
                             .icon(Lucide::Wrench)
                             .disabled(!can_act)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1162,15 +1176,16 @@ impl Workspace {
                     .items_center()
                     .gap_1()
                     .min_w_0()
-                    .child(model_menu(state, &weak))
+                    .child(model_menu(state, &weak, cx))
                     .when(!efforts.is_empty(), |d| {
-                        d.child(effort_menu(state, efforts, &weak))
+                        d.child(effort_menu(state, efforts, &weak, cx))
                     })
                     .child(permission_menu_with(
                         |label| {
                             compact_button(
                                 Button::new("chat-permissions").icon(Lucide::Shield),
                                 label,
+                                cx,
                             )
                         },
                         state,
@@ -1217,7 +1232,7 @@ impl Workspace {
 }
 
 /// The model picker: Default plus every model Claude Code offers.
-fn model_menu(state: &ChatState, weak: &WeakEntity<Workspace>) -> AnyElement {
+fn model_menu(state: &ChatState, weak: &WeakEntity<Workspace>, cx: &App) -> AnyElement {
     let selected = state.prefs.model.clone();
     // "Default" already stands for the listed default model.
     let choices: Vec<(String, String)> =
@@ -1231,7 +1246,7 @@ fn model_menu(state: &ChatState, weak: &WeakEntity<Workspace>) -> AnyElement {
             )
             .collect();
     let weak = weak.clone();
-    compact_button(Button::new("chat-model"), view::model_label(state))
+    compact_button(Button::new("chat-model"), view::model_label(state), cx)
         .icon(Lucide::Cpu)
         .ghost()
         .dropdown_menu(move |menu, _, _| {
@@ -1251,11 +1266,12 @@ fn effort_menu(
     state: &ChatState,
     efforts: Vec<String>,
     weak: &WeakEntity<Workspace>,
+    cx: &App,
 ) -> AnyElement {
     let selected = state.prefs.effort.clone();
     let label = format!("Effort: {}", selected.as_deref().unwrap_or("Default"));
     let weak = weak.clone();
-    compact_button(Button::new("chat-effort"), label)
+    compact_button(Button::new("chat-effort"), label, cx)
         .icon(Lucide::Gauge)
         .ghost()
         .dropdown_menu(move |menu, _, _| {
@@ -1280,8 +1296,13 @@ pub(super) fn permission_menu(
     id: impl Into<ElementId>,
     state: &ChatState,
     weak: &WeakEntity<Workspace>,
+    cx: &App,
 ) -> AnyElement {
-    permission_menu_with(|label| compact_button(Button::new(id), label), state, weak)
+    permission_menu_with(
+        |label| compact_button(Button::new(id), label, cx),
+        state,
+        weak,
+    )
 }
 
 /// The permissions picker on a button the caller styles: `button` gets the picker's

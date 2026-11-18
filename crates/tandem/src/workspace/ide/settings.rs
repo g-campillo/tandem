@@ -109,7 +109,7 @@ impl Workspace {
             .pt_3()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(panel_heading(note("Editor")))
+            .child(panel_heading(note("Editor"), cx))
             .child({
                 let weak = weak.clone();
                 Switch::new("word-wrap")
@@ -146,10 +146,10 @@ impl Workspace {
                 prefs.parameter_hints,
                 |prefs, on| prefs.parameter_hints = on,
             ))
-            .child(panel_heading(note("Snippets")).mt_3())
+            .child(panel_heading(note("Snippets"), cx).mt_3())
             .child(panel_metadata(note(SNIPPETS_NOTE), cx))
             .child(
-                path_button(Button::new("reveal-snippets"), "Reveal Snippets Folder")
+                path_button(Button::new("reveal-snippets"), "Reveal Snippets Folder", cx)
                     .icon(IconName::FolderOpen)
                     .on_click(cx.listener(|this, _, _, cx| this.reveal_snippets_folder(cx))),
             )

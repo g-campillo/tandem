@@ -195,7 +195,7 @@ impl Workspace {
     }
 
     fn claude_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let section = panel_body(cx).child(panel_heading(note("Claude")));
+        let section = panel_body(cx).child(panel_heading(note("Claude"), cx));
         let Some(state) = self.chat_state() else {
             return section
                 .child(note("Open a folder to start a task with Claude."))
@@ -229,7 +229,7 @@ impl Workspace {
                     .child(copy_button("settings-copy-sign-in", copied))
             })
             .child(
-                path_button(Button::new("settings-reconnect"), "Reconnect")
+                path_button(Button::new("settings-reconnect"), "Reconnect", cx)
                     .icon(IconName::RefreshCw)
                     .w_auto()
                     .disabled(busy)
@@ -279,7 +279,12 @@ impl Workspace {
                     .gap_2()
                     .min_w_0()
                     .child(div().flex_1().min_w_0().child("Permissions"))
-                    .child(permission_menu("settings-permissions", &state, &menu_weak)),
+                    .child(permission_menu(
+                        "settings-permissions",
+                        &state,
+                        &menu_weak,
+                        cx,
+                    )),
             )
             .child(panel_metadata(note(PERMISSIONS_NOTE), cx))
             .child(note(SUBSCRIPTION_NOTE))
@@ -294,7 +299,7 @@ impl Workspace {
             .pt_3()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(panel_heading(note("Help level per language")));
+            .child(panel_heading(note("Help level per language"), cx));
         let Some(state) = self.chat_state() else {
             return section
                 .child(note(
@@ -323,6 +328,7 @@ impl Workspace {
                         level,
                         true,
                         &weak,
+                        cx,
                     ))
             });
         section
@@ -340,7 +346,7 @@ impl Workspace {
             .pt_3()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(panel_heading(note("Layout")))
+            .child(panel_heading(note("Layout"), cx))
             .child(
                 Switch::new("swap-panes")
                     .label("Chat on the left, file tree on the right")
@@ -360,32 +366,32 @@ impl Workspace {
 
     fn language_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.dev.language.is_some();
-        panel_body(cx).mt_3().pt_3().border_t_1().border_color(cx.theme().border).child(panel_heading(note("Language tools")))
+        panel_body(cx).mt_3().pt_3().border_t_1().border_color(cx.theme().border).child(panel_heading(note("Language tools"), cx))
             .child(note("Rust tools provide ordinary symbol completion and navigation."))
             .child(note(self.dev.health.clone()))
             .when(self.dev.discovering,|d|d.child(note("Inspecting installed tools…")))
             .when(!self.dev.tool_error.is_empty(),|d|d.child(panel_error(note(self.dev.tool_error.clone()), cx)))
             .when_some(self.dev.rust.as_ref(),|d,tools|d.child(note(format!("Installed toolchain: {}",tools.label)))
                 .child(panel_warning(note("Enabling runs rust-analyzer and Cargo with your local user permissions, including the build scripts and proc macros of the project and its dependencies, as cargo build would. Open only projects you trust. Automatic Cargo checks and auto-installation stay off."), cx))
-                .child(path_button(Button::new("enable-rust"), if enabled{"Disable Rust Tools"}else{"Trust Project & Enable Rust"}).disabled(self.loading||self.dev.discovering)
+                .child(path_button(Button::new("enable-rust"), if enabled{"Disable Rust Tools"}else{"Trust Project & Enable Rust"}, cx).disabled(self.loading||self.dev.discovering)
                     .on_click(cx.listener(move|this,_,_,cx|if enabled{this.disable_language(cx)}else{this.authorize_language(cx)}))))
-            .when(enabled,|d|d.child(path_button(Button::new("restart-language"), "Restart Language Server").on_click(cx.listener(|this,_,_,cx|{
+            .when(enabled,|d|d.child(path_button(Button::new("restart-language"), "Restart Language Server", cx).on_click(cx.listener(|this,_,_,cx|{
                 if let Some(manager)=&this.dev.language{manager.restart();}this.invalidate_language(cx);cx.notify();}))))
-            .child(path_button(Button::new("rescan-tools"), "Recheck Installed Tools").disabled(self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.discover_tools(cx))))
-            .child(panel_heading(note("Current file")).mt_3().pt_3().border_t_1().border_color(cx.theme().border))
-            .child(path_button(Button::new("format-file"), "Format Buffer  ⇧⌥F").on_click(cx.listener(|this,_,window,cx|this.format_document(window,cx))))
+            .child(path_button(Button::new("rescan-tools"), "Recheck Installed Tools", cx).disabled(self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.discover_tools(cx))))
+            .child(panel_heading(note("Current file"), cx).mt_3().pt_3().border_t_1().border_color(cx.theme().border))
+            .child(path_button(Button::new("format-file"), "Format Buffer  ⇧⌥F", cx).on_click(cx.listener(|this,_,window,cx|this.format_document(window,cx))))
             .child(note("Formatting changes the buffer only when requested and remains undoable."))
-            .child(path_button(Button::new("file-symbols"), "Symbols  ⌘⇧O").on_click(cx.listener(|this,_,window,cx|this.language_action("textDocument/documentSymbol",window,cx))))
-            .child(path_button(Button::new("file-references"), "References at Cursor  ⇧F12").on_click(cx.listener(|this,_,window,cx|this.language_action("textDocument/references",window,cx))))
+            .child(path_button(Button::new("file-symbols"), "Symbols  ⌘⇧O", cx).on_click(cx.listener(|this,_,window,cx|this.language_action("textDocument/documentSymbol",window,cx))))
+            .child(path_button(Button::new("file-references"), "References at Cursor  ⇧F12", cx).on_click(cx.listener(|this,_,window,cx|this.language_action("textDocument/references",window,cx))))
             .child(note("Use F12 for definitions and Control-Space for symbol completion. Hover explains a symbol. Python formatting is not provided by Pyright."))
-            .child(panel_heading(note("Python tools")).mt_3().pt_3().border_t_1().border_color(cx.theme().border))
+            .child(panel_heading(note("Python tools"), cx).mt_3().pt_3().border_t_1().border_color(cx.theme().border))
             .child(note(self.dev.python_health.clone()))
             .when(!self.dev.python_error.is_empty(),|d|d.child(panel_error(note(self.dev.python_error.clone()), cx)))
             .when_some(self.dev.python.as_ref(),|d,tools|d.child(note(tools.label.clone())).child(code_note("python-interpreter", tools.interpreter.display().to_string(), cx))
                 .child(panel_warning(note("Pyright, Node and the selected interpreter run with your local user permissions. Enable them only for a trusted project/environment."), cx))
-                .child(path_button(Button::new("trust-python"), if self.dev.python_language.is_some(){"Disable Python Tools"}else{"Trust Project & Enable Python"}).disabled(tools.node.is_none()||self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.authorize_python(cx)))))
+                .child(path_button(Button::new("trust-python"), if self.dev.python_language.is_some(){"Disable Python Tools"}else{"Trust Project & Enable Python"}, cx).disabled(tools.node.is_none()||self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.authorize_python(cx)))))
             .child(Input::new(&self.dev.python_path).aria_label("Python interpreter path"))
-            .child(path_button(Button::new("select-python"), "Select Interpreter (empty = default)").disabled(self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.select_python(cx))))
+            .child(path_button(Button::new("select-python"), "Select Interpreter (empty = default)", cx).disabled(self.dev.discovering).on_click(cx.listener(|this,_,_,cx|this.select_python(cx))))
             .child(self.language_tool_rows(cx))
             .into_any_element()
     }
@@ -404,7 +410,7 @@ impl Workspace {
             .pt_3()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(panel_heading(note("App and recovery")))
+            .child(panel_heading(note("App and recovery"), cx))
             .when(self.settings.busy && self.settings.lines.is_empty(), |d| {
                 d.child(note("Checking the Claude helper…"))
             })
@@ -419,7 +425,7 @@ impl Workspace {
                 cx,
             ))
             .child(
-                path_button(Button::new("open-recovery"), "Open Recovery Folder")
+                path_button(Button::new("open-recovery"), "Open Recovery Folder", cx)
                     .icon(IconName::FolderOpen)
                     .on_click(
                         cx.listener(move |v, _, _, cx| v.show_local_folder(recovery.clone(), cx)),
@@ -427,7 +433,7 @@ impl Workspace {
             )
             .when_some(notices, |d, path| {
                 d.child(
-                    path_button(Button::new("open-notices"), "Open Third-Party Notices")
+                    path_button(Button::new("open-notices"), "Open Third-Party Notices", cx)
                         .icon(IconName::ExternalLink)
                         .on_click(
                             cx.listener(move |v, _, _, cx| v.show_local_folder(path.clone(), cx)),
