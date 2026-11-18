@@ -5,7 +5,7 @@ use super::*;
 use crate::native_window;
 use tandem_core::appearance::{
     AppearancePrefs, AreaFont, BLUR_MAX, FONT_SIZE, FontPrefs, OPACITY, blur_radius,
-    family_of_label, font_label, window_alpha,
+    family_of_label, font_label, window_alpha, zoomed,
 };
 
 /// How the blur behind the window is drawn.
@@ -123,6 +123,19 @@ pub(super) fn with_font_change(prefs: &AppearancePrefs, change: FontChange) -> A
         FontChange::ResetArea(area) => *fonts.area_mut(area) = AreaFont::default(),
     }
     changed.normalized()
+}
+
+/// The change ⌘= (`delta` 1) or ⌘− (`delta` -1) makes to the editor's size in `fonts`: one
+/// pixel more or less than it is now, as the editor's own size, unless that is the code
+/// default's size, which the editor then follows again.
+pub(super) fn zoom_change(fonts: &FontPrefs, delta: f32) -> FontChange {
+    let area = FontArea::Editor;
+    let size = zoomed(fonts.effective(area).size, delta);
+    let own = (size != fonts.default_for(area).size).then_some(size);
+    FontChange::Area {
+        area,
+        field: AreaFieldChange::Size(own),
+    }
 }
 
 /// The first entry of an area's font list, which makes it follow its default: "Default
@@ -316,7 +329,7 @@ mod tests {
         AreaFieldChange, BlurBackend, FieldChange, FontChange, area_family_entry,
         area_family_of_entry, area_ligature_choices, area_size_choices, blur_label, default_entry,
         default_size_choices, font_size_label, opacity_label, terminal_font, window_background,
-        with_font_change,
+        with_font_change, zoom_change,
     };
     use crate::workspace::fonts::{FontArea, Fonts, features};
     use gpui_kit::WindowBackgroundAppearance;
@@ -493,6 +506,35 @@ mod tests {
         ] {
             assert_eq!(with_font_change(&prefs, change), prefs);
         }
+    }
+
+    #[test]
+    fn zooming_back_to_the_code_defaults_size_makes_the_editor_follow_it_again() {
+        let prefs = AppearancePrefs::default();
+        let bigger = with_font_change(&prefs, zoom_change(&prefs.fonts, 1.));
+        assert_eq!(bigger.fonts.editor.size, Some(14.));
+        let back = with_font_change(&bigger, zoom_change(&bigger.fonts, -1.));
+        assert_eq!(back.fonts.editor.size, None);
+        assert_eq!(back, prefs);
+    }
+
+    #[test]
+    fn zooming_moves_the_editor_one_pixel_from_the_size_it_has_now() {
+        let mut prefs = AppearancePrefs::default();
+        prefs.fonts.code.size = 15.;
+        let smaller = with_font_change(&prefs, zoom_change(&prefs.fonts, -1.));
+        assert_eq!(smaller.fonts.editor.size, Some(14.));
+
+        prefs.fonts.editor.size = Some(16.);
+        let smaller = with_font_change(&prefs, zoom_change(&prefs.fonts, -1.));
+        assert_eq!(smaller.fonts.editor.size, None, "15 px is the code default");
+
+        prefs.fonts.editor.size = Some(30.);
+        assert_eq!(
+            with_font_change(&prefs, zoom_change(&prefs.fonts, 1.)),
+            prefs,
+            "30 px is the largest size"
+        );
     }
 
     #[test]

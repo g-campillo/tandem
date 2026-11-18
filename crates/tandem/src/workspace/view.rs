@@ -110,7 +110,7 @@ impl Workspace {
                     .h_flex()
                     .items_center()
                     .gap_1()
-                    .h(px(32.))
+                    .h(px(row_height(32., face.size)))
                     .px_2()
                     .flex_shrink_0()
                     .child(

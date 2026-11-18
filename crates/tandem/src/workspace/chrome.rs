@@ -9,7 +9,7 @@ use super::commands::shortcut;
 use super::fonts::FaceStyle as _;
 use super::pane_logic::ACTIVITY_BAR;
 use super::*;
-use crate::appearance::{palette, row_height, status_item};
+use crate::appearance::{command_center_size, palette, row_height, status_item};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
@@ -24,7 +24,7 @@ impl Workspace {
     pub(super) fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx.theme().mode);
         let face = self.look.fonts.interface.clone();
-        let small = face.size - 1.;
+        let (height, text) = command_center_size(face.size);
         let name = self
             .project
             .as_ref()
@@ -48,7 +48,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_2()
-            .h(px(row_height(24., face.size)))
+            .h(px(height))
             .w(px(420.))
             .min_w_0()
             .px_2()
@@ -56,7 +56,9 @@ impl Workspace {
             .border_1()
             .border_color(p.border)
             .bg(p.surface.alpha(0.6))
-            .face_sized(&face, small)
+            .face_sized(&face, text)
+            // The line fills the box inside the border, so the text sits in its middle.
+            .line_height(px(height - 2.))
             .text_color(p.secondary_foreground)
             .cursor_pointer()
             .hover(|style| style.bg(p.surface))
@@ -140,7 +142,7 @@ impl Workspace {
                                 .aria_label(
                                     "Claude is editing files. The editor is read-only; Command-period stops Claude.",
                                 )
-                                .face_sized(&face, small)
+                                .face_sized(&face, text)
                                 .text_color(p.warning)
                                 .child("Claude is editing files · ⌘. stops"),
                         )
