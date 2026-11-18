@@ -1,6 +1,7 @@
 //! The chat panel's state in the workspace and its link to the companion controller.
 use super::chat_logic::{CodeHover, Reveal, SavePlan, TabFacts, reveal_plan, takeover_save_plan};
 use super::chat_tools::ToolCache;
+use super::usage_rings::UsageRings;
 use super::*;
 use gpui_kit::component::input::TextareaState;
 use std::cell::RefCell;
@@ -49,6 +50,8 @@ pub(super) struct ChatUi {
     pub tools: RefCell<ToolCache>,
     /// Re-renders the chat once a second while a turn runs, so its time counts up.
     pub ticker: Option<Task<()>>,
+    /// The usage rings beside the composer's Send button.
+    pub rings: Entity<UsageRings>,
     _composer_events: Subscription,
 }
 
@@ -86,6 +89,7 @@ impl ChatUi {
             expanded: HashSet::new(),
             tools: RefCell::default(),
             ticker: None,
+            rings: cx.new(|_| UsageRings::new()),
             _composer_events: events,
         }
     }
@@ -140,6 +144,7 @@ impl Workspace {
         self.chat.expanded.clear();
         self.chat.tools.borrow_mut().clear();
         self.chat.ticker = None;
+        self.chat.rings.update(cx, |rings, cx| rings.clear(cx));
         let Some(project) = &self.project else {
             return;
         };
@@ -192,6 +197,9 @@ impl Workspace {
                 }
                 self.chat.was_running = running;
                 self.chat.decided = decided;
+                self.chat
+                    .rings
+                    .update(cx, |rings, cx| rings.set_state(&state, cx));
                 if !running {
                     self.chat.ticker = None;
                 } else if self.chat.ticker.is_none() {

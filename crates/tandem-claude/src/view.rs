@@ -13,6 +13,9 @@ use tandem_core::chat::{
     HelpLevel, ItemKind, PermissionMode, Phase, Placement, StepKind, normalize_language,
 };
 
+mod rings;
+pub use rings::*;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerMode {
     Send,

@@ -21,6 +21,7 @@ mod settings_languages;
 mod settings_look;
 mod settings_window;
 mod tools;
+mod usage_rings;
 mod view;
 use chat::ChatUi;
 use chat_logic::{BottomTab, line_count_label, next_bottom};

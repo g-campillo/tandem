@@ -35,8 +35,11 @@ Claude
 │ [Build the rest for me]                       │
 └───────────────────────────────────────────────┘
 [ Message Claude…                              ]
-  Model ▾  Effort ▾  Permissions: Ask ▾      [↑]
+  Model ▾  Effort ▾  Permissions: Ask ▾
+            ◔ Context ◔ 5h ◔ Weekly ◔ Cache  [↑]
 ```
+
+The small rings before the send button show how full the session's context is, the plan's 5-hour and weekly limits (and any model's own weekly limit, such as Fable), and how much of the prompt cache's time has gone. They turn yellow at 50% and red at 80%, like the Claude Code status line; pointing at one shows its figures, reset times and countdowns. A ring without data is hidden, and so is a limit once its reset time has passed.
 
 Each project has its own list of tasks. The task button in the chat header shows the active task's title (`Tasks` when there is none) with a border and a `▾`; its menu offers `New task` (also in the **Chat** menu) and lists the tasks as `<title> · <phase>`. A task is titled after your first message, and after the plan's goal once there is a plan. `New task` does nothing while the current task is still empty, and you cannot switch tasks while Claude is working.
 

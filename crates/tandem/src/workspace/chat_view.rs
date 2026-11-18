@@ -1332,8 +1332,15 @@ impl Workspace {
                         state,
                         &weak,
                     ))
-                    .child(div().flex_1())
-                    .child(self.composer_action(mode, cx)),
+                    .child(
+                        // Pushed to the right, and onto a row of its own when narrow.
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .ml_auto()
+                            .child(self.chat.rings.clone())
+                            .child(self.composer_action(mode, cx)),
+                    ),
             )
             .into_any_element()
     }
