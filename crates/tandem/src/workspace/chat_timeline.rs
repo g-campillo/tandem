@@ -1,11 +1,13 @@
 //! The chat timeline's pure decisions: which side each item sits on, where Claude's
 //! header and the connector lines go, which tool calls nest under a subagent call, each
-//! row's status dot, what each tool call shows (its summary line, diff, folded output
-//! and search results), and which worked-out calls are kept for drawing. Kept free of
-//! GPUI so they are tested directly.
+//! row's status dot, what each tool call shows (its summary line, diff, output and
+//! search results), how tall a code block gets before it scrolls, which Copy button shows
+//! that it copied, and which worked-out calls are kept for drawing. Kept free of GPUI so
+//! they are tested directly.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::time::Duration;
 use tandem_core::chat::{ActivityKind, ChatItem, ItemKind, TodoItem, ToolDetail, ToolResult};
 
 /// How many values an `ItemCache` holds before adding one first forgets those of items
@@ -217,47 +219,89 @@ pub fn nested_gutter(index: usize, count: usize) -> Gutter {
     }
 }
 
-/// The toggle under folded lines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FoldToggle {
-    /// This many lines are hidden.
-    More(usize),
-    /// Everything shows; the toggle folds it again.
-    Less,
+/// The most lines of code or output a block in the chat shows at once; a longer one
+/// scrolls inside itself.
+pub const BLOCK_LINES: usize = 16;
+/// The space between a code block's border and its text: at the sides, and above and
+/// below.
+pub const BLOCK_PAD_X: f32 = 8.;
+pub const BLOCK_PAD_Y: f32 = 4.;
+
+/// The tallest a code or output block in the chat may be with lines `line_height` pixels
+/// high: `BLOCK_LINES` lines, the padding above and below them and the 1 px border.
+pub fn block_max_height(line_height: f32) -> f32 {
+    BLOCK_LINES as f32 * line_height + 2. * BLOCK_PAD_Y + 2.
 }
 
-/// How many lines of each part of a card show (such as a command and its output, with
-/// `totals` lines and at most `limits` lines when folded), and the toggle under them. A
-/// part only one line over its limit shows whole, since the toggle would take that line's
-/// place.
-pub fn fold(
-    totals: &[usize],
-    limits: &[usize],
-    expanded: bool,
-) -> (Vec<usize>, Option<FoldToggle>) {
-    let foldable = |(total, limit): (&usize, &usize)| *total > limit + 1;
-    if !totals.iter().zip(limits).any(foldable) {
-        return (totals.to_vec(), None);
-    }
-    if expanded {
-        return (totals.to_vec(), Some(FoldToggle::Less));
-    }
-    let shown: Vec<usize> = totals
-        .iter()
-        .zip(limits)
-        .map(|pair| if foldable(pair) { *pair.1 } else { *pair.0 })
-        .collect();
-    let hidden = totals.iter().sum::<usize>() - shown.iter().sum::<usize>();
-    (shown, Some(FoldToggle::More(hidden)))
+/// How long a Copy button shows that it copied: a check mark, with "Copied" beside it.
+pub const COPY_CONFIRMATION: Duration = Duration::from_millis(1200);
+
+/// One of the chat's Copy buttons.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyKey {
+    /// The code card of the tool call with this item id.
+    Tool(i64),
+    /// The fenced code block that starts `offset` bytes into the Markdown view `view`.
+    Block { view: String, offset: usize },
+    /// The sign-in command of the chat's connection notice.
+    SignIn,
+    /// The sign-in command in Settings.
+    SettingsSignIn,
+    /// The code or command of the step's guidance block with this index.
+    Step(usize),
 }
 
-/// The words on a fold toggle.
-pub fn fold_label(toggle: FoldToggle) -> String {
-    match toggle {
-        FoldToggle::More(1) => "Show 1 more line".into(),
-        FoldToggle::More(hidden) => format!("Show {hidden} more lines"),
-        FoldToggle::Less => "Show less".into(),
+/// The Copy button that shows it just copied: only the last one clicked, until its time
+/// runs out or another copy takes over.
+#[derive(Debug, Default)]
+pub struct CopyConfirmation {
+    shown: Option<(CopyKey, u64)>,
+    copies: u64,
+}
+
+impl CopyConfirmation {
+    /// Confirms a copy by the button `key` in place of any earlier confirmation, and
+    /// returns the ticket that ends it.
+    pub fn copied(&mut self, key: CopyKey) -> u64 {
+        self.copies += 1;
+        self.shown = Some((key, self.copies));
+        self.copies
     }
+
+    /// Ends the confirmation that `ticket` started, unless a later copy took over. Returns
+    /// whether one ended, so the chat is drawn again only then.
+    pub fn expire(&mut self, ticket: u64) -> bool {
+        let current = self
+            .shown
+            .as_ref()
+            .is_some_and(|(_, shown)| *shown == ticket);
+        if current {
+            self.shown = None;
+        }
+        current
+    }
+
+    /// Whether the button `key` shows that it copied.
+    pub fn shows(&self, key: &CopyKey) -> bool {
+        self.shown() == Some(key)
+    }
+
+    /// The button that shows that it copied.
+    pub fn shown(&self) -> Option<&CopyKey> {
+        self.shown.as_ref().map(|(key, _)| key)
+    }
+
+    pub fn clear(&mut self) {
+        self.shown = None;
+    }
+}
+
+/// The small label beside a fenced code block's Copy button: the fence's language, when
+/// it names one.
+pub fn fence_label(lang: Option<&str>) -> Option<String> {
+    lang.map(str::trim)
+        .filter(|lang| !lang.is_empty())
+        .map(str::to_owned)
 }
 
 /// How a line of a diff changed.

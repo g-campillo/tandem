@@ -733,7 +733,7 @@ impl Render for Workspace {
         });
         let card_max = step_card_max_height(f32::from(window.viewport_size().height));
         let chat = shown.chat.then(|| {
-            let chat = self.chat_panel(card_max, cx);
+            let chat = self.chat_panel(card_max, window, cx);
             self.pane_frame(Pane::Chat, geometry.utility, chat, cx)
         });
         // The activity bar sits on the window's edge beside the file tree.

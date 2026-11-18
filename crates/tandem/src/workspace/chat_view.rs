@@ -1,7 +1,10 @@
 //! The chat panel beside the editor: header, connection notice, transcript, the card of the
 //! step being built (or of the finished task), and composer.
 use super::chat_logic::{check_title, finding_label, task_menu_name, task_status};
-use super::chat_timeline::{DotState, Gutter, Row, dot_state, in_running_turn, timeline};
+use super::chat_timeline::{
+    BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Row, block_max_height, dot_state,
+    fence_label, in_running_turn, timeline,
+};
 use super::chat_tools::{claude_header, timeline_row};
 use super::chrome_logic::tooltip;
 use super::commands::shortcut;
@@ -9,11 +12,13 @@ use super::fonts::FaceStyle as _;
 use super::panels::code_note;
 use super::*;
 use crate::appearance::{
-    Palette, RADIUS_CARD, compact_button, palette, panel_error, path_button, solid_section,
-    wrapping_button,
+    Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, palette, panel_error,
+    path_button, solid_section, wrapping_button,
 };
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::text::CodeBlock;
+use gpui_kit::component::Size as ControlSize;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -58,15 +63,76 @@ fn decide(keep: bool, change_set: &str, path: Option<String>) -> Command {
     }
 }
 
-/// An icon button that puts `text` on the clipboard.
-pub(super) fn copy_button(id: impl Into<ElementId>, text: String) -> Button {
-    Button::new(id)
-        .icon(IconName::Copy)
+/// The side of a Copy button that its "Copied" label floats on: away from the edge the
+/// button sits at, so the label stays on the card.
+#[derive(Clone, Copy)]
+pub(super) enum CopiedSide {
+    Left,
+    Right,
+}
+
+/// An icon button of `size` that puts `text` on the clipboard and then calls `copied`.
+/// While `confirmed` it shows a check mark, with a small "Copied" label on its `side`.
+pub(super) fn copy_control(
+    id: impl Into<ElementId>,
+    text: String,
+    confirmed: bool,
+    size: ControlSize,
+    side: CopiedSide,
+    copied: impl Fn(&mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let p = palette(cx.theme().mode);
+    let button = Button::new(id)
         .ghost()
-        .small()
-        .accessibility_label("Copy")
+        .with_size(size)
+        .accessibility_label(if confirmed { "Copied" } else { "Copy" })
         .tooltip("Copy")
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            copied(cx);
+        });
+    let button = if confirmed {
+        button.icon(Icon::new(IconName::Check).text_color(p.success))
+    } else {
+        button.icon(IconName::Copy)
+    };
+    div()
+        .relative()
+        .flex_none()
+        .child(button)
+        .when(confirmed, |d| d.child(copied_label(side, p, cx)))
+}
+
+/// "Copied", floating on the `side` of a Copy button after a click: a small card in the
+/// interface font, like a tooltip.
+fn copied_label(side: CopiedSide, p: Palette, cx: &App) -> Div {
+    let label = div().absolute().top_0().bottom_0();
+    match side {
+        CopiedSide::Left => label.right_full().mr_1(),
+        CopiedSide::Right => label.left_full().ml_1(),
+    }
+    .flex()
+    .items_center()
+    .child(
+        interface_text(-1., cx)
+            .px_2()
+            .py(px(2.))
+            .rounded(px(RADIUS_CONTROL))
+            .border_1()
+            .border_color(p.glass_border)
+            .bg(p.surface)
+            .shadow(vec![BoxShadow {
+                color: p.glass_shadow,
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(8.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .text_color(p.foreground)
+            .whitespace_nowrap()
+            .child("Copied"),
+    )
 }
 
 /// The text of an optional guidance field, when it has any.
@@ -125,29 +191,164 @@ fn speaker(name: &'static str, p: Palette, small: Pixels) -> Div {
 const CARD_TEXT_TOP: f32 = 13.;
 
 impl Workspace {
-    /// Markdown in the chat, in the chat's text and code fonts.
+    /// A Copy button of `size` for `text`, which is the button `key`; after a click it shows
+    /// a check mark, with "Copied" on its `side`, for a moment.
+    pub(super) fn copy_button(
+        &self,
+        id: impl Into<ElementId>,
+        key: CopyKey,
+        text: String,
+        size: ControlSize,
+        side: CopiedSide,
+        cx: &Context<Self>,
+    ) -> Div {
+        let confirmed = self.chat.copied.shows(&key);
+        let weak = cx.entity().downgrade();
+        copy_control(
+            id,
+            text,
+            confirmed,
+            size,
+            side,
+            move |cx| {
+                let _ = weak.update(cx, |view, cx| view.show_copied(key.clone(), cx));
+            },
+            cx,
+        )
+    }
+
+    /// Markdown in the chat, in the chat's text and code fonts. A fenced code block looks
+    /// like a tool call's code card, scrolls inside itself when long or wide, and has its
+    /// language and a Copy button in its top-right corner.
     fn chat_markdown(
         &self,
         id: impl Into<ElementId>,
         text: impl Into<SharedString>,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> TextView {
+        let id = id.into();
         let (chat, code) = (&self.look.fonts.chat, &self.look.fonts.chat_code);
+        let p = palette(cx.theme().mode);
         let code_font = || {
             StyleRefinement::default()
                 .font_family(code.family.clone())
                 .font_features(code.features.clone())
+                .text_size(px(code.size))
         };
-        let mut style = TextViewStyle::default().code_block(code_font().text_size(px(code.size)));
+        let mut block = code_font()
+            .line_height(px(code.line_height()))
+            .text_color(p.foreground)
+            .bg(p.content)
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(RADIUS_CONTROL))
+            .px(px(BLOCK_PAD_X))
+            .py(px(BLOCK_PAD_Y))
+            .max_h(px(block_max_height(code.line_height())))
+            // In a row the code keeps the width of its longest line, which scrolls sideways
+            // rather than wrapping.
+            .flex()
+            .flex_row()
+            .items_start()
+            .whitespace_nowrap();
+        // A scrolling block is the toolkit's: it passes the wheel on to the transcript
+        // once the block cannot scroll further.
+        block.overflow.x = Some(Overflow::Scroll);
+        block.overflow.y = Some(Overflow::Scroll);
+        let mut style = TextViewStyle::default().code_block(block);
         // The editor's highlight theme, so code has the editor's colours.
         style.highlight_theme = cx.theme().highlight_theme.clone();
+        let actions = self.code_block_actions(&id, cx);
         TextView::markdown(id, text)
             .style(style)
-            .inline_code_style(code_font().text_size(px(code.size)))
+            .code_block_actions(actions)
+            .inline_code_style(code_font())
             .font_family(chat.family.clone())
             .font_features(chat.features.clone())
             .text_size(px(chat.size))
             .selectable(true)
+    }
+
+    /// What sits in the top-right corner of each fenced code block of the Markdown view
+    /// `view`: the fence's language, the block's Copy button, and its scroll bars.
+    fn code_block_actions(
+        &self,
+        view: &ElementId,
+        cx: &Context<Self>,
+    ) -> impl Fn(&CodeBlock, &mut Window, &mut App) -> Div + Send + Sync + 'static {
+        let view = view.to_string();
+        // The block of this view whose Copy button shows that it copied, by its offset.
+        let confirmed = match self.chat.copied.shown() {
+            Some(CopyKey::Block {
+                view: shown,
+                offset,
+            }) if *shown == view => Some(*offset),
+            _ => None,
+        };
+        let weak = cx.entity().downgrade();
+        let p = palette(cx.theme().mode);
+        let line = self.look.fonts.chat_code.line_height();
+        move |block, window, cx| {
+            let offset = block.span.map_or(0, |span| span.start);
+            let key = CopyKey::Block {
+                view: view.clone(),
+                offset,
+            };
+            let weak = weak.clone();
+            let copy = copy_control(
+                "copy",
+                block.code().to_string(),
+                confirmed == Some(offset),
+                ControlSize::XSmall,
+                CopiedSide::Left,
+                move |cx| {
+                    let _ = weak.update(cx, |view, cx| view.show_copied(key.clone(), cx));
+                },
+                cx,
+            );
+            let label = fence_label(block.lang().as_deref()).map(|label| {
+                interface_text(-2., cx)
+                    .text_color(p.secondary_foreground)
+                    .child(label)
+            });
+            // The toolkit keeps the scroll position of a scrolling code block as keyed
+            // state named so (gpui-base 0.9.1 `text/node.rs`, `block_element_id`), in the
+            // scope these actions are built in. Its own bar is vertical only and shows
+            // only while scrolling; these bars match the tool cards'.
+            let bars = block.span.map(|span| {
+                let handle = window
+                    .use_keyed_state(("codeblock-scroll", span.start), cx, |_, _| {
+                        ScrollHandle::default()
+                    })
+                    .read(cx)
+                    .clone();
+                let drawn = overflow(&handle);
+                (overflow_bars(&handle, drawn), overflow_watch(handle, drawn))
+            });
+            // The toolkit insets the actions by half a rem from the block's top and right
+            // edges; the row reaches back to just inside the border, so its fill (the
+            // block's) hides the code that runs under it and the toolkit's grey backdrop,
+            // and it is as high as the first line of code, so the button sits on that line.
+            let reach = window.rem_size() * 0.5 - px(1.);
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .mt(-reach)
+                .mr(-reach)
+                .pt(px(BLOCK_PAD_Y))
+                .pr(reach)
+                .pb(px(2.))
+                .pl(px(6.))
+                .h(px(BLOCK_PAD_Y + line + 2.))
+                .rounded_tr(px(RADIUS_CONTROL - 1.))
+                .rounded_bl(px(RADIUS_CONTROL - 1.))
+                .bg(p.content)
+                .children(label)
+                .child(copy)
+                .children(bars.map(|(bar, watch)| div().children(bar).child(watch)))
+        }
     }
 
     /// The chat's text size, its small print (speaker names, notes, hints: one pixel
@@ -171,7 +372,12 @@ impl Workspace {
 
     /// The chat panel; `card_max` is the tallest the card above the composer may be, in
     /// pixels.
-    pub(super) fn chat_panel(&self, card_max: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn chat_panel(
+        &self,
+        card_max: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = palette(cx.theme().mode);
         let state = self.chat_state();
         let panel = div()
@@ -185,7 +391,7 @@ impl Workspace {
             Some(state) => panel
                 .child(self.chat_body(&state, cx))
                 .children(self.build_card(&state, card_max, cx))
-                .child(self.chat_composer(&state, cx)),
+                .child(self.chat_composer(&state, window, cx)),
             None => panel.child(
                 div()
                     .flex_1()
@@ -576,7 +782,14 @@ impl Workspace {
             .when_some(command, |d, command| {
                 let copied = command.clone();
                 d.child(code_note("chat-sign-in", command, cx).face(code))
-                    .child(copy_button("chat-copy-sign-in", copied))
+                    .child(div().h_flex().child(self.copy_button(
+                        "chat-copy-sign-in",
+                        CopyKey::SignIn,
+                        copied,
+                        ControlSize::Small,
+                        CopiedSide::Right,
+                        cx,
+                    )))
             })
             .when(can_retry, |d| {
                 d.child(
@@ -1169,9 +1382,13 @@ impl Workspace {
             BlockKind::Code => column
                 .child(code)
                 .children(hint)
-                .child(div().h_flex().child(copy_button(
+                .child(div().h_flex().child(self.copy_button(
                     ("chat-step-copy-code", index),
+                    CopyKey::Step(index),
                     block.copy.clone(),
+                    ControlSize::Small,
+                    CopiedSide::Right,
+                    cx,
                 ))),
             BlockKind::Pseudocode => column
                 .child(
@@ -1188,9 +1405,13 @@ impl Workspace {
                     .h_flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(copy_button(
+                    .child(self.copy_button(
                         ("chat-step-copy-command", index),
+                        CopyKey::Step(index),
                         block.copy.clone(),
+                        ControlSize::Small,
+                        CopiedSide::Right,
+                        cx,
                     ))
                     .child(
                         compact_button(
@@ -1378,12 +1599,52 @@ impl Workspace {
         .into_any_element()
     }
 
-    fn chat_composer(&self, state: &ChatState, cx: &mut Context<Self>) -> AnyElement {
+    /// The composer: one box with the message and, inside it at the bottom right, the
+    /// Send (or Stop) button; under the box the Model, Effort and Permissions pickers and
+    /// the usage rings.
+    fn chat_composer(
+        &self,
+        state: &ChatState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = palette(cx.theme().mode);
         let draft_is_empty = self.chat.composer.read(cx).value().trim().is_empty();
         let mode = view::composer_mode(state, draft_is_empty);
         let weak = cx.entity().downgrade();
         let efforts = view::effort_choices(state);
+        let focused = self.chat.composer.focus_handle(cx).is_focused(window);
+        // The box draws the field's border, fill and focus ring, so the button sits inside
+        // them.
+        let message = div()
+            .v_flex()
+            .min_w_0()
+            .rounded(px(RADIUS_CONTROL))
+            .border_1()
+            .border_color(cx.theme().input)
+            .bg(cx.theme().input_background())
+            .when(focused, |d| d.focus_ring_style(window, cx))
+            // A click anywhere in the box, such as beside the button, goes to the message.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.chat.composer.focus_handle(cx).focus(window, cx)
+                }),
+            )
+            .child(
+                Textarea::new(&self.chat.composer)
+                    .appearance(false)
+                    .aria_label("Message Claude")
+                    .face(&self.look.fonts.chat),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .justify_end()
+                    .px(px(6.))
+                    .pb(px(6.))
+                    .child(self.composer_action(mode, cx)),
+            );
         div()
             .v_flex()
             .flex_shrink_0()
@@ -1395,11 +1656,7 @@ impl Workspace {
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
             })
-            .child(
-                Textarea::new(&self.chat.composer)
-                    .aria_label("Message Claude")
-                    .face(&self.look.fonts.chat),
-            )
+            .child(message)
             .child(
                 div()
                     .h_flex()
@@ -1428,8 +1685,7 @@ impl Workspace {
                             .h_flex()
                             .items_center()
                             .ml_auto()
-                            .child(self.chat.rings.clone())
-                            .child(self.composer_action(mode, cx)),
+                            .child(self.chat.rings.clone()),
                     ),
             )
             .into_any_element()

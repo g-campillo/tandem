@@ -34,12 +34,17 @@ Claude
 │ [Open file] [Check my work] [Do it for me]    │
 │ [Build the rest for me]                       │
 └───────────────────────────────────────────────┘
-[ Message Claude…                              ]
+┌───────────────────────────────────────────────┐
+│ Message Claude…                               │
+│                                          [↑]  │
+└───────────────────────────────────────────────┘
   Model ▾  Effort ▾  Permissions: Ask ▾
-            ◔ Context ◔ 5h ◔ Weekly ◔ Cache  [↑]
+                ◔ Context ◔ 5h ◔ Weekly ◔ Cache
 ```
 
-The small rings before the send button show how full the session's context is, the plan's 5-hour and weekly limits (and any model's own weekly limit, such as Fable), and how much of the prompt cache's time has gone. They turn yellow at 50% and red at 80%, like the Claude Code status line; pointing at one shows its figures, reset times and countdowns. A ring without data is hidden, and so is a limit once its reset time has passed.
+The send button sits inside the message box, at its bottom right. The small rings under the box, after the Model, Effort and Permissions buttons, show how full the session's context is, the plan's 5-hour and weekly limits (and any model's own weekly limit, such as Fable), and how much of the prompt cache's time has gone. They turn yellow at 50% and red at 80%, like the Claude Code status line; pointing at one shows its figures, reset times and countdowns. A ring without data is hidden, and so is a limit once its reset time has passed.
+
+Commands Claude ran, its edits and the files it wrote show in code cards, and code in its replies in boxes that look the same, with the language and a **Copy** button in the top-right corner. A card or box shows at most 16 lines and scrolls inside itself past that, and sideways for long lines, with a scroll bar along each edge that has more; once it reaches its end, the wheel scrolls the chat again. Every **Copy** button in the chat, and the sign-in command's in Settings, shows a check mark and `Copied` for about a second after a click.
 
 Each project has its own list of tasks. The task button in the chat header shows the active task's title (`Tasks` when there is none) with a border and a `▾`; its menu offers `New task` (also in the **Chat** menu) and lists the tasks as `<title> · <phase>`. A task is titled after your first message, and after the plan's goal once there is a plan. `New task` does nothing while the current task is still empty, and you cannot switch tasks while Claude is working.
 

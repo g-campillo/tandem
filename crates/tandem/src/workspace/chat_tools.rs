@@ -1,19 +1,20 @@
 //! Claude's side of the chat timeline: the gutter with each row's status dot and the
 //! lines that join the rows, and how a tool call is drawn: its summary line, its code card
-//! (a command, a diff, a written file or JSON, coloured by its grammar), its folded output
-//! and the calls a subagent made under it.
+//! (a command, a diff, a written file or JSON, coloured by its grammar), its output and the
+//! calls a subagent made under it. A card longer than a few lines scrolls inside itself.
 use super::chat_timeline::{
-    CodeText, DiffSign, DotState, FoldToggle, Gutter, ItemCache, ToolBody, ToolView, code_text,
-    counted, diff_text, fold, fold_label, nested_gutter, split_runs, todo_mark, tool_view,
+    BLOCK_PAD_X, BLOCK_PAD_Y, CodeText, CopyKey, DiffSign, DotState, Gutter, ItemCache, ToolBody,
+    ToolView, block_max_height, code_text, counted, diff_text, nested_gutter, split_runs,
+    todo_mark, tool_view,
 };
-use super::chat_view::copy_button;
+use super::chat_view::CopiedSide;
 use super::code_view::syntax_runs;
 use super::fonts::FaceStyle as _;
 use super::*;
-use crate::appearance::{Palette, RADIUS_CONTROL, interface_text, palette};
-use crate::scrolling::side_scroll;
+use crate::appearance::{Palette, RADIUS_CONTROL, palette};
+use crate::scrolling::{ScrollBlock, scroll_block};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::Size as ControlSize;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -26,10 +27,6 @@ use tandem_core::chat::{ChatItem, ItemKind};
 const GUTTER: f32 = 16.;
 /// The diameter of a status dot.
 const DOT: f32 = 8.;
-/// Lines shown before the fold: of code (a command, a diff, a written file or JSON), and
-/// of output or an error.
-const CODE_LINES: usize = 12;
-const OUTPUT_LINES: usize = 8;
 
 /// The shown task's tool calls ready to draw, by chat item id.
 pub(super) type ToolCache = ItemCache<Rc<PreparedTool>>;
@@ -289,7 +286,7 @@ impl Workspace {
         Some(prepared)
     }
 
-    /// Opens or folds the lines, hits or subagent calls of the tool call `item_id`.
+    /// Opens or folds the search hits or subagent calls of the tool call `item_id`.
     fn toggle_tool(&mut self, item_id: i64, cx: &mut Context<Self>) {
         if !self.chat.expanded.remove(&item_id) {
             self.chat.expanded.insert(item_id);
@@ -297,9 +294,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A tool call on the timeline: its summary line, then its card, its folded output or
-    /// error, and for a subagent call the calls it made (`nested`, items of `state`) while
-    /// the user has them open.
+    /// A tool call on the timeline: its summary line, then its card, its output or error,
+    /// and for a subagent call the calls it made (`nested`, items of `state`) while the user
+    /// has them open.
     pub(super) fn tool_content(
         &self,
         state: &ChatState,
@@ -314,18 +311,10 @@ impl Workspace {
         let id = item.id;
         let expanded = self.chat.expanded.contains(&id);
         let legacy = matches!(&item.kind, ItemKind::Activity { detail: None, .. });
-        let disclosure = matches!(tool.view.body, ToolBody::Results(_)) || !nested.is_empty();
-        // Search hits and subagent calls open with the summary line; the rest fold.
-        let folded_output = !matches!(tool.view.body, ToolBody::Results(_));
-        let (shown, toggle) = if folded_output {
-            fold(
-                &[tool.code.len(), tool.output.len()],
-                &[CODE_LINES, OUTPUT_LINES],
-                expanded,
-            )
-        } else {
-            (vec![tool.code.len(), 0], None)
-        };
+        // Search hits and subagent calls open with the summary line; the rest show and
+        // scroll in their cards.
+        let hits = matches!(tool.view.body, ToolBody::Results(_));
+        let disclosure = hits || !nested.is_empty();
         let column = div().v_flex().min_w_0().gap_1().child(self.tool_summary(
             &tool,
             legacy,
@@ -339,34 +328,31 @@ impl Workspace {
             ToolBody::Results(_) if expanded => column.child(self.plain_card(
                 ("chat-tool-hits", id as usize),
                 &tool.output,
-                tool.output.len(),
                 false,
                 p,
             )),
             ToolBody::Command { failed, .. } => {
-                column.child(self.command_card(id, &tool, shown[0], shown[1], *failed, p))
+                column.child(self.command_card(id, &tool, *failed, p))
             }
             _ => column
                 .when(!tool.code.is_empty(), |d| {
                     d.child(self.code_card(
                         ("chat-tool-code", id as usize),
-                        &tool.code[..shown[0]],
+                        &tool.code,
                         matches!(tool.view.body, ToolBody::Diff { .. }),
                         p,
                     ))
                 })
-                .when(folded_output && !tool.output.is_empty(), |d| {
+                .when(!hits && !tool.output.is_empty(), |d| {
                     d.child(self.plain_card(
                         ("chat-tool-error", id as usize),
                         &tool.output,
-                        shown[1],
                         true,
                         p,
                     ))
                 }),
         };
         column
-            .children(toggle.map(|toggle| self.fold_toggle(id, toggle, cx)))
             .when(expanded && !nested.is_empty(), |d| {
                 d.child(div().v_flex().min_w_0().pt_1().children(
                     nested.iter().enumerate().filter_map(|(at, index)| {
@@ -477,7 +463,14 @@ impl Workspace {
             .min_w_0()
             .child(line.flex_1())
             .when_some(tool.copy.clone(), |d, text| {
-                d.child(copy_button(("chat-tool-copy", item_id as usize), text).xsmall())
+                d.child(self.copy_button(
+                    ("chat-tool-copy", item_id as usize),
+                    CopyKey::Tool(item_id),
+                    text,
+                    ControlSize::XSmall,
+                    CopiedSide::Left,
+                    cx,
+                ))
             });
         match disclosure {
             Some(open) => row
@@ -493,8 +486,8 @@ impl Workspace {
         }
     }
 
-    /// A box of code lines in the chat code font, scrolling sideways when wide. In a diff,
-    /// removed lines are tinted red and added ones green, each after its sign.
+    /// A box of code lines in the chat code font. In a diff, removed lines are tinted red
+    /// and added ones green, each after its sign.
     fn code_card(
         &self,
         id: impl Into<ElementId>,
@@ -514,7 +507,7 @@ impl Workspace {
                 .flex()
                 .flex_row()
                 .min_w_full()
-                .px_2()
+                .px(px(BLOCK_PAD_X))
                 .when_some(background, |d, background| d.bg(background))
                 .when(diff, |d| {
                     d.child(
@@ -531,23 +524,19 @@ impl Workspace {
             .child(
                 div()
                     .v_flex()
-                    .flex_none()
-                    .w_auto()
                     .min_w_full()
-                    .py_1()
+                    .py(px(BLOCK_PAD_Y))
                     .whitespace_nowrap()
                     .children(rows),
             )
             .into_any_element()
     }
 
-    /// The first `shown` of `lines` as plain text in the chat code font; tinted red for
-    /// an error.
+    /// `lines` as plain text in the chat code font; tinted red for an error.
     fn plain_card(
         &self,
         id: impl Into<ElementId>,
         lines: &[SharedString],
-        shown: usize,
         error: bool,
         p: Palette,
     ) -> AnyElement {
@@ -560,53 +549,46 @@ impl Workspace {
             .child(
                 div()
                     .v_flex()
-                    .flex_none()
-                    .w_auto()
                     .min_w_full()
-                    .px_2()
-                    .py_1()
+                    .px(px(BLOCK_PAD_X))
+                    .py(px(BLOCK_PAD_Y))
                     .whitespace_nowrap()
-                    .children(lines[..shown.min(lines.len())].iter().cloned()),
+                    .children(lines.iter().cloned()),
             )
             .into_any_element()
     }
 
-    /// A Bash call's card: the first `command_lines` lines of the command after a `$`,
-    /// then the first `output_lines` lines of its output, tinted red when it `failed`.
+    /// A Bash call's card: the command after a `$`, then its output, tinted red when it
+    /// `failed`.
     fn command_card(
         &self,
         item_id: i64,
         tool: &PreparedTool,
-        command_lines: usize,
-        output_lines: usize,
         failed: bool,
         p: Palette,
     ) -> AnyElement {
         let code = &self.look.fonts.chat_code;
-        let commands = tool.code[..command_lines]
-            .iter()
-            .enumerate()
-            .map(|(at, line)| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .min_w_full()
-                    .px_2()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(code.size * 1.2))
-                            .text_color(p.secondary_foreground)
-                            .child(if at == 0 { "$" } else { " " }),
-                    )
-                    .child(StyledText::new(line.text.clone()).with_highlights(line.runs.clone()))
-            });
-        let output = (output_lines > 0).then(|| {
+        let commands = tool.code.iter().enumerate().map(|(at, line)| {
+            div()
+                .flex()
+                .flex_row()
+                .min_w_full()
+                .px(px(BLOCK_PAD_X))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(code.size * 1.2))
+                        .text_color(p.secondary_foreground)
+                        .child(if at == 0 { "$" } else { " " }),
+                )
+                .child(StyledText::new(line.text.clone()).with_highlights(line.runs.clone()))
+        });
+        let output = (!tool.output.is_empty()).then(|| {
             div()
                 .v_flex()
                 .min_w_full()
-                .px_2()
-                .py_1()
+                .px(px(BLOCK_PAD_X))
+                .py(px(BLOCK_PAD_Y))
                 .border_t_1()
                 .border_color(p.border)
                 .text_color(if failed {
@@ -614,29 +596,38 @@ impl Workspace {
                 } else {
                     p.secondary_foreground
                 })
-                .when(failed, |d| d.bg(p.error_surface))
-                .children(tool.output[..output_lines].iter().cloned())
+                .children(tool.output.iter().cloned())
         });
+        // A failed command's output is tinted red. The tint is the box's, so the strips
+        // kept for the scroll bars beside and under the output share it; the command
+        // keeps the content colour.
+        let tinted = failed && output.is_some();
         self.card_frame(("chat-tool-command", item_id as usize), p)
             .when(failed, |d| d.border_color(p.error.alpha(0.4)))
+            .when(tinted, |d| d.bg(p.error_surface))
             .child(
                 div()
                     .v_flex()
-                    .flex_none()
-                    .w_auto()
                     .min_w_full()
                     .whitespace_nowrap()
-                    .child(div().v_flex().min_w_full().py_1().children(commands))
+                    .child(
+                        div()
+                            .v_flex()
+                            .min_w_full()
+                            .py(px(BLOCK_PAD_Y))
+                            .when(tinted, |d| d.bg(p.content))
+                            .children(commands),
+                    )
                     .children(output),
             )
             .into_any_element()
     }
 
     /// The box around a tool call's code or output: the chat code font on the content
-    /// colour, scrolling sideways.
-    fn card_frame(&self, id: impl Into<ElementId>, p: Palette) -> crate::scrolling::SideScroll {
+    /// colour, scrolling inside itself past `BLOCK_LINES` lines or the box's width.
+    fn card_frame(&self, id: impl Into<ElementId>, p: Palette) -> ScrollBlock {
         let code = &self.look.fonts.chat_code;
-        side_scroll(id)
+        scroll_block(id, px(block_max_height(code.line_height())))
             .min_w_0()
             .bg(p.content)
             .border_1()
@@ -645,29 +636,6 @@ impl Workspace {
             .face(code)
             .line_height(px(code.line_height()))
             .text_color(p.foreground)
-    }
-
-    /// The button under folded lines that shows the rest, or folds them again.
-    fn fold_toggle(&self, item_id: i64, toggle: FoldToggle, cx: &mut Context<Self>) -> AnyElement {
-        let label = fold_label(toggle);
-        let p = palette(cx.theme().mode);
-        div()
-            .flex()
-            .flex_row()
-            .child(
-                Button::new(("chat-tool-fold", item_id as usize))
-                    .ghost()
-                    .xsmall()
-                    .accessibility_label(label.clone())
-                    .text_color(p.secondary_foreground)
-                    .icon(match toggle {
-                        FoldToggle::More(_) => Lucide::ChevronDown,
-                        FoldToggle::Less => Lucide::ChevronUp,
-                    })
-                    .child(interface_text(-1., cx).child(label))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(item_id, cx))),
-            )
-            .into_any_element()
     }
 
     /// Claude's todo list: a box per item, done items struck through and the one in

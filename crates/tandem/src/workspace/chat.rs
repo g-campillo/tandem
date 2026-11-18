@@ -1,5 +1,6 @@
 //! The chat panel's state in the workspace and its link to the companion controller.
 use super::chat_logic::{CodeHover, Reveal, SavePlan, TabFacts, reveal_plan, takeover_save_plan};
+use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
 use super::usage_rings::UsageRings;
 use super::*;
@@ -50,8 +51,11 @@ pub(super) struct ChatUi {
     pub tools: RefCell<ToolCache>,
     /// Re-renders the chat once a second while a turn runs, so its time counts up.
     pub ticker: Option<Task<()>>,
-    /// The usage rings beside the composer's Send button.
+    /// The usage rings under the composer's message box.
     pub rings: Entity<UsageRings>,
+    /// The Copy button that shows it just copied, and the timer that ends it.
+    pub copied: CopyConfirmation,
+    pub copied_timer: Option<Task<()>>,
     _composer_events: Subscription,
 }
 
@@ -90,6 +94,8 @@ impl ChatUi {
             tools: RefCell::default(),
             ticker: None,
             rings: cx.new(|_| UsageRings::new()),
+            copied: CopyConfirmation::default(),
+            copied_timer: None,
             _composer_events: events,
         }
     }
@@ -124,6 +130,21 @@ impl Workspace {
             .is_some_and(|state| view::takeover_running(&state))
     }
 
+    /// Shows on the Copy button `key` that it copied, for `COPY_CONFIRMATION`, in place of
+    /// any other button's confirmation.
+    pub(super) fn show_copied(&mut self, key: CopyKey, cx: &mut Context<Self>) {
+        let ticket = self.chat.copied.copied(key);
+        self.chat.copied_timer = Some(cx.spawn(async move |view, cx| {
+            smol::Timer::after(COPY_CONFIRMATION).await;
+            let _ = view.update(cx, |view, cx| {
+                if view.chat.copied.expire(ticket) {
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn chat_command(&self, command: Command) {
         if let Some(companion) = &self.chat.companion {
             companion.send(command);
@@ -144,6 +165,8 @@ impl Workspace {
         self.chat.expanded.clear();
         self.chat.tools.borrow_mut().clear();
         self.chat.ticker = None;
+        self.chat.copied.clear();
+        self.chat.copied_timer = None;
         self.chat.rings.update(cx, |rings, cx| rings.clear(cx));
         let Some(project) = &self.project else {
             return;

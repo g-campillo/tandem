@@ -3,7 +3,8 @@
 //! Appearance, Fonts, Editor, Language tools, About), and each page a column of cards with
 //! one setting per row. The helpers here build the rows and controls the pages share.
 use super::chat_logic::help_languages;
-use super::chat_view::copy_button;
+use super::chat_timeline::CopyKey;
+use super::chat_view::{CopiedSide, copy_control};
 use super::panels::{code_note, note};
 use super::*;
 use crate::appearance::{palette, panel_error, panel_warning};
@@ -472,8 +473,13 @@ pub(super) fn notice_row(
     })
 }
 
-/// The row with the command that signs in to Claude, and a button that copies it.
-fn sign_in_row(command: SharedString) -> SettingItem {
+/// The row with the command that signs in to Claude, and a button that copies it and then
+/// calls `copied`; it shows that it copied while `confirmed`.
+fn sign_in_row(
+    command: SharedString,
+    confirmed: bool,
+    copied: impl Fn(&mut App) + Clone + 'static,
+) -> SettingItem {
     const TITLE: &str = "Sign-in command";
     let shown = [TITLE.into(), command.clone()];
     searchable_row(shown, ACCOUNT_KEYWORDS, move |options, _, cx| {
@@ -485,7 +491,23 @@ fn sign_in_row(command: SharedString) -> SettingItem {
                     .mt_1()
                     .into_any_element(),
             ),
-            Some(copy_button("copy-sign-in", command.to_string()).into_any_element()),
+            Some(
+                copy_control(
+                    "copy-sign-in",
+                    command.to_string(),
+                    confirmed,
+                    gpui_kit::component::Size::Small,
+                    // At the row's end, or at its start when the row is stacked.
+                    if options.layout().is_horizontal() {
+                        CopiedSide::Left
+                    } else {
+                        CopiedSide::Right
+                    },
+                    copied.clone(),
+                    cx,
+                )
+                .into_any_element(),
+            ),
         )
     })
 }
@@ -641,7 +663,15 @@ impl Workspace {
             .and_then(|notice| notice.command)
             .map(SharedString::from)
         {
-            account_items.push(sign_in_row(command));
+            let copy_weak = weak.clone();
+            account_items.push(sign_in_row(
+                command,
+                self.chat.copied.shows(&CopyKey::SettingsSignIn),
+                move |cx| {
+                    let _ = copy_weak
+                        .update(cx, |view, cx| view.show_copied(CopyKey::SettingsSignIn, cx));
+                },
+            ));
         }
 
         let setup_weak = weak.clone();
@@ -866,7 +896,7 @@ mod tests {
 
     #[test]
     fn the_sign_in_command_row_is_found_by_its_title_and_the_command() {
-        let item = sign_in_row("claude auth login".into());
+        let item = sign_in_row("claude auth login".into(), false, |_| {});
         assert!(found(&item, "sign-in command"));
         assert!(found(&item, "auth login"));
         assert!(found(&item, "account"));
