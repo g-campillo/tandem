@@ -256,41 +256,100 @@ fn nested_rows_are_joined_by_lines_without_a_header() {
 }
 
 #[test]
-fn fold_shows_the_first_lines_until_expanded() {
-    // Short enough: everything, no toggle.
-    assert_eq!(fold(&[5], &[8], false), (vec![5], None));
-    // One line over the limit is shown rather than hidden behind a toggle.
-    assert_eq!(fold(&[9], &[8], false), (vec![9], None));
-    assert_eq!(
-        fold(&[20], &[8], false),
-        (vec![8], Some(FoldToggle::More(12)))
-    );
-    assert_eq!(fold(&[20], &[8], true), (vec![20], Some(FoldToggle::Less)));
-    assert_eq!(fold(&[9], &[8], true), (vec![9], None));
+fn a_block_is_as_tall_as_its_most_lines_with_its_padding_and_border() {
+    // 16 lines of 18 px, 4 px of padding above and below and a 1 px border.
+    assert_eq!(BLOCK_LINES, 16);
+    assert_eq!(block_max_height(18.), 16. * 18. + 8. + 2.);
+    assert_eq!(block_max_height(21.), 16. * 21. + 8. + 2.);
 }
 
 #[test]
-fn fold_counts_the_hidden_lines_of_every_part() {
-    assert_eq!(
-        fold(&[2, 30], &[12, 8], false),
-        (vec![2, 8], Some(FoldToggle::More(22)))
-    );
-    assert_eq!(
-        fold(&[20, 30], &[12, 8], false),
-        (vec![12, 8], Some(FoldToggle::More(30)))
-    );
-    assert_eq!(
-        fold(&[20, 3], &[12, 8], true),
-        (vec![20, 3], Some(FoldToggle::Less))
-    );
-    assert_eq!(fold(&[], &[], false), (vec![], None));
+fn a_copy_is_confirmed_on_the_button_that_copied_only() {
+    let mut confirmation = CopyConfirmation::default();
+    assert!(!confirmation.shows(&CopyKey::Tool(7)));
+    confirmation.copied(CopyKey::Tool(7));
+    assert!(confirmation.shows(&CopyKey::Tool(7)));
+    assert!(!confirmation.shows(&CopyKey::Tool(8)));
+    assert!(!confirmation.shows(&CopyKey::SignIn));
+    assert_eq!(confirmation.shown(), Some(&CopyKey::Tool(7)));
 }
 
 #[test]
-fn fold_labels_read_plainly() {
-    assert_eq!(fold_label(FoldToggle::More(1)), "Show 1 more line");
-    assert_eq!(fold_label(FoldToggle::More(12)), "Show 12 more lines");
-    assert_eq!(fold_label(FoldToggle::Less), "Show less");
+fn a_confirmation_ends_when_its_time_runs_out() {
+    let mut confirmation = CopyConfirmation::default();
+    let ticket = confirmation.copied(CopyKey::SignIn);
+    assert!(confirmation.expire(ticket));
+    assert!(!confirmation.shows(&CopyKey::SignIn));
+    // Nothing left to end: the chat need not redraw.
+    assert!(!confirmation.expire(ticket));
+}
+
+#[test]
+fn a_later_copy_takes_over_and_outlasts_the_earlier_timer() {
+    let mut confirmation = CopyConfirmation::default();
+    let first = confirmation.copied(CopyKey::Step(0));
+    let second = confirmation.copied(CopyKey::Tool(3));
+    assert!(!confirmation.shows(&CopyKey::Step(0)));
+    // The first click's timer ends nothing.
+    assert!(!confirmation.expire(first));
+    assert!(confirmation.shows(&CopyKey::Tool(3)));
+    assert!(confirmation.expire(second));
+    assert_eq!(confirmation.shown(), None);
+}
+
+#[test]
+fn copying_again_with_the_same_button_starts_its_time_again() {
+    let mut confirmation = CopyConfirmation::default();
+    let block = || CopyKey::Block {
+        view: "chat-text-4".into(),
+        offset: 12,
+    };
+    let first = confirmation.copied(block());
+    let again = confirmation.copied(block());
+    assert!(!confirmation.expire(first));
+    assert!(confirmation.shows(&block()));
+    assert!(confirmation.expire(again));
+}
+
+#[test]
+fn code_blocks_of_different_replies_are_told_apart() {
+    let mut confirmation = CopyConfirmation::default();
+    confirmation.copied(CopyKey::Block {
+        view: "chat-text-4".into(),
+        offset: 12,
+    });
+    assert!(!confirmation.shows(&CopyKey::Block {
+        view: "chat-text-5".into(),
+        offset: 12,
+    }));
+    assert!(!confirmation.shows(&CopyKey::Block {
+        view: "chat-text-4".into(),
+        offset: 80,
+    }));
+}
+
+#[test]
+fn clearing_ends_any_confirmation() {
+    let mut confirmation = CopyConfirmation::default();
+    let ticket = confirmation.copied(CopyKey::Tool(1));
+    confirmation.clear();
+    assert_eq!(confirmation.shown(), None);
+    assert!(!confirmation.expire(ticket));
+}
+
+#[test]
+fn a_confirmation_shows_for_about_a_second() {
+    assert!(COPY_CONFIRMATION >= Duration::from_secs(1));
+    assert!(COPY_CONFIRMATION <= Duration::from_millis(1500));
+}
+
+#[test]
+fn a_fence_label_is_its_language_when_it_names_one() {
+    assert_eq!(fence_label(Some("sh")).as_deref(), Some("sh"));
+    assert_eq!(fence_label(Some(" rust ")).as_deref(), Some("rust"));
+    assert_eq!(fence_label(Some("")), None);
+    assert_eq!(fence_label(Some("   ")), None);
+    assert_eq!(fence_label(None), None);
 }
 
 fn lines(diff: &[DiffLine]) -> Vec<String> {
