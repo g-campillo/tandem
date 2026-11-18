@@ -1,13 +1,14 @@
-//! Application-owned semantic colors, reapplied after the toolkit loads a mode.
+//! Application-owned semantic colors and fonts, reapplied after the toolkit loads a mode.
+use crate::workspace::fonts::{Face, FaceStyle, Fonts};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::{Icon, Selectable, Sizable, StyledExt, Theme, ThemeMode, ThemeTokens};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, BoxShadow, Div, Hsla, IntoElement, ParentElement, SharedString, Subscription, Window, div,
-    point, rgb,
+    App, BoxShadow, Div, Global, Hsla, IntoElement, ParentElement, SharedString, Subscription,
+    Window, div, point, rgb,
 };
 use gpui_kit::{FontWeight, Styled, px};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Pane widths include their separators. Keep the editor and terminal on the
 /// same available-width calculation as the visible navigation panes.
@@ -47,34 +48,43 @@ impl WorkspaceGeometry {
     }
 }
 
-/// Toolkit buttons retain their keyboard/accessibility behavior; a child label
-/// lets chrome use 13px type independently of the toolkit's 16px spacing basis.
-pub fn compact_button(button: Button, label: impl Into<SharedString>) -> Button {
-    let label = label.into();
-    button
-        .small()
-        .h(px(28.))
-        .rounded(px(RADIUS_CONTROL))
-        .font_family(".SystemUIFont")
-        .accessibility_label(label.clone())
-        .child(div().text_size(px(13.)).child(label))
+/// Text in the interface face, `delta` pixels larger than the interface size (smaller when
+/// negative).
+pub fn interface_text(delta: f32, cx: &App) -> Div {
+    let face = &ui_fonts(cx).interface;
+    div().face_sized(face, face.size + delta)
 }
 
-/// A clickable item of the status bar: 20 px high with 12 px text.
-pub fn status_item(button: Button, label: impl Into<SharedString>) -> Button {
+/// Toolkit buttons retain their keyboard/accessibility behavior; a child label
+/// in the interface face keeps chrome type independent of the toolkit's spacing basis.
+pub fn compact_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
     let label = label.into();
+    let size = ui_fonts(cx).interface.size;
+    button
+        .small()
+        .h(px((size + 15.).max(28.)))
+        .rounded(px(RADIUS_CONTROL))
+        .accessibility_label(label.clone())
+        .child(interface_text(0., cx).child(label))
+}
+
+/// A clickable item of the status bar: 20 px high with text one pixel smaller than the
+/// interface's.
+pub fn status_item(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
+    let label = label.into();
+    let size = ui_fonts(cx).interface.size;
     button
         .ghost()
         .xsmall()
-        .h(px(20.))
+        .h(px((size + 7.).max(20.)))
         .px_1()
         .rounded(px(4.))
         .accessibility_label(label.clone())
-        .child(div().text_size(px(12.)).child(label))
+        .child(interface_text(-1., cx).child(label))
 }
 
 /// Long paths stay visible and retain their complete accessible name.
-pub fn path_button(button: Button, label: impl Into<SharedString>) -> Button {
+pub fn path_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
     let label = label.into();
     button
         .small()
@@ -87,28 +97,26 @@ pub fn path_button(button: Button, label: impl Into<SharedString>) -> Button {
         .rounded(px(RADIUS_CONTROL))
         .accessibility_label(label.clone())
         .child(
-            div()
+            interface_text(0., cx)
                 .w_full()
                 .min_w_0()
                 .whitespace_normal()
-                .text_size(px(13.))
                 .child(label),
         )
 }
 
 /// One row of the file tree: a single line that is cut off with an ellipsis, in the
-/// explorer's font, behind its icons.
+/// explorer's `face`, behind its icons.
 pub fn tree_button(
     button: Button,
     icons: Vec<Icon>,
     label: impl Into<SharedString>,
-    family: SharedString,
-    size: f32,
+    face: &Face,
 ) -> Button {
     let label = label.into();
     button
         .small()
-        .h(px((size * 1.7).round().max(22.)))
+        .h(px((face.size * 1.7).round().max(22.)))
         .w_full()
         .min_w_0()
         .justify_start()
@@ -122,19 +130,12 @@ pub fn tree_button(
                 .w_full()
                 .min_w_0()
                 .children(icons.into_iter().map(|icon| icon.xsmall()))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(family)
-                        .text_size(px(size))
-                        .child(label),
-                ),
+                .child(div().min_w_0().truncate().face(face).child(label)),
         )
 }
 
 /// Content-sized actions wrap their label within a narrow utility viewport.
-pub fn wrapping_button(button: Button, label: impl Into<SharedString>) -> Button {
+pub fn wrapping_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
     let label = label.into();
     button
         .small()
@@ -146,43 +147,42 @@ pub fn wrapping_button(button: Button, label: impl Into<SharedString>) -> Button
         .rounded(px(RADIUS_CONTROL))
         .accessibility_label(label.clone())
         .child(
-            div()
+            interface_text(0., cx)
                 .min_w_0()
                 .whitespace_normal()
-                .text_size(px(13.))
                 .child(label),
         )
 }
 
-/// Shared utility-panel typography and spacing. Content stays opaque beneath
-/// the independently tinted navigation header.
+/// Shared utility-panel typography and spacing: prose one pixel larger than the
+/// interface's. Content stays opaque beneath the independently tinted navigation header.
 pub fn panel_body(cx: &App) -> Div {
     let p = palette(Theme::global(cx).mode);
-    div()
+    let size = ui_fonts(cx).interface.size + 1.;
+    interface_text(1., cx)
         .flex()
         .flex_col()
         .w_full()
         .min_w_0()
         .flex_shrink_0()
         .gap_3()
-        .text_size(px(14.))
-        .line_height(px(20.))
+        .line_height(px((size * 1.43).round()))
         .text_color(p.foreground)
         .whitespace_normal()
 }
 
-pub fn panel_heading(content: impl IntoElement) -> Div {
-    div()
+/// A panel's heading: three pixels larger than the interface's text.
+pub fn panel_heading(content: impl IntoElement, cx: &App) -> Div {
+    interface_text(3., cx)
         .min_w_0()
-        .text_size(px(16.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(content)
 }
 
+/// Secondary text of a panel: one pixel smaller than the interface's.
 pub fn panel_metadata(content: impl IntoElement, cx: &App) -> Div {
-    div()
+    interface_text(-1., cx)
         .min_w_0()
-        .text_size(px(12.))
         .text_color(palette(Theme::global(cx).mode).secondary_foreground)
         .child(content)
 }
@@ -207,15 +207,17 @@ pub fn panel_error(content: impl IntoElement, cx: &App) -> Div {
         .child(content)
 }
 
-/// Code and paths retain their exact text and can be scrolled horizontally.
+/// Code and paths retain their exact text and can be scrolled horizontally. They are in
+/// the code default's family and features, one pixel smaller than the interface's text.
 pub fn panel_code<T: Styled>(element: T, cx: &App) -> T {
+    let fonts = ui_fonts(cx);
+    let size = fonts.interface.size - 1.;
     solid_section(element, cx)
         .bg(palette(Theme::global(cx).mode).content)
         .min_w_0()
         .p_3()
-        .font_family(Theme::global(cx).mono_font_family.clone())
-        .text_size(px(12.))
-        .line_height(px(18.))
+        .face_sized(&fonts.code, size)
+        .line_height(px((size * 1.5).round()))
         .text_color(palette(Theme::global(cx).mode).foreground)
 }
 
@@ -279,6 +281,8 @@ pub struct Palette {
     pub accent_foreground: Hsla,
     pub selected: Hsla,
     pub selected_foreground: Hsla,
+    /// The background of selected text: stronger than `selected` so it shows on `content`.
+    pub selection: Hsla,
     pub error: Hsla,
     pub error_surface: Hsla,
     pub warning: Hsla,
@@ -304,6 +308,7 @@ pub fn palette(mode: ThemeMode) -> Palette {
             accent_foreground: rgb(0x111111).into(),
             selected: rgb(0x2E2E2E).into(),
             selected_foreground: rgb(0xFFFFFF).into(),
+            selection: rgb(0x3D3D3D).into(),
             error: rgb(0xFF9AA7).into(),
             error_surface: rgb(0x3B262C).into(),
             warning: rgb(0xF1C36B).into(),
@@ -329,6 +334,7 @@ pub fn palette(mode: ThemeMode) -> Palette {
             accent_foreground: rgb(0xFFFFFF).into(),
             selected: rgb(0xE8E8E8).into(),
             selected_foreground: rgb(0x111111).into(),
+            selection: rgb(0xD4D4D4).into(),
             error: rgb(0xB42332).into(),
             error_surface: rgb(0xFBECEF).into(),
             warning: rgb(0x805400).into(),
@@ -349,30 +355,47 @@ pub fn install(window: &mut Window, cx: &mut App) -> Subscription {
     window.observe_window_appearance(apply)
 }
 
-/// The family of the editor's font. The toolkit draws its own code in it too.
-struct CodeFont(SharedString);
+/// The fonts on screen, for everything that draws text.
+struct UiFonts(Fonts);
 
-impl gpui_kit::Global for CodeFont {}
+impl Global for UiFonts {}
 
-/// Makes `family` the code font of everything the toolkit draws.
-pub fn set_code_font(cx: &mut App, family: SharedString) {
-    cx.set_global(CodeFont(family));
+/// The fonts before `set_fonts` is first called.
+static DEFAULT_FONTS: LazyLock<Fonts> = LazyLock::new(Fonts::default);
+
+/// The fonts on screen: what `set_fonts` last set, or the default fonts before that.
+pub fn ui_fonts(cx: &App) -> &Fonts {
+    cx.try_global::<UiFonts>()
+        .map_or(&*DEFAULT_FONTS, |fonts| &fonts.0)
+}
+
+/// Makes `fonts` the fonts of everything Tandem and the toolkit draw.
+pub fn set_fonts(cx: &mut App, fonts: &Fonts) {
+    cx.set_global(UiFonts(fonts.clone()));
     apply_palette(cx);
 }
 
 fn apply_palette(cx: &mut App) {
-    let code_font = cx.try_global::<CodeFont>().map(|font| font.0.clone());
+    let fonts = ui_fonts(cx).clone();
     Theme::update(cx, |theme| {
         project(theme);
-        project_code_font(theme, code_font);
+        project_fonts(theme, &fonts);
     });
 }
 
-/// Pure: the theme's code font becomes `family`, when there is one.
-fn project_code_font(theme: &mut Theme, family: Option<SharedString>) {
-    if let Some(family) = family {
-        theme.mono_font_family = family;
-    }
+/// The toolkit's base size (its rem) for an interface font of `size` pixels: 16 at the
+/// default 13, so the toolkit's own text (menus, tooltips, lists, dialogs) and spacing
+/// scale with the interface font.
+fn rem_size(size: f32) -> f32 {
+    size * 16. / 13.
+}
+
+/// Pure: the toolkit draws its text in the interface font and its code in the code default.
+fn project_fonts(theme: &mut Theme, fonts: &Fonts) {
+    theme.font_family = fonts.interface.family.clone();
+    theme.font_size = px(rem_size(fonts.interface.size));
+    theme.mono_font_family = fonts.code.family.clone();
+    theme.mono_font_size = px(fonts.code.size);
 }
 
 impl Palette {
@@ -403,11 +426,10 @@ impl Palette {
 }
 
 /// Pure presentation projection; production always invokes it via Theme::update
-/// after sync_system_appearance has loaded that mode's toolkit/syntax theme.
+/// after sync_system_appearance has loaded that mode's toolkit/syntax theme. The fonts
+/// are `project_fonts`'.
 fn project(theme: &mut Theme) {
     let p = palette(theme.mode);
-    theme.font_family = ".SystemUIFont".into();
-    theme.font_size = px(16.);
     theme.radius = px(RADIUS_CONTROL);
     theme.radius_lg = px(RADIUS_CARD);
     theme.focus_ring = true;
@@ -428,7 +450,7 @@ fn project(theme: &mut Theme) {
     theme.muted_foreground = p.secondary_foreground;
     theme.accent = p.selected;
     theme.accent_foreground = p.selected_foreground;
-    theme.selection = p.selected;
+    theme.selection = p.selection;
     theme.primary = p.accent;
     theme.primary_hover = p.accent_hover();
     theme.primary_active = p.accent_pressed();

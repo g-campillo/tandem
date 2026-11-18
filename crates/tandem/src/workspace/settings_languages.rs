@@ -89,7 +89,7 @@ impl Workspace {
         let block = panel_body(cx)
             .id(SharedString::from(format!("language-tools-{key}")))
             .child(
-                panel_heading(note(label))
+                panel_heading(note(label), cx)
                     .mt_3()
                     .pt_3()
                     .border_t_1()
@@ -140,6 +140,7 @@ impl Workspace {
                     } else {
                         format!("Trust Project & Enable {label}")
                     },
+                    cx,
                 )
                 .disabled(self.loading || self.dev.discovering)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -160,6 +161,7 @@ impl Workspace {
                     path_button(
                         Button::new(SharedString::from(format!("restart-{key}"))),
                         format!("Restart {label} Tools"),
+                        cx,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.restart_kind(kind, cx))),
                 )

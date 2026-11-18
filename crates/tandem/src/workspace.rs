@@ -6,7 +6,7 @@ mod chrome;
 mod chrome_logic;
 mod code_view;
 pub mod commands;
-mod fonts;
+pub(crate) mod fonts;
 mod hover;
 mod ide;
 mod look;
@@ -22,8 +22,8 @@ mod tools;
 mod view;
 use chat::ChatUi;
 use chat_logic::{BottomTab, line_count_label, next_bottom};
-use fonts::FontPane;
-use look::{FontChange, LookUi};
+use fonts::FontArea;
+use look::{AreaFieldChange, FontChange, LookUi};
 use panes::PaneUi;
 pub use panes::SwapPanes;
 use settings::SettingsUi;
@@ -403,7 +403,7 @@ impl Workspace {
                 .active
                 .and_then(|i| self.tabs.get(i))
                 .map(|t| t.document.path.clone()),
-            font_size: self.look.prefs.fonts.editor.size,
+            font_size: self.look.fonts.editor.size,
             sequence: self.generation,
         })
     }
@@ -1236,10 +1236,12 @@ impl Workspace {
         self.bottom = next_bottom(self.bottom, BottomTab::Terminal);
         cx.notify();
     }
-    /// ⌘= and ⌘−: the editor's font size, for every project.
+    /// ⌘= and ⌘−: the editor's own font size, for every project.
     fn zoom(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let size = tandem_core::appearance::zoomed(self.look.prefs.fonts.editor.size, delta);
-        self.change_font(FontChange::Size(FontPane::Editor, size), window, cx);
+        let size = tandem_core::appearance::zoomed(self.look.fonts.editor.size, delta);
+        let field = AreaFieldChange::Size(Some(size));
+        let area = FontArea::Editor;
+        self.change_font(FontChange::Area { area, field }, window, cx);
     }
     fn navigation(&self, cx: &App) -> Vec<(String, String, usize, bool)> {
         let query = self.query.read(cx).text().to_string().to_lowercase();

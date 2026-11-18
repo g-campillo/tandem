@@ -1,6 +1,8 @@
 use super::{
-    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, palette, project, project_code_font,
+    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, palette, project, project_fonts,
+    rem_size,
 };
+use crate::workspace::fonts::Fonts;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{Hsla, Rgba, WindowAppearance, px, rgb};
@@ -76,12 +78,7 @@ fn assert_projection(theme: &Theme, mode: ThemeMode) {
     assert_eq!(theme.primary_foreground, p.accent_foreground);
     assert_eq!(theme.radius, px(8.));
     assert_eq!(theme.radius_lg, px(12.));
-    assert_eq!(
-        theme.font_size,
-        px(16.),
-        "spacing keeps the toolkit rem basis"
-    );
-    assert_eq!(theme.font_family.as_ref(), ".SystemUIFont");
+    assert_eq!(theme.selection, p.selection);
     assert_eq!(theme.tokens.background.color, theme.background);
     assert_eq!(theme.tokens.background.background, p.content.into());
     assert_eq!(theme.tokens.button_primary.color, p.accent);
@@ -158,23 +155,70 @@ fn appearance_reapplies_after_each_toolkit_mode_reload() {
 }
 
 #[test]
-fn appearance_code_font_follows_the_editor_font() {
+fn appearance_default_fonts_keep_the_toolkits_16_px_rem_and_draw_code_in_fira_code() {
     let mut theme = Theme::default();
     reload(&mut theme, ThemeMode::Dark);
     project(&mut theme);
-    let toolkit_code_font = theme.mono_font_family.clone();
-    project_code_font(&mut theme, None);
+    project_fonts(&mut theme, &Fonts::default());
     assert_eq!(
-        theme.mono_font_family, toolkit_code_font,
-        "without an editor font the toolkit's code font stays"
+        theme.font_size,
+        px(16.),
+        "spacing keeps the toolkit rem basis"
     );
-    project_code_font(&mut theme, Some("FiraCode Nerd Font".into()));
+    assert_eq!(theme.font_family.as_ref(), ".SystemUIFont");
     assert_eq!(theme.mono_font_family.as_ref(), "FiraCode Nerd Font");
+    assert_eq!(theme.mono_font_size, px(13.));
+}
+
+#[test]
+fn appearance_toolkit_text_follows_the_interface_font_and_code_the_code_default() {
+    let mut fonts = Fonts::default();
+    fonts.interface.family = "Helvetica".into();
+    fonts.interface.size = 15.;
+    fonts.editor.family = "Courier".into();
+    fonts.code.family = "Menlo".into();
+    fonts.code.size = 12.;
+    let mut theme = Theme::default();
+    reload(&mut theme, ThemeMode::Light);
+    project(&mut theme);
+    project_fonts(&mut theme, &fonts);
+    assert_eq!(theme.font_family.as_ref(), "Helvetica");
+    assert_eq!(theme.font_size, px(15. * 16. / 13.));
     assert_eq!(
-        theme.font_family.as_ref(),
-        ".SystemUIFont",
-        "the interface font is not the code font"
+        theme.mono_font_family.as_ref(),
+        "Menlo",
+        "the toolkit's code is the code default, not one area's font"
     );
+    assert_eq!(theme.mono_font_size, px(12.));
+}
+
+#[test]
+fn appearance_rem_scales_with_the_interface_size() {
+    assert_eq!(rem_size(13.), 16.);
+    assert_eq!(rem_size(26.), 32.);
+    assert!(rem_size(10.) < rem_size(13.));
+    assert!(rem_size(14.) > 16.);
+}
+
+#[test]
+fn appearance_selected_text_stands_out_from_the_content_and_stays_readable() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let p = palette(mode);
+        let selection = contrast(p.selection, p.content);
+        assert!(
+            selection >= 1.4,
+            "{mode:?} selection on content: {selection:.2}:1"
+        );
+        assert!(
+            selection > contrast(p.selected, p.content) + 0.2,
+            "{mode:?} selection is stronger than a selected row"
+        );
+        assert!(
+            contrast(p.selection, p.hover()) >= 1.25,
+            "{mode:?} on the active line"
+        );
+        assert_contrast(p.foreground, p.selection, 4.5, "selected text");
+    }
 }
 
 fn composite(foreground: Hsla, background: Hsla) -> Hsla {
@@ -354,6 +398,7 @@ fn appearance_palette_is_grey_apart_from_the_status_colours() {
             (p.accent_foreground, "accent foreground"),
             (p.selected, "selected"),
             (p.selected_foreground, "selected foreground"),
+            (p.selection, "selection"),
             (p.hover(), "hover"),
             (p.pressed(), "pressed"),
             (p.accent_hover(), "accent hover"),
