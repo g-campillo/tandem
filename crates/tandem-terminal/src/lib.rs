@@ -681,7 +681,6 @@ impl Render for TerminalView {
                     .flex_shrink_0()
                     .gap_1()
                     .mb_1()
-                    .font_family(".SystemUIFont")
                     .child(
                         Button::new("terminal-interrupt")
                             .icon(IconName::Square)

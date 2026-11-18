@@ -4,8 +4,8 @@ use super::fonts::{FontArea, Fonts};
 use super::*;
 use crate::native_window;
 use tandem_core::appearance::{
-    AppearancePrefs, AreaFont, BLUR_MAX, FontPrefs, OPACITY, blur_radius, family_of_label,
-    font_label, window_alpha,
+    AppearancePrefs, AreaFont, BLUR_MAX, FONT_SIZE, FontPrefs, OPACITY, blur_radius,
+    family_of_label, font_label, window_alpha,
 };
 
 /// How the blur behind the window is drawn.
@@ -53,6 +53,17 @@ pub(super) fn window_background(backend: BlurBackend, blur: u8) -> WindowBackgro
     match backend {
         BlurBackend::BuiltIn if blur > 0 => WindowBackgroundAppearance::Blurred,
         _ => WindowBackgroundAppearance::Transparent,
+    }
+}
+
+/// The terminal area of `fonts` as the terminal view takes it: its family, size and
+/// ligature features.
+fn terminal_font(fonts: &Fonts) -> tandem_terminal::TerminalFont {
+    let face = &fonts.terminal;
+    tandem_terminal::TerminalFont {
+        family: face.family.clone(),
+        size: face.size,
+        features: face.features.clone(),
     }
 }
 
@@ -144,6 +155,41 @@ pub(super) fn font_size_label(size: f32) -> String {
     format!("{size:.0} px")
 }
 
+/// The sizes a font can have: every whole pixel from 10 to 30.
+fn font_sizes() -> impl Iterator<Item = f32> {
+    (FONT_SIZE.0 as u8..=FONT_SIZE.1 as u8).map(f32::from)
+}
+
+/// The entries of a default font's size menu: every size, as (size, label).
+pub(super) fn default_size_choices() -> Vec<(f32, String)> {
+    font_sizes()
+        .map(|size| (size, font_size_label(size)))
+        .collect()
+}
+
+/// The entries of an area's size menu, as (own size, label): "Default (13 px)", which
+/// follows the default of `default` pixels, then every size.
+pub(super) fn area_size_choices(default: f32) -> Vec<(Option<f32>, String)> {
+    std::iter::once((None, format!("Default ({})", font_size_label(default))))
+        .chain(font_sizes().map(|size| (Some(size), font_size_label(size))))
+        .collect()
+}
+
+/// "On" or "Off".
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+/// The entries of an area's ligatures menu, as (own setting, label): "Default (On)",
+/// which follows the default's `default` setting, then On and Off.
+pub(super) fn area_ligature_choices(default: bool) -> [(Option<bool>, String); 3] {
+    [
+        (None, format!("Default ({})", on_off(default))),
+        (Some(true), on_off(true).to_owned()),
+        (Some(false), on_off(false).to_owned()),
+    ]
+}
+
 /// The opacity as Settings shows it: `80%`.
 pub(super) fn opacity_label(opacity: u8) -> String {
     format!("{opacity}%")
@@ -207,7 +253,8 @@ impl Workspace {
     /// Resolves the saved fonts against the installed families and puts them on screen.
     /// The panes read `self.look.fonts` when they are drawn and everything else
     /// `appearance::ui_fonts`; the toolkit draws its own text in the interface font and its
-    /// own code (hover signatures, Markdown code, the diff view) in the code default.
+    /// own code in the code default. The editor, the diff view and the cards over the
+    /// editor (completion, signature help, hover, rename) set the editor's font themselves.
     pub(super) fn apply_fonts(&mut self, cx: &mut Context<Self>) {
         self.look.fonts = Fonts::resolve(&self.look.prefs.fonts, &self.look.installed);
         crate::appearance::set_fonts(cx, &self.look.fonts);
@@ -238,12 +285,7 @@ impl Workspace {
 
     /// The terminal's font as the terminal view takes it.
     pub(super) fn terminal_font(&self) -> tandem_terminal::TerminalFont {
-        let face = &self.look.fonts.terminal;
-        tandem_terminal::TerminalFont {
-            family: face.family.clone(),
-            size: face.size,
-            features: face.features.clone(),
-        }
+        terminal_font(&self.look.fonts)
     }
 
     /// Writes the appearance to the store when it differs from what the store holds. A
@@ -272,15 +314,38 @@ impl Workspace {
 mod tests {
     use super::{
         AreaFieldChange, BlurBackend, FieldChange, FontChange, area_family_entry,
-        area_family_of_entry, blur_label, default_entry, font_size_label, opacity_label,
-        window_background, with_font_change,
+        area_family_of_entry, area_ligature_choices, area_size_choices, blur_label, default_entry,
+        default_size_choices, font_size_label, opacity_label, terminal_font, window_background,
+        with_font_change,
     };
-    use crate::workspace::fonts::FontArea;
+    use crate::workspace::fonts::{FontArea, Fonts, features};
     use gpui_kit::WindowBackgroundAppearance;
     use tandem_core::appearance::{AppearancePrefs, AreaFont, DefaultFont, SYSTEM_FONT};
 
     fn area(area: FontArea, field: AreaFieldChange) -> FontChange {
         FontChange::Area { area, field }
+    }
+
+    #[test]
+    fn the_terminal_takes_its_areas_family_size_and_ligature_setting() {
+        let installed = ["FiraCode Nerd Font".to_owned(), "Menlo".to_owned()];
+        let prefs = with_font_change(
+            &AppearancePrefs::default(),
+            area(FontArea::Terminal, AreaFieldChange::Ligatures(Some(false))),
+        );
+        let prefs = with_font_change(
+            &prefs,
+            area(FontArea::Terminal, AreaFieldChange::Size(Some(15.))),
+        );
+        let font = terminal_font(&Fonts::resolve(&prefs.fonts, &installed));
+        assert_eq!(font.family.as_ref(), "FiraCode Nerd Font");
+        assert_eq!(font.size, 15.);
+        assert_eq!(font.features, features(false));
+        let font = terminal_font(&Fonts::resolve(
+            &AppearancePrefs::default().fonts,
+            &installed,
+        ));
+        assert_eq!(font.features, features(true));
     }
 
     #[test]
@@ -459,6 +524,37 @@ mod tests {
         assert_eq!(font_size_label(14.), "14 px");
         assert_eq!(font_size_label(10.), "10 px");
         assert_eq!(font_size_label(30.), "30 px");
+    }
+
+    #[test]
+    fn an_areas_size_menu_starts_with_its_default_then_lists_every_whole_size() {
+        let choices = area_size_choices(14.);
+        assert_eq!(choices.len(), 22);
+        assert_eq!(choices[0], (None, "Default (14 px)".to_owned()));
+        assert_eq!(choices[1], (Some(10.), "10 px".to_owned()));
+        assert_eq!(choices[4], (Some(13.), "13 px".to_owned()));
+        assert_eq!(choices[21], (Some(30.), "30 px".to_owned()));
+    }
+
+    #[test]
+    fn a_defaults_size_menu_lists_every_whole_size() {
+        let choices = default_size_choices();
+        assert_eq!(choices.len(), 21);
+        assert_eq!(choices[0], (10., "10 px".to_owned()));
+        assert_eq!(choices[20], (30., "30 px".to_owned()));
+    }
+
+    #[test]
+    fn an_areas_ligatures_menu_offers_its_default_then_on_and_off() {
+        assert_eq!(
+            area_ligature_choices(true),
+            [
+                (None, "Default (On)".to_owned()),
+                (Some(true), "On".to_owned()),
+                (Some(false), "Off".to_owned()),
+            ]
+        );
+        assert_eq!(area_ligature_choices(false)[0].1, "Default (Off)");
     }
 
     #[test]

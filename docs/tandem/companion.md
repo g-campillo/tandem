@@ -118,7 +118,7 @@ A finished task shows `Task complete.`, and the task menu lists it as `<title> �
 
 ## Help levels
 
-Every guided step uses one of three help levels. The level is saved per language, and the step card's `Help: <level> ▾` button or Settings (⌘,) → **Help level per language** changes it. The default is Beginner.
+Every guided step uses one of three help levels. The level is saved per language, and the step card's `Help: <level> ▾` button or Settings (⌘,) → **Claude** → **Help level** changes it. The default is Beginner.
 
 | Level | File step | Command step |
 | --- | --- | --- |

@@ -35,9 +35,14 @@ pub trait FaceStyle: Styled + Sized {
 
     /// Draws the element's text in `face`'s family and features at `size` pixels.
     fn face_sized(self, face: &Face, size: f32) -> Self {
+        self.face_family(face).text_size(px(size))
+    }
+
+    /// Draws the element's text in `face`'s family and features, leaving its size to the
+    /// toolkit: for toolkit parts whose sizes follow the rem, like dialogs and tooltips.
+    fn face_family(self, face: &Face) -> Self {
         self.font_family(face.family.clone())
             .font_features(face.features.clone())
-            .text_size(px(size))
     }
 }
 
@@ -409,5 +414,15 @@ mod tests {
             element.style().text.font_size,
             Some(AbsoluteLength::Pixels(px(11.)))
         );
+    }
+
+    #[test]
+    fn a_faces_family_sets_the_family_and_features_and_leaves_the_size_to_the_toolkit() {
+        let text = face("Helvetica", 15., false);
+        let mut element = div().face_family(&text);
+        let style = &element.style().text;
+        assert_eq!(style.font_family, Some(text.family.clone()));
+        assert_eq!(style.font_features, Some(features(false)));
+        assert_eq!(style.font_size, None);
     }
 }

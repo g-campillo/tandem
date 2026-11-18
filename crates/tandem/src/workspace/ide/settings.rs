@@ -1,16 +1,15 @@
-//! The editor settings (one set for every project, kept in the store) and the Editor
-//! section of Settings, which also points to the folder of the user's own snippets.
+//! The editor settings (one set for every project, kept in the store) and Settings →
+//! Editor, which also points to the folder of the user's own snippets.
 use super::*;
-use crate::appearance::{panel_body, panel_heading, panel_metadata, path_button};
-use crate::workspace::panels::note;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, IconName};
+use crate::workspace::settings::{action_field, settings_page, switch_field};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 
 const WORD_WRAP_NOTE: &str =
-    "Off: long lines scroll sideways. ⌥Z turns it on or off from the editor too.";
-const FORMAT_ON_SAVE_NOTE: &str = "⌘S formats the file with its language server first, when the server can format. Save All does not format.";
-const SNIPPETS_NOTE: &str = "Add your own snippets in VS Code's format: one file per language id (rust.json, python.json, typescriptreact.json …) or all.json for every language.";
+    "Off: long lines scroll sideways. ⌥Z turns it on or off from the editor.";
+const FORMAT_ON_SAVE_NOTE: &str =
+    "⌘S formats the file with its language server first. Save All does not format.";
+const SNIPPETS_NOTE: &str = "VS Code's format: one file per language id, such as rust.json, or all.json for every language.";
 
 impl Workspace {
     /// The editor settings, read from the store the first time they are needed; damaged
@@ -84,75 +83,65 @@ impl Workspace {
         }
     }
 
-    /// The Editor section of Settings: wrapping long lines, Format on save, the hints at
-    /// the end of the lines, and where the user's snippets go.
-    pub(in crate::workspace) fn editor_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Settings → Editor: wrapping long lines, Format on save, the hints at the end of the
+    /// lines, and where the user's snippets go.
+    pub(in crate::workspace) fn editor_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let prefs = self.editor_prefs();
         let weak = cx.entity().downgrade();
-        let switch = |id: &'static str,
-                      label: &'static str,
-                      checked: bool,
-                      set: fn(&mut EditorPrefs, bool)| {
+        let switch = |title: &'static str, checked: bool, set: fn(&mut EditorPrefs, bool)| {
             let weak = weak.clone();
-            Switch::new(id)
-                .label(label)
-                .checked(checked)
-                .on_click(move |checked, _, cx| {
-                    let checked = *checked;
+            SettingItem::new(
+                title,
+                switch_field(title, checked, move |on, _, cx| {
                     let _ = weak.update(cx, |view, cx| {
-                        view.change_editor_prefs(|prefs| set(prefs, checked), cx)
+                        view.change_editor_prefs(|prefs| set(prefs, on), cx)
                     });
-                })
+                }),
+            )
         };
-        panel_body(cx)
-            .mt_3()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(panel_heading(note("Editor"), cx))
-            .child({
-                let weak = weak.clone();
-                Switch::new("word-wrap")
-                    .label("Wrap long lines")
-                    .checked(prefs.word_wrap)
-                    .on_click(move |checked, window, cx| {
-                        let checked = *checked;
-                        let _ = weak.update(cx, |view, cx| view.set_word_wrap(checked, window, cx));
-                    })
+        let wrap_weak = weak.clone();
+        let editing = SettingGroup::new().title("Editing").items([
+            SettingItem::new(
+                "Wrap long lines",
+                switch_field("Wrap long lines", prefs.word_wrap, move |on, window, cx| {
+                    let _ = wrap_weak.update(cx, |view, cx| view.set_word_wrap(on, window, cx));
+                }),
+            )
+            .description(WORD_WRAP_NOTE)
+            .keywords(["word wrap", "soft wrap"]),
+            switch("Format on save", prefs.format_on_save, |prefs, on| {
+                prefs.format_on_save = on
             })
-            .child(panel_metadata(note(WORD_WRAP_NOTE), cx))
-            .child(
-                switch(
-                    "format-on-save",
-                    "Format on save",
-                    prefs.format_on_save,
-                    |prefs, on| prefs.format_on_save = on,
-                )
-                .mt_3(),
+            .description(FORMAT_ON_SAVE_NOTE)
+            .keywords(["formatter", "format", "save"]),
+        ]);
+        let hints = SettingGroup::new()
+            .title("Hints at the end of lines")
+            .items([
+                switch("Type hints", prefs.type_hints, |prefs, on| {
+                    prefs.type_hints = on
+                })
+                .description("The types the language server works out, such as total: f64.")
+                .keywords(["inlay hints", "types"]),
+                switch("Parameter names", prefs.parameter_hints, |prefs, on| {
+                    prefs.parameter_hints = on
+                })
+                .description("The names of the parameters the line's arguments go to.")
+                .keywords(["inlay hints", "parameter hints", "arguments"]),
+            ]);
+        let snippets = SettingGroup::new().title("Snippets").item(
+            SettingItem::new(
+                "Your snippets",
+                action_field(
+                    "Reveal Snippets Folder",
+                    Some(IconName::FolderOpen),
+                    &weak,
+                    |view, _, cx| view.reveal_snippets_folder(cx),
+                ),
             )
-            .child(panel_metadata(note(FORMAT_ON_SAVE_NOTE), cx))
-            .child(
-                switch(
-                    "type-hints",
-                    "Type hints at the end of lines",
-                    prefs.type_hints,
-                    |prefs, on| prefs.type_hints = on,
-                )
-                .mt_3(),
-            )
-            .child(switch(
-                "parameter-hints",
-                "Parameter names at the end of lines",
-                prefs.parameter_hints,
-                |prefs, on| prefs.parameter_hints = on,
-            ))
-            .child(panel_heading(note("Snippets"), cx).mt_3())
-            .child(panel_metadata(note(SNIPPETS_NOTE), cx))
-            .child(
-                path_button(Button::new("reveal-snippets"), "Reveal Snippets Folder", cx)
-                    .icon(IconName::FolderOpen)
-                    .on_click(cx.listener(|this, _, _, cx| this.reveal_snippets_folder(cx))),
-            )
-            .into_any_element()
+            .description(SNIPPETS_NOTE)
+            .keywords(["snippets", "templates", "completion"]),
+        );
+        settings_page("Editor", IconName::SquareCode).groups([editing, hints, snippets])
     }
 }

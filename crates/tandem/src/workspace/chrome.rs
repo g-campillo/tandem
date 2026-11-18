@@ -6,9 +6,10 @@ use super::chrome_logic::{
     tooltip,
 };
 use super::commands::shortcut;
+use super::fonts::FaceStyle as _;
 use super::pane_logic::ACTIVITY_BAR;
 use super::*;
-use crate::appearance::{palette, status_item};
+use crate::appearance::{palette, row_height, status_item};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
@@ -22,6 +23,8 @@ impl Workspace {
     /// the editor and the chat.
     pub(super) fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx.theme().mode);
+        let face = self.look.fonts.interface.clone();
+        let small = face.size - 1.;
         let name = self
             .project
             .as_ref()
@@ -45,7 +48,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_2()
-            .h(px(24.))
+            .h(px(row_height(24., face.size)))
             .w(px(420.))
             .min_w_0()
             .px_2()
@@ -53,14 +56,21 @@ impl Workspace {
             .border_1()
             .border_color(p.border)
             .bg(p.surface.alpha(0.6))
-            .text_size(px(12.))
+            .face_sized(&face, small)
             .text_color(p.secondary_foreground)
             .cursor_pointer()
             .hover(|style| style.bg(p.surface))
             // A press here must not start a window drag.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.open_center("", window, cx)))
-            .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            .tooltip({
+                let face = face.clone();
+                move |window, cx| {
+                    Tooltip::new(hint.clone())
+                        .face_family(&face)
+                        .build(window, cx)
+                }
+            })
             .child(Icon::new(IconName::Search).xsmall())
             .child(div().min_w_0().truncate().child(name));
         let (files_icon, chat_icon) = match self.panes.layout.side(Pane::Files) {
@@ -130,7 +140,7 @@ impl Workspace {
                                 .aria_label(
                                     "Claude is editing files. The editor is read-only; Command-period stops Claude.",
                                 )
-                                .text_size(px(12.))
+                                .face_sized(&face, small)
                                 .text_color(p.warning)
                                 .child("Claude is editing files · ⌘. stops"),
                         )
@@ -226,6 +236,8 @@ impl Workspace {
     /// the drafts are backed up.
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
+        let face = self.look.fonts.interface.clone();
+        let small = face.size - 1.;
         let weak = cx.entity().downgrade();
         let backup = if self.project.is_none() {
             "Ready"
@@ -254,7 +266,7 @@ impl Workspace {
             Button::new("status-problems")
                 .ghost()
                 .xsmall()
-                .h(px(20.))
+                .h(px(row_height(20., face.size)))
                 .px_1()
                 .rounded(px(4.))
                 .accessibility_label(problems_label(counts))
@@ -264,7 +276,7 @@ impl Workspace {
                         .h_flex()
                         .items_center()
                         .gap_1()
-                        .text_size(px(12.))
+                        .face_sized(&face, small)
                         .child(Icon::new(IconName::CircleX).xsmall())
                         .child(counts.errors.to_string())
                         .child(Icon::new(IconName::TriangleAlert).xsmall())
@@ -288,8 +300,12 @@ impl Workspace {
             .truncate()
             .when(self.error, |d| d.text_color(p.error))
             .when(!status.is_empty(), |d| {
-                let text = status.clone();
-                d.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                let (text, face) = (status.clone(), face.clone());
+                d.tooltip(move |window, cx| {
+                    Tooltip::new(text.clone())
+                        .face_family(&face)
+                        .build(window, cx)
+                })
             })
             .child(status);
         let editor_shown = self.diff.is_none();
@@ -325,14 +341,14 @@ impl Workspace {
             .id("status-bar")
             .h_flex()
             .items_center()
-            .h(px(24.))
+            .h(px(row_height(24., face.size)))
             .flex_shrink_0()
             .min_w_0()
             .px_2()
             .gap_2()
             .border_t_1()
             .border_color(p.border)
-            .text_size(px(12.))
+            .face_sized(&face, small)
             .text_color(p.secondary_foreground)
             .children(branch)
             .children(problems)

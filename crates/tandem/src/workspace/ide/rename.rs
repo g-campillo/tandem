@@ -2,7 +2,8 @@
 //! asks the language server to rename the symbol everywhere and applies its edits to the
 //! buffers, which stay unsaved; Escape, or leaving the box, cancels.
 use super::*;
-use crate::appearance::{RADIUS_CONTROL, palette};
+use crate::appearance::{RADIUS_CONTROL, palette, row_height, ui_fonts};
+use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use std::ops::Range;
@@ -344,9 +345,10 @@ impl Workspace {
     }
 }
 
-/// The rename box of `rename` under its symbol in `editor`: the name in the monospace font
-/// and a hint below. While the symbol is scrolled out of view the box still shows, at the
-/// container's edge, so the focus it holds is never out of sight.
+/// The rename box of `rename` under its symbol in `editor`: the name in the editor's font
+/// (`face`) and a hint below in the interface's. While the symbol is scrolled out of view
+/// the box still shows, at the container's edge, so the focus it holds is never out of
+/// sight.
 pub(super) fn rename_box(
     rename: &RenameState,
     editor: &Entity<EditorState>,
@@ -355,10 +357,12 @@ pub(super) fn rename_box(
 ) -> AnyElement {
     let symbol = editor.read(cx).range_to_bounds(&rename.range);
     let p = palette(cx.theme().mode);
+    let interface = ui_fonts(cx).interface.clone();
     let input = Input::new(&rename.input)
         .small()
-        .font_family(cx.theme().mono_font_family.clone())
-        .font_features(face.features.clone())
+        .face(face)
+        .h(px(row_height(24., face.size)))
+        .line_height(px(face.line_height()))
         .aria_label(format!("New name for {}", rename.old));
     let card = div()
         .occlude()
@@ -372,15 +376,14 @@ pub(super) fn rename_box(
         .border_color(p.border)
         .bg(p.surface)
         .shadow_lg()
-        .font_family(cx.theme().font_family.clone())
-        .text_size(px(13.))
+        .face(&interface)
         .text_color(p.foreground)
         .child(input)
         .child(
             div()
                 .px(px(4.))
                 .pb(px(2.))
-                .text_size(px(11.))
+                .face_sized(&interface, interface.size - 2.)
                 .text_color(p.secondary_foreground)
                 .child("Enter to rename · Escape to cancel"),
         );

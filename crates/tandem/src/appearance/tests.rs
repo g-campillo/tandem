@@ -1,8 +1,8 @@
 use super::{
-    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, palette, project, project_fonts,
-    rem_size,
+    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, card_line_height, palette,
+    popup_code_size, project, project_fonts, rem_size, row_height,
 };
-use crate::workspace::fonts::Fonts;
+use crate::workspace::fonts::{Face, Fonts, features};
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{Hsla, Rgba, WindowAppearance, px, rgb};
@@ -198,6 +198,33 @@ fn appearance_rem_scales_with_the_interface_size() {
     assert_eq!(rem_size(26.), 32.);
     assert!(rem_size(10.) < rem_size(13.));
     assert!(rem_size(14.) > 16.);
+}
+
+#[test]
+fn appearance_popup_code_is_a_pixel_smaller_than_the_editor_and_never_under_10_px() {
+    let editor = |size| Face {
+        family: "Menlo".into(),
+        size,
+        features: features(true),
+    };
+    assert_eq!(popup_code_size(&editor(13.)), 12.);
+    assert_eq!(popup_code_size(&editor(20.)), 19.);
+    assert_eq!(popup_code_size(&editor(10.)), 10.);
+}
+
+#[test]
+fn appearance_card_prose_lines_are_19_px_at_13_px_and_grow_with_the_text() {
+    assert_eq!(card_line_height(13.), 19.);
+    assert_eq!(card_line_height(26.), 38.);
+    assert!(card_line_height(10.) < 19.);
+}
+
+#[test]
+fn appearance_rows_keep_their_height_at_13_px_and_grow_pixel_for_pixel_with_larger_text() {
+    assert_eq!(row_height(24., 13.), 24.);
+    assert_eq!(row_height(24., 10.), 24., "smaller text keeps the row");
+    assert_eq!(row_height(24., 20.), 31.);
+    assert_eq!(row_height(22., 30.), 39.);
 }
 
 #[test]

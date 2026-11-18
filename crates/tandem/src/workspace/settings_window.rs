@@ -22,10 +22,10 @@ pub(super) fn open(workspace: Entity<Workspace>, cx: &mut App) -> Result<AnyWind
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(760.), px(720.)),
+            size(px(860.), px(640.)),
             cx,
         ))),
-        window_min_size: Some(size(px(480.), px(360.))),
+        window_min_size: Some(size(px(560.), px(420.))),
         ..Default::default()
     };
     let (handle, _) = gpui_kit::open_window(options, cx, move |_, cx| {
@@ -59,7 +59,8 @@ impl Render for SettingsWindow {
             .workspace
             .update(cx, |view, cx| view.settings_view(cx))
             .ok();
-        // A column, so the view below is held to the window's height and scrolls.
+        // The view fills the window and follows its size: the sidebar stays within its
+        // width range, the page takes the rest and scrolls on its own.
         div()
             .id("settings-window")
             .v_flex()
@@ -67,6 +68,7 @@ impl Render for SettingsWindow {
             .bg(p.surface)
             .text_color(p.foreground)
             .face(&ui_fonts(cx).interface)
+            .line_height(relative(1.43))
             .children(content)
     }
 }
