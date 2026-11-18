@@ -4,8 +4,8 @@
 use std::ops::Range;
 use std::path::Path;
 
-use crate::protocol::ModelChoice;
-use crate::state::{CacheState, ChatState, Connection, TurnKind};
+use crate::protocol::{ModelChoice, ProgressState};
+use crate::state::{CacheState, ChatState, Connection, Progress, TurnKind};
 use chrono::{DateTime, TimeZone};
 use tandem_core::breakdown::part_spans;
 use tandem_core::chat::{
@@ -800,6 +800,77 @@ where
         ClockStyle::Weekday => "%a %-I:%M %p",
     };
     time.with_timezone(zone).format(pattern).to_string()
+}
+
+/// A tool's name as the chat shows it: an MCP tool (`mcp__<server>__<tool>`) as
+/// "<tool> (<server>)", any other name as it is.
+pub fn tool_display_name(tool: &str) -> String {
+    match tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+    {
+        Some((server, name)) if !server.is_empty() && !name.is_empty() => {
+            format!("{name} ({server})")
+        }
+        _ => tool.to_owned(),
+    }
+}
+
+/// What the working row says Claude is doing.
+pub fn progress_label(progress: Option<&Progress>) -> String {
+    let Some(progress) = progress else {
+        return "Working…".into();
+    };
+    match (progress.state, progress.tool.as_deref()) {
+        (ProgressState::Thinking, _) => "Thinking…".into(),
+        (ProgressState::Responding, _) => "Writing…".into(),
+        (ProgressState::Compacting, _) => "Compacting…".into(),
+        (ProgressState::Tool, Some(tool)) if !tool.is_empty() => {
+            format!("Running {}…", tool_display_name(tool))
+        }
+        (ProgressState::Tool | ProgressState::Working, _) => "Working…".into(),
+    }
+}
+
+/// How long a turn has run: "12s", "1m 05s", "1h 02m 03s". Negative times count as zero.
+pub fn format_elapsed(ms: i64) -> String {
+    let secs = ms.max(0) / 1000;
+    let (hours, minutes, seconds) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m {seconds:02}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+/// The row at the bottom of the chat while Claude works.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkingRow {
+    pub label: String,
+    /// How long the turn has run, when it runs and its start is known.
+    pub elapsed: Option<String>,
+}
+
+/// The working row at `now_ms`: what Claude is doing and for how long while a turn runs,
+/// "Preparing takeover…" while a takeover gets ready, and nothing otherwise.
+pub fn working_row(state: &ChatState, now_ms: i64) -> Option<WorkingRow> {
+    if state.turn.is_some() {
+        Some(WorkingRow {
+            label: progress_label(state.progress.as_ref()),
+            elapsed: state
+                .turn_started_ms
+                .map(|started| format_elapsed(now_ms - started)),
+        })
+    } else if state.preparing_takeover {
+        Some(WorkingRow {
+            label: "Preparing takeover…".into(),
+            elapsed: None,
+        })
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1933,5 +2004,125 @@ mod tests {
             "Tue 12:30 AM"
         );
         assert_eq!(format_clock_in(i64::MAX, ClockStyle::Minutes, &utc), "");
+    }
+
+    #[test]
+    fn tool_display_name_reads_mcp_names_as_tool_then_server() {
+        assert_eq!(tool_display_name("Bash"), "Bash");
+        assert_eq!(
+            tool_display_name("mcp__brain__brain_search"),
+            "brain_search (brain)"
+        );
+        assert_eq!(
+            tool_display_name("mcp__claude_ai_Gmail__search"),
+            "search (claude_ai_Gmail)"
+        );
+        // A name that is not a full MCP name stays as it is.
+        assert_eq!(tool_display_name("mcp__lonely"), "mcp__lonely");
+        assert_eq!(tool_display_name(""), "");
+    }
+
+    #[test]
+    fn progress_label_says_what_claude_is_doing() {
+        use crate::protocol::ProgressState;
+        use crate::state::Progress;
+        let progress = |state, tool: Option<&str>| Progress {
+            state,
+            tool: tool.map(str::to_owned),
+        };
+        assert_eq!(progress_label(None), "Working…");
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Thinking, None))),
+            "Thinking…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Responding, None))),
+            "Writing…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Tool, Some("Bash")))),
+            "Running Bash…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(
+                ProgressState::Tool,
+                Some("mcp__brain__brain_search")
+            ))),
+            "Running brain_search (brain)…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Tool, None))),
+            "Working…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Compacting, None))),
+            "Compacting…"
+        );
+        assert_eq!(
+            progress_label(Some(&progress(ProgressState::Working, None))),
+            "Working…"
+        );
+    }
+
+    #[test]
+    fn format_elapsed_counts_seconds_then_minutes_then_hours() {
+        assert_eq!(format_elapsed(0), "0s");
+        assert_eq!(format_elapsed(999), "0s");
+        assert_eq!(format_elapsed(12_400), "12s");
+        assert_eq!(format_elapsed(59_999), "59s");
+        assert_eq!(format_elapsed(60_000), "1m 00s");
+        assert_eq!(format_elapsed(65_000), "1m 05s");
+        assert_eq!(format_elapsed(3_599_000), "59m 59s");
+        assert_eq!(format_elapsed(3_600_000), "1h 00m 00s");
+        assert_eq!(format_elapsed(3_723_000), "1h 02m 03s");
+        // A clock that went backwards counts as no time.
+        assert_eq!(format_elapsed(-5_000), "0s");
+    }
+
+    #[test]
+    fn working_row_shows_while_a_turn_runs_or_a_takeover_is_prepared() {
+        use crate::protocol::ProgressState;
+        use crate::state::Progress;
+        let mut state = state();
+        assert_eq!(working_row(&state, 10_000), None);
+
+        state.preparing_takeover = true;
+        assert_eq!(
+            working_row(&state, 10_000),
+            Some(WorkingRow {
+                label: "Preparing takeover…".into(),
+                elapsed: None,
+            })
+        );
+
+        state.preparing_takeover = false;
+        state.turn = Some(TurnKind::Chat);
+        state.turn_started_ms = Some(1_000);
+        assert_eq!(
+            working_row(&state, 13_500),
+            Some(WorkingRow {
+                label: "Working…".into(),
+                elapsed: Some("12s".into()),
+            })
+        );
+
+        state.progress = Some(Progress {
+            state: ProgressState::Tool,
+            tool: Some("Bash".into()),
+        });
+        assert_eq!(
+            working_row(&state, 66_000),
+            Some(WorkingRow {
+                label: "Running Bash…".into(),
+                elapsed: Some("1m 05s".into()),
+            })
+        );
+
+        // A turn whose start is unknown shows no time.
+        state.turn_started_ms = None;
+        assert_eq!(
+            working_row(&state, 66_000).and_then(|row| row.elapsed),
+            None
+        );
     }
 }

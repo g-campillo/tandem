@@ -1,24 +1,31 @@
 //! The chat panel beside the editor: header, connection notice, transcript, the card of the
 //! step being built, and composer.
 use super::chat_logic::{check_title, finding_label, phase_name, task_menu_name};
+use super::chat_timeline::{DotState, Gutter, Row, dot_state, in_running_turn, timeline};
+use super::chat_tools::{claude_header, timeline_row};
 use super::chrome_logic::tooltip;
 use super::commands::shortcut;
+use super::fonts::FaceStyle as _;
 use super::panels::code_note;
 use super::*;
 use crate::appearance::{
-    Palette, compact_button, palette, panel_error, path_button, solid_section, wrapping_button,
+    Palette, RADIUS_CARD, compact_button, palette, panel_error, path_button, solid_section,
+    wrapping_button,
 };
 use crate::scrolling::VerticalOnly as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_claude::prompts::kind_label;
 use tandem_claude::view::{
     self, BlockKind, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, StepBlock, StepCard,
+    WorkingRow,
 };
 use tandem_claude::{ChatState, Connection, TakeoverRequest};
 use tandem_core::chat::{
@@ -104,7 +111,7 @@ pub(super) fn help_level_menu(
         .into_any_element()
 }
 
-/// "You" or "Claude" above a message, in the chat's small print.
+/// "You" above the user's message, in the chat's small print.
 fn speaker(name: &'static str, p: Palette, small: Pixels) -> Div {
     div()
         .text_size(small)
@@ -112,6 +119,10 @@ fn speaker(name: &'static str, p: Palette, small: Pixels) -> Div {
         .text_color(p.secondary_foreground)
         .child(name)
 }
+
+/// The padding of a chat card (12 px) and its border: how far below a card's top its
+/// first line starts.
+const CARD_TEXT_TOP: f32 = 13.;
 
 impl Workspace {
     /// Markdown in the chat, in the chat's text and code fonts.
@@ -132,8 +143,9 @@ impl Workspace {
         style.highlight_theme = cx.theme().highlight_theme.clone();
         TextView::markdown(id, text)
             .style(style)
-            .inline_code_style(code_font())
+            .inline_code_style(code_font().text_size(px(code.size)))
             .font_family(chat.family.clone())
+            .font_features(chat.features.clone())
             .text_size(px(chat.size))
             .selectable(true)
     }
@@ -145,6 +157,18 @@ impl Workspace {
         (px(size), px((size - 1.).max(10.)), px((size - 2.).max(10.)))
     }
 
+    /// The height of a line of the transcript: one and a half times the chat's text
+    /// size, so a row's dot can be centred on its first line.
+    fn chat_line_height(&self) -> f32 {
+        (self.look.fonts.chat.size * 1.5).round()
+    }
+
+    /// How far down a row its dot sits: centred on its first line, which is `inset`
+    /// pixels below the row's top.
+    fn dot_top(&self, inset: f32) -> f32 {
+        inset + (self.chat_line_height() - 8.) / 2.
+    }
+
     /// The chat panel; `card_max` is the tallest the card above the composer may be, in
     /// pixels.
     pub(super) fn chat_panel(&self, card_max: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -152,8 +176,7 @@ impl Workspace {
         let state = self.chat_state();
         let panel = div()
             .v_flex()
-            .font_family(self.look.fonts.chat.family.clone())
-            .text_size(px(self.look.fonts.chat.size))
+            .face(&self.look.fonts.chat)
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -177,9 +200,10 @@ impl Workspace {
 
     fn chat_header(&self, state: Option<&ChatState>, cx: &mut Context<Self>) -> AnyElement {
         let task_menu = state.map(|state| self.task_menu(state, cx));
+        let interface = &self.look.fonts.interface;
         div()
-            // A control, so not in the chat's text font that the panel sets.
-            .font_family(cx.theme().font_family.clone())
+            // Controls, so in the interface font rather than the chat's that the panel sets.
+            .face(interface)
             .h_flex()
             .flex_wrap()
             .flex_shrink_0()
@@ -191,7 +215,7 @@ impl Workspace {
                     .h_flex()
                     .items_center()
                     .gap_1()
-                    .text_size(px(14.))
+                    .text_size(px(interface.size + 1.))
                     .font_semibold()
                     .child(Icon::new(Lucide::MessageSquare).small())
                     .child("Chat · Claude"),
@@ -262,22 +286,23 @@ impl Workspace {
     }
 
     fn chat_body(&self, state: &ChatState, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
         let notice = view::connection_notice(&state.connection)
             .map(|notice| self.connection_card(notice, state.turn.is_some(), cx));
-        let items: Vec<AnyElement> = state
-            .items
-            .iter()
-            .map(|item| self.chat_item(state, item, cx))
-            .collect();
-        let working = if state.preparing_takeover {
-            Some("Preparing takeover…")
-        } else if state.turn.is_some() && state.streaming.is_none() {
-            Some("Claude is working…")
-        } else {
-            None
-        };
+        let working = view::working_row(state, now_ms());
+        let rows: Vec<AnyElement> =
+            timeline(&state.items, state.streaming.is_some(), working.is_some())
+                .into_iter()
+                .map(|row| match row {
+                    Row::You(index) => self.you_row(&state.items[index], cx),
+                    Row::Claude {
+                        item,
+                        nested,
+                        gutter,
+                    } => self.claude_row(state, &state.items[item], &nested, gutter, cx),
+                    Row::Streaming(gutter) => self.streaming_row(state, gutter, cx),
+                    Row::Working(gutter) => self.working_row(working.as_ref(), gutter, cx),
+                })
+                .collect();
         div()
             .v_flex()
             .flex_1()
@@ -294,28 +319,236 @@ impl Workspace {
                     .min_w_0()
                     .vertical_only()
                     .p_3()
-                    .gap_3()
-                    .children(items)
-                    .when_some(state.streaming.clone(), |d, text| {
-                        d.child(
-                            div()
-                                .id("chat-streaming")
-                                .v_flex()
-                                .min_w_0()
-                                .gap_1()
-                                .child(speaker("Claude", p, small))
-                                .child(self.chat_markdown(
-                                    "chat-streaming-text",
-                                    view::display_markdown(&text),
-                                    cx,
-                                )),
-                        )
-                    })
-                    .when_some(working, |d, working| {
-                        d.child(div().text_color(p.secondary_foreground).child(working))
-                    }),
+                    .line_height(px(self.chat_line_height()))
+                    .children(rows),
             )
             .into_any_element()
+    }
+
+    /// A message from the user: a soft bubble on the right under "You", apart from
+    /// Claude's timeline on the left.
+    fn you_row(&self, item: &ChatItem, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx.theme().mode);
+        let (_, small, _) = self.chat_sizes();
+        let text = match &item.kind {
+            ItemKind::User { text } => text.clone(),
+            _ => String::new(),
+        };
+        div()
+            .id(("chat-item", item.id as usize))
+            .v_flex()
+            .items_end()
+            .gap_1()
+            .min_w_0()
+            .pb_3()
+            .child(speaker("You", p, small))
+            .child(
+                div()
+                    .max_w(relative(0.85))
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(RADIUS_CARD))
+                    .bg(p.selected)
+                    .text_color(p.selected_foreground)
+                    .child(text),
+            )
+            .into_any_element()
+    }
+
+    /// `row` after the "Claude" header when it starts a run of Claude's rows.
+    fn with_header(&self, gutter: Gutter, row: impl IntoElement, cx: &App) -> AnyElement {
+        if !gutter.header {
+            return row.into_any_element();
+        }
+        let p = palette(cx.theme().mode);
+        let (_, small, _) = self.chat_sizes();
+        div()
+            .v_flex()
+            .min_w_0()
+            .child(claude_header(p, small))
+            .child(row)
+            .into_any_element()
+    }
+
+    /// One of Claude's items on the timeline, with its dot; a subagent call holds the calls
+    /// it made (`nested`, items of `state`).
+    pub(super) fn claude_row(
+        &self,
+        state: &ChatState,
+        item: &ChatItem,
+        nested: &[usize],
+        gutter: Gutter,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx.theme().mode);
+        let (_, small, _) = self.chat_sizes();
+        let code = &self.look.fonts.chat_code;
+        let id = item.id as usize;
+        let dot = dot_state(&item.kind, in_running_turn(item, state.turn_started_ms));
+        let card = |content: AnyElement| (content, self.dot_top(CARD_TEXT_TOP), 12.);
+        let (content, dot_top, gap) = match &item.kind {
+            ItemKind::User { text } | ItemKind::Notice { text } => (
+                div()
+                    .min_w_0()
+                    .text_size(small)
+                    .text_color(p.secondary_foreground)
+                    .child(text.clone())
+                    .into_any_element(),
+                self.dot_top(0.),
+                12.,
+            ),
+            ItemKind::Assistant { text } => (
+                self.chat_markdown(("chat-text", id), view::display_markdown(text), cx)
+                    .into_any_element(),
+                self.dot_top(0.),
+                12.,
+            ),
+            ItemKind::Activity { .. } => (
+                self.tool_content(state, item, nested, cx),
+                self.dot_top(0.),
+                8.,
+            ),
+            ItemKind::Plan { plan } => card(self.plan_card(state, item.id, plan, cx)),
+            ItemKind::Permission {
+                title,
+                detail,
+                command,
+                allowed,
+            } => {
+                let pending = allowed.is_none() && state.pending_permission == Some(item.id);
+                card(
+                    solid_section(div(), cx)
+                        .v_flex()
+                        .min_w_0()
+                        .gap_2()
+                        .p_3()
+                        .border_1()
+                        .when(pending, |d| d.border_color(p.warning))
+                        .child(div().font_semibold().child(title.clone()))
+                        .when(!detail.is_empty(), |d| d.child(div().child(detail.clone())))
+                        .when_some(command.clone(), |d, command| {
+                            d.child(
+                                code_note(("chat-permission-command", id), command, cx).face(code),
+                            )
+                        })
+                        .when(pending, |d| {
+                            d.child(
+                                div()
+                                    .h_flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(
+                                        compact_button(
+                                            Button::new(("chat-allow", id)),
+                                            "Allow",
+                                            cx,
+                                        )
+                                        .icon(IconName::Check)
+                                        .primary()
+                                        .on_click(
+                                            cx.listener(|this, _, _, _| {
+                                                this.chat_command(Command::Permission {
+                                                    allow: true,
+                                                })
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        compact_button(Button::new(("chat-deny", id)), "Deny", cx)
+                                            .icon(IconName::Ban)
+                                            .on_click(cx.listener(|this, _, _, _| {
+                                                this.chat_command(Command::Permission {
+                                                    allow: false,
+                                                })
+                                            })),
+                                    ),
+                            )
+                        })
+                        .when_some(*allowed, |d, allowed| {
+                            d.child(
+                                div()
+                                    .text_size(small)
+                                    .text_color(p.secondary_foreground)
+                                    .child(if allowed { "Allowed" } else { "Denied" }),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            }
+            ItemKind::Check { result } => card(self.check_card(id, result, cx)),
+            ItemKind::Changes { change_set } => match view::changes_card(state, change_set) {
+                Some(changes) => card(self.changes_card(id, changes, cx)),
+                None => (
+                    div()
+                        .text_size(small)
+                        .text_color(p.secondary_foreground)
+                        .child("Changed files")
+                        .into_any_element(),
+                    self.dot_top(0.),
+                    12.,
+                ),
+            },
+        };
+        let row = timeline_row(("chat-dot", id), dot, gutter, dot_top, gap, content, p)
+            .id(("chat-item", id));
+        self.with_header(gutter, row, cx)
+    }
+
+    /// Claude's reply as it arrives, with a working dot.
+    fn streaming_row(
+        &self,
+        state: &ChatState,
+        gutter: Gutter,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx.theme().mode);
+        let text = state.streaming.clone().unwrap_or_default();
+        let row = timeline_row(
+            "chat-streaming-dot",
+            DotState::Working,
+            gutter,
+            self.dot_top(0.),
+            12.,
+            self.chat_markdown("chat-streaming-text", view::display_markdown(&text), cx),
+            p,
+        );
+        self.with_header(gutter, row, cx)
+    }
+
+    /// The row at the bottom while Claude works: a working dot, what Claude is doing and
+    /// for how long.
+    fn working_row(
+        &self,
+        working: Option<&WorkingRow>,
+        gutter: Gutter,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx.theme().mode);
+        let (_, small, _) = self.chat_sizes();
+        let (label, elapsed) = working.map_or_else(
+            || ("Working…".to_owned(), None),
+            |working| (working.label.clone(), working.elapsed.clone()),
+        );
+        let content = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .text_size(small)
+            .text_color(p.secondary_foreground)
+            .child(ShimmerText::new(label).id("chat-working-label"))
+            .children(elapsed.map(|elapsed| div().child(elapsed)));
+        let row = timeline_row(
+            "chat-working-dot",
+            DotState::Working,
+            gutter,
+            self.dot_top(0.),
+            4.,
+            content,
+            p,
+        );
+        self.with_header(gutter, row, cx)
     }
 
     fn connection_card(
@@ -342,13 +575,8 @@ impl Workspace {
             })
             .when_some(command, |d, command| {
                 let copied = command.clone();
-                d.child(
-                    code_note("chat-sign-in", command, cx)
-                        .font_family(code.family.clone())
-                        .font_features(code.features.clone())
-                        .text_size(px(code.size)),
-                )
-                .child(copy_button("chat-copy-sign-in", copied))
+                d.child(code_note("chat-sign-in", command, cx).face(code))
+                    .child(copy_button("chat-copy-sign-in", copied))
             })
             .when(can_retry, |d| {
                 d.child(
@@ -361,95 +589,6 @@ impl Workspace {
                 )
             })
             .into_any_element()
-    }
-
-    fn chat_item(&self, state: &ChatState, item: &ChatItem, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
-        let code = &self.look.fonts.chat_code;
-        let id = item.id as usize;
-        let row = div().id(("chat-item", id)).v_flex().min_w_0().gap_1();
-        let muted = |row: Stateful<Div>, text: String| {
-            row.text_size(small)
-                .text_color(p.secondary_foreground)
-                .child(text)
-        };
-        match &item.kind {
-            ItemKind::User { text } => row
-                .child(speaker("You", p, small))
-                .child(div().min_w_0().child(text.clone())),
-            ItemKind::Assistant { text } => row
-                .child(speaker("Claude", p, small))
-                .child(self.chat_markdown(("chat-text", id), view::display_markdown(text), cx)),
-            ItemKind::Activity { kind, label, .. } => {
-                muted(row, format!("↳ {}", view::activity_text(*kind, label)))
-            }
-            ItemKind::Notice { text } => muted(row, text.clone()),
-            ItemKind::Plan { plan } => row.child(self.plan_card(state, item.id, plan, cx)),
-            ItemKind::Permission {
-                title,
-                detail,
-                command,
-                allowed,
-            } => {
-                let pending = allowed.is_none() && state.pending_permission == Some(item.id);
-                let card = solid_section(div(), cx)
-                    .v_flex()
-                    .min_w_0()
-                    .gap_2()
-                    .p_3()
-                    .border_1()
-                    .when(pending, |d| d.border_color(p.warning))
-                    .child(div().font_semibold().child(title.clone()))
-                    .when(!detail.is_empty(), |d| d.child(div().child(detail.clone())))
-                    .when_some(command.clone(), |d, command| {
-                        d.child(
-                            code_note(("chat-permission-command", id), command, cx)
-                                .font_family(code.family.clone())
-                                .font_features(code.features.clone())
-                                .text_size(px(code.size)),
-                        )
-                    })
-                    .when(pending, |d| {
-                        d.child(
-                            div()
-                                .h_flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    compact_button(Button::new(("chat-allow", id)), "Allow", cx)
-                                        .icon(IconName::Check)
-                                        .primary()
-                                        .on_click(cx.listener(|this, _, _, _| {
-                                            this.chat_command(Command::Permission { allow: true })
-                                        })),
-                                )
-                                .child(
-                                    compact_button(Button::new(("chat-deny", id)), "Deny", cx)
-                                        .icon(IconName::Ban)
-                                        .on_click(cx.listener(|this, _, _, _| {
-                                            this.chat_command(Command::Permission { allow: false })
-                                        })),
-                                ),
-                        )
-                    })
-                    .when_some(*allowed, |d, allowed| {
-                        d.child(
-                            div()
-                                .text_size(small)
-                                .text_color(p.secondary_foreground)
-                                .child(if allowed { "Allowed" } else { "Denied" }),
-                        )
-                    });
-                row.child(card)
-            }
-            ItemKind::Check { result } => row.child(self.check_card(id, result, cx)),
-            ItemKind::Changes { change_set } => match view::changes_card(state, change_set) {
-                Some(card) => row.child(self.changes_card(id, card, cx)),
-                None => muted(row, "Changed files".into()),
-            },
-        }
-        .into_any_element()
     }
 
     fn plan_card(
@@ -958,9 +1097,7 @@ impl Workspace {
                                 .px_1()
                                 .rounded(px(4.))
                                 .bg(p.content)
-                                .font_family(code.family.clone())
-                                .font_features(code.features.clone())
-                                .text_size(px(code.size))
+                                .face(code)
                                 .child(item.part.clone()),
                         ),
                     )
@@ -1166,9 +1303,13 @@ impl Workspace {
             .border_t_1()
             .border_color(p.border)
             .when_some(state.banner.clone(), |d, banner| {
-                d.child(panel_error(div().text_size(px(13.)).child(banner), cx))
+                d.child(panel_error(div().child(banner), cx))
             })
-            .child(Textarea::new(&self.chat.composer).aria_label("Message Claude"))
+            .child(
+                Textarea::new(&self.chat.composer)
+                    .aria_label("Message Claude")
+                    .face(&self.look.fonts.chat),
+            )
             .child(
                 div()
                     .h_flex()
@@ -1214,7 +1355,7 @@ impl Workspace {
                 .tooltip(tooltip("Stop Claude", shortcut("Stop Claude")))
                 .on_click(cx.listener(|this, _, _, _| this.chat_command(Command::Stop))),
             ComposerMode::Stopping => Button::new("chat-stopping")
-                .icon(IconName::LoaderCircle)
+                .icon(Spinner::new())
                 .small()
                 .disabled(true)
                 .accessibility_label("Stopping…")
