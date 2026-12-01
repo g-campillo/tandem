@@ -1,13 +1,28 @@
 use super::{
     BAR, BLINK, CursorCell, CursorLook, CursorRect, Events, Size, Terminal, TerminalFont, Writer,
-    cursor_look, cursor_on, cursor_rect, next_blink, scroll_lines, view_height, viewport_row,
-    visible_cursor, visible_text, wait_for_line,
+    cursor_look, cursor_on, cursor_rect, next_blink, scroll_lines, shell_command, view_height,
+    viewport_row, visible_cursor, visible_text, wait_for_line,
 };
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
+use std::ffi::OsStr;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// zsh as a login shell in `project`, reading its startup files from `zdotdir` (with a
+/// `.zshrc` holding `zshrc`) instead of the developer's own.
+fn zsh_terminal(project: &Path, zdotdir: &Path, zshrc: &str) -> Terminal {
+    std::fs::write(zdotdir.join(".zshrc"), zshrc).unwrap();
+    let mut command = shell_command(project);
+    command.env("SHELL", "/bin/zsh");
+    command.env("ZDOTDIR", zdotdir);
+    Terminal::spawn(command).unwrap()
+}
+
+/// The test shells' startup file: a known prompt.
+const TEST_ZSHRC: &str = "PS1='tandem-test> '\n";
 
 #[test]
 fn scrollback_is_bounded_and_viewport_mapping_includes_history() {
@@ -49,10 +64,13 @@ fn terminal_text_keeps_combining_characters_and_omits_wide_spacers() {
 
 #[test]
 fn closing_terminal_stops_its_foreground_job() {
-    let directory = tempfile::tempdir().unwrap();
-    let terminal = Terminal::new(directory.path()).unwrap();
+    let zdotdir = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let terminal = zsh_terminal(project.path(), zdotdir.path(), TEST_ZSHRC);
     terminal.send(b"printf 'READY_FOR_JOB\\n'\r").unwrap();
     wait_for_line(&terminal, "READY_FOR_JOB").unwrap();
+    // At its prompt the shell owns the terminal, so a project switch is allowed.
+    assert!(!terminal.is_busy());
     terminal.send(b"sleep 30\r").unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while !terminal.is_busy() && Instant::now() < deadline {
@@ -77,6 +95,57 @@ fn closing_terminal_stops_its_foreground_job() {
     }
     assert!(!alive(shell));
     assert!(!alive(foreground as u32));
+}
+
+#[test]
+fn the_shell_command_is_a_login_shell_in_the_project_folder() {
+    let command = shell_command(Path::new("/tmp/project"));
+    assert!(command.is_default_prog());
+    assert_eq!(
+        command.get_cwd().map(|cwd| cwd.as_os_str()),
+        Some(OsStr::new("/tmp/project"))
+    );
+    assert_eq!(command.get_env("TERM"), Some(OsStr::new("xterm-256color")));
+    assert_eq!(command.get_env("TERM_PROGRAM"), Some(OsStr::new("Tandem")));
+    assert_eq!(command.get_env("TERM_SESSION_ID"), None);
+    assert_ne!(command.get_env("PS1"), Some(OsStr::new("tandem$ ")));
+    assert_ne!(command.get_env("ENV"), Some(OsStr::new("/dev/null")));
+    let inherited: Vec<_> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    let path: Vec<_> = std::env::split_paths(command.get_env("PATH").unwrap()).collect();
+    assert!(path.starts_with(&inherited), "{path:?}");
+}
+
+#[test]
+fn the_shell_reads_the_users_startup_files_and_shows_their_prompt_and_aliases() {
+    let zdotdir = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        zdotdir.path().join(".zprofile"),
+        "export TANDEM_PROFILE=loaded\n",
+    )
+    .unwrap();
+    let terminal = zsh_terminal(
+        project.path(),
+        zdotdir.path(),
+        "PS1='tandem-test> '\nalias tandem_hello='print ALIAS_WORKS'\n",
+    );
+    wait_for_line(&terminal, "tandem-test>").unwrap();
+    terminal.send(b"tandem_hello\r").unwrap();
+    wait_for_line(&terminal, "ALIAS_WORKS").unwrap();
+    terminal
+        .send(b"[[ -o login ]] && print LOGIN_SHELL\r")
+        .unwrap();
+    wait_for_line(&terminal, "LOGIN_SHELL").unwrap();
+    terminal
+        .send(b"print -r -- profile=$TANDEM_PROFILE\r")
+        .unwrap();
+    wait_for_line(&terminal, "profile=loaded").unwrap();
+    terminal.send(b"print -r -- $TERM $TERM_PROGRAM\r").unwrap();
+    wait_for_line(&terminal, "xterm-256color Tandem").unwrap();
+    terminal.send(b"pwd -P\r").unwrap();
+    let folder = project.path().canonicalize().unwrap();
+    wait_for_line(&terminal, folder.to_str().unwrap()).unwrap();
 }
 
 #[test]

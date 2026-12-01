@@ -255,37 +255,55 @@ pub struct Terminal {
     revision: Arc<AtomicU64>,
 }
 
+/// The command that starts the user's shell in `cwd`: `$SHELL` (else the account's shell,
+/// else /bin/sh), started as a login shell the way Terminal starts it (`argv[0]` is "-zsh"),
+/// so it reads the user's startup files: their prompt, aliases, functions and PATH.
+fn shell_command(cwd: &Path) -> CommandBuilder {
+    // A builder without arguments runs portable-pty's default program: the shell above,
+    // as a login shell.
+    let mut command = CommandBuilder::new_default_prog();
+    command.cwd(cwd);
+    command.env("TERM", "xterm-256color");
+    // Name this terminal to the shell. A Tandem started from Terminal would otherwise pass
+    // on Terminal's name and session, and macOS's /etc/zshrc would then load Terminal's
+    // session restore (/etc/zshrc_Apple_Terminal) here.
+    command.env("TERM_PROGRAM", "Tandem");
+    command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    command.env_remove("TERM_SESSION_ID");
+    // Finder launches have a sparse PATH. Add the usual tool folders after the inherited
+    // ones; the shell's startup files (path_helper, Homebrew's shellenv) put theirs first.
+    let mut paths: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        for candidate in [
+            PathBuf::from(home).join(".cargo/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ] {
+            if candidate.is_dir() && !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
+    if let Ok(path) = std::env::join_paths(paths) {
+        command.env("PATH", path);
+    }
+    command
+}
+
 impl Terminal {
+    /// Starts the user's shell (see `shell_command`) in `cwd`.
     pub fn new(cwd: &Path) -> Result<Self> {
+        Self::spawn(shell_command(cwd))
+    }
+
+    /// Runs `command` in a new PTY of the terminal's size and reads its output into the grid.
+    fn spawn(command: CommandBuilder) -> Result<Self> {
         let size = Size {
             rows: ROWS,
             cols: 100,
         };
         let pair = native_pty_system().openpty(size.pty())?;
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.arg("-i");
-        command.cwd(cwd);
-        command.env("TERM", "xterm-256color");
-        command.env("PS1", "tandem$ ");
-        command.env("ENV", "/dev/null");
-        // Finder launches have a sparse PATH. Extend only this child process,
-        // preserving inherited precedence and leaving shell/global files alone.
-        let mut paths: Vec<PathBuf> =
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-        if let Some(home) = std::env::var_os("HOME") {
-            for candidate in [
-                PathBuf::from(home).join(".cargo/bin"),
-                PathBuf::from("/opt/homebrew/bin"),
-                PathBuf::from("/usr/local/bin"),
-            ] {
-                if candidate.is_dir() && !paths.contains(&candidate) {
-                    paths.push(candidate);
-                }
-            }
-        }
-        if let Ok(path) = std::env::join_paths(paths) {
-            command.env("PATH", path);
-        }
         let child = pair.slave.spawn_command(command)?;
         let mut reader = pair.master.try_clone_reader()?;
         let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
