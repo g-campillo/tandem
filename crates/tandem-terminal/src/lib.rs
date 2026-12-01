@@ -20,6 +20,38 @@ mod tests;
 /// The rows of the terminal.
 const ROWS: u16 = 9;
 
+/// The key context of the terminal view.
+const KEY_CONTEXT: &str = "Terminal";
+
+/// Key bindings that keep Tab and ⇧Tab for the shell while the terminal has focus. The
+/// toolkit binds both to moving the focus in its `Root` context; a `NoAction` binding in
+/// the deeper `Terminal` context switches those off there, so the keys reach
+/// `TerminalView::key`. main.rs binds these.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("tab", NoAction, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(KEY_CONTEXT)),
+    ]
+}
+
+/// The bytes a named key sends to the shell, or `None` for a key that types its
+/// character. ⇧Tab sends the back-tab sequence ESC [ Z, as xterm does.
+fn named_key_bytes(key: &str, shift: bool) -> Option<&'static [u8]> {
+    let bytes: &'static [u8] = match key {
+        "enter" => b"\r",
+        "backspace" => b"\x7f",
+        "tab" if shift => b"\x1b[Z",
+        "tab" => b"\t",
+        "escape" => b"\x1b",
+        "up" => b"\x1b[A",
+        "down" => b"\x1b[B",
+        "right" => b"\x1b[C",
+        "left" => b"\x1b[D",
+        _ => return None,
+    };
+    Some(bytes)
+}
+
 /// The font the terminal's output is drawn in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalFont {
@@ -627,18 +659,10 @@ impl TerminalView {
             vec![key.key.as_bytes()[0] & 0x1f]
         } else if key.modifiers.platform {
             return;
+        } else if let Some(bytes) = named_key_bytes(&key.key, key.modifiers.shift) {
+            bytes.to_vec()
         } else {
-            match key.key.as_str() {
-                "enter" => b"\r".to_vec(),
-                "backspace" => vec![0x7f],
-                "tab" => b"\t".to_vec(),
-                "escape" => vec![0x1b],
-                "up" => b"\x1b[A".to_vec(),
-                "down" => b"\x1b[B".to_vec(),
-                "right" => b"\x1b[C".to_vec(),
-                "left" => b"\x1b[D".to_vec(),
-                _ => key.key_char.as_deref().unwrap_or("").as_bytes().to_vec(),
-            }
+            key.key_char.as_deref().unwrap_or("").as_bytes().to_vec()
         };
         if !bytes.is_empty() {
             let _ = self.terminal.send(&bytes);
@@ -672,7 +696,7 @@ impl Render for TerminalView {
                 "Human terminal. Click to type. Control C interrupts the foreground command.",
             )
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            .key_context(KEY_CONTEXT)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),

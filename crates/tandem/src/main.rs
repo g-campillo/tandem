@@ -91,6 +91,8 @@ fn main() -> Result<()> {
                 KeyBinding::new("cmd-alt-c", CheckMyWork, None),
             ]);
             cx.bind_keys(commands::key_bindings());
+            // Tab and ⇧Tab go to the shell while the terminal has focus.
+            cx.bind_keys(tandem_terminal::key_bindings());
             cx.set_menus(commands::extend_menus(vec![
                 Menu::new("Tandem").items([
                     MenuItem::action("Settings…", Settings),

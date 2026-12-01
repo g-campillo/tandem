@@ -1,11 +1,12 @@
 use super::{
     BAR, BLINK, CursorCell, CursorLook, CursorRect, Events, Size, Terminal, TerminalFont, Writer,
-    cursor_look, cursor_on, cursor_rect, next_blink, scroll_lines, shell_command, view_height,
-    viewport_row, visible_cursor, visible_text, wait_for_line,
+    cursor_look, cursor_on, cursor_rect, key_bindings, named_key_bytes, next_blink, scroll_lines,
+    shell_command, view_height, viewport_row, visible_cursor, visible_text, wait_for_line,
 };
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
+use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,25 @@ fn zsh_terminal(project: &Path, zdotdir: &Path, zshrc: &str) -> Terminal {
 
 /// The test shells' startup file: a known prompt.
 const TEST_ZSHRC: &str = "PS1='tandem-test> '\n";
+
+/// Polls the terminal's text every 20 ms for up to 5 s until `done` holds for it, and
+/// panics with `what` and the grid if it never does.
+fn wait_until(terminal: &Terminal, what: &str, done: impl Fn(&str) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if done(&terminal.text()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!(
+        "the terminal never showed {what}; grid: {:?}",
+        terminal.text()
+    );
+}
+
+// Stands in for the toolkit's focus-moving Tab actions.
+actions!(terminal_test, [MoveFocus]);
 
 #[test]
 fn scrollback_is_bounded_and_viewport_mapping_includes_history() {
@@ -146,6 +166,73 @@ fn the_shell_reads_the_users_startup_files_and_shows_their_prompt_and_aliases() 
     terminal.send(b"pwd -P\r").unwrap();
     let folder = project.path().canonicalize().unwrap();
     wait_for_line(&terminal, folder.to_str().unwrap()).unwrap();
+}
+
+#[test]
+fn named_keys_send_their_control_sequences() {
+    let keys: [(&str, bool, &[u8]); 9] = [
+        ("tab", false, b"\t"),
+        ("tab", true, b"\x1b[Z"),
+        ("enter", false, b"\r"),
+        ("backspace", false, &[0x7f]),
+        ("escape", false, &[0x1b]),
+        ("up", false, b"\x1b[A"),
+        ("down", false, b"\x1b[B"),
+        ("right", false, b"\x1b[C"),
+        ("left", false, b"\x1b[D"),
+    ];
+    for (key, shift, bytes) in keys {
+        assert_eq!(
+            named_key_bytes(key, shift),
+            Some(bytes),
+            "{key}, shift {shift}"
+        );
+    }
+    // These type their character.
+    assert_eq!(named_key_bytes("a", false), None);
+    assert_eq!(named_key_bytes("space", false), None);
+}
+
+#[test]
+fn tab_and_shift_tab_reach_the_terminal_instead_of_moving_the_focus() {
+    let mut keymap = Keymap::new(vec![
+        KeyBinding::new("tab", MoveFocus, Some("Root")),
+        KeyBinding::new("shift-tab", MoveFocus, Some("Root")),
+    ]);
+    keymap.add_bindings(key_bindings());
+    let context = |name: &str| KeyContext::parse(name).unwrap();
+    let in_terminal = [context("Root"), context("Workspace"), context("Terminal")];
+    let elsewhere = [context("Root"), context("Workspace")];
+    for key in ["tab", "shift-tab"] {
+        let input = [Keystroke::parse(key).unwrap()];
+        let (bindings, _) = keymap.bindings_for_input(&input, &in_terminal);
+        assert!(bindings.is_empty(), "{key} in the terminal");
+        let (bindings, _) = keymap.bindings_for_input(&input, &elsewhere);
+        assert_eq!(bindings.len(), 1, "{key} elsewhere");
+    }
+}
+
+#[test]
+fn tab_completes_a_file_name_and_lists_several_matches() {
+    let zdotdir = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    for name in ["alpha_one.txt", "alpha_two.txt", "beta.txt"] {
+        std::fs::write(project.path().join(name), "").unwrap();
+    }
+    let terminal = zsh_terminal(project.path(), zdotdir.path(), TEST_ZSHRC);
+    wait_for_line(&terminal, "tandem-test>").unwrap();
+    terminal.send(b"ls bet").unwrap();
+    terminal.send(b"\t").unwrap();
+    wait_for_line(&terminal, "tandem-test> ls beta.txt").unwrap();
+    // ⌃U clears the line.
+    terminal.send(b"\x15").unwrap();
+    terminal.send(b"ls alpha_").unwrap();
+    terminal.send(b"\t").unwrap();
+    wait_until(&terminal, "both matches under the prompt", |text| {
+        text.lines()
+            .any(|line| line.contains("alpha_one.txt") && line.contains("alpha_two.txt"))
+            && text.lines().any(|line| line == "tandem-test> ls alpha_")
+    });
 }
 
 #[test]
