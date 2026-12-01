@@ -54,7 +54,9 @@
 {"dir":"from_helper","frame":{"v":1,"type":"event","event":"assistant_text","text":"Done."}}
 {"dir":"from_helper","frame":{"v":1,"type":"event","event":"turn_finished","turn":8,"status":"completed","error":null}}
 {"dir":"from_helper","frame":{"v":1,"type":"event","event":"usage_context","used":5345,"max":200000,"percent":2.7,"model":"claude-opus-5-5"}}
-{"dir":"to_helper","frame":{"v":1,"type":"close_session","id":9}}
+{"dir":"to_helper","frame":{"v":1,"type":"refresh_usage","id":9}}
 {"dir":"from_helper","frame":{"v":1,"type":"reply","id":9,"ok":true,"data":{}}}
-{"dir":"to_helper","frame":{"v":1,"type":"shutdown","id":10}}
+{"dir":"to_helper","frame":{"v":1,"type":"close_session","id":10}}
 {"dir":"from_helper","frame":{"v":1,"type":"reply","id":10,"ok":true,"data":{}}}
+{"dir":"to_helper","frame":{"v":1,"type":"shutdown","id":11}}
+{"dir":"from_helper","frame":{"v":1,"type":"reply","id":11,"ok":true,"data":{}}}

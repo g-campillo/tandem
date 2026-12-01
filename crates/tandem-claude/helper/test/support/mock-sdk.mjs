@@ -86,7 +86,7 @@ export const TOOLS_USAGE = {
   },
 };
 
-/** What `getContextUsage` answers when MOCK_USAGE is `ok`. */
+/** What `getContextUsage` answers when MOCK_USAGE is `ok` or `live`. */
 export const CONTEXT_USAGE = {
   categories: [],
   totalTokens: 84_210,
@@ -102,7 +102,7 @@ export const CONTEXT_USAGE = {
   apiUsage: null,
 };
 
-/** What the experimental usage call answers when MOCK_USAGE is `ok`. */
+/** What the experimental usage call answers when MOCK_USAGE is `ok` (`live` uses `liveUsage`). */
 export const PLAN_USAGE = {
   session: {},
   subscription_type: 'max',
@@ -114,6 +114,35 @@ export const PLAN_USAGE = {
   },
   behaviors: null,
 };
+
+/** The usage of the main response in the `live` mode's default reply: a 5-minute cache write. */
+export const LIVE_USAGE = {
+  input_tokens: 12,
+  cache_read_input_tokens: 0,
+  cache_creation_input_tokens: 4000,
+  cache_creation: { ephemeral_5m_input_tokens: 4000, ephemeral_1h_input_tokens: 0 },
+  output_tokens: 8,
+};
+
+/**
+ * What the experimental usage call answers in the `live` mode on its `call`th call
+ * (from 1). The windows reset in the future and the 5-hour one is 10 points fuller on
+ * each call (wrapping to 0 after 90), so each fetch shows on screen.
+ */
+export function liveUsage(call) {
+  const later = (ms) => new Date(Date.now() + ms).toISOString();
+  return {
+    session: {},
+    subscription_type: 'max',
+    rate_limits_available: true,
+    rate_limits: {
+      five_hour: { utilization: (call * 10) % 100, resets_at: later(2 * 3_600_000) },
+      seven_day: { utilization: 40, resets_at: later(3 * 86_400_000) },
+      model_scoped: [{ display_name: 'Fable', utilization: 64, resets_at: later(3 * 86_400_000) }],
+    },
+    behaviors: null,
+  };
+}
 
 function stream(event, parent = null) {
   return { type: 'stream_event', parent_tool_use_id: parent, event };
@@ -287,6 +316,8 @@ export function query({ prompt, options }) {
   // Interrupts are counted so one that arrives before `hold` starts waiting still ends it.
   let interrupts = 0;
   let wakeInterrupt = null;
+  /** The `live` mode's default replies so far, which number their message ids. */
+  let liveReplies = 0;
 
   function interrupted() {
     if (interrupts > 0) {
@@ -429,8 +460,19 @@ export function query({ prompt, options }) {
           yield { type: 'result', subtype: 'success', is_error: true };
           break;
         default:
-          yield assistantText('ok');
-          yield SUCCESS;
+          if (options.env?.MOCK_USAGE === 'live') {
+            liveReplies += 1;
+            yield REQUESTING;
+            yield assistantMessage(
+              `msg_live_${liveReplies}`,
+              [{ type: 'text', text: 'ok' }],
+              LIVE_USAGE,
+            );
+            yield { ...SUCCESS, modelUsage: { [TOOLS_MODEL]: { contextWindow: 200_000 } } };
+          } else {
+            yield assistantText('ok');
+            yield SUCCESS;
+          }
           break;
       }
     }
@@ -446,7 +488,11 @@ export function query({ prompt, options }) {
     };
   }
 
-  /** The usage calls, present only when MOCK_USAGE asks for them. */
+  /**
+   * The usage calls, present only when MOCK_USAGE asks for them: `ok` answers
+   * `CONTEXT_USAGE` and `PLAN_USAGE`, `live` answers `CONTEXT_USAGE` and a fuller
+   * `liveUsage` on each call, `fail` rejects and `throw` throws.
+   */
   function usageCalls() {
     const mode = options.env?.MOCK_USAGE;
     if (mode === undefined) {
@@ -457,11 +503,18 @@ export function query({ prompt, options }) {
       if (mode === 'throw') {
         throw new Error(`${name} threw`);
       }
-      return mode === 'fail' ? Promise.reject(new Error(`${name} failed`)) : Promise.resolve(value);
+      if (mode === 'fail') {
+        return Promise.reject(new Error(`${name} failed`));
+      }
+      return Promise.resolve(typeof value === 'function' ? value() : value);
     };
+    let fetches = 0;
     return {
       getContextUsage: answer('getContextUsage', CONTEXT_USAGE),
-      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: answer('usage', PLAN_USAGE),
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: answer(
+        'usage',
+        mode === 'live' ? () => liveUsage(++fetches) : PLAN_USAGE,
+      ),
     };
   }
 

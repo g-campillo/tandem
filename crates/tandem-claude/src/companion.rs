@@ -415,6 +415,7 @@ impl Controller {
             Command::Undo { change_set, path } => self.undo(&change_set, path.as_deref()),
             Command::CommitWork { push } => self.commit_work(push),
             Command::CloseTask => self.close_task(),
+            Command::RefreshUsage => self.refresh_usage(),
             Command::Reconnect => {
                 if self.snapshot().turn.is_none() {
                     self.connect();
@@ -617,6 +618,18 @@ impl Controller {
         // Opening a session replaces any open one, so a failed close changes nothing.
         let _ = self.request(|id| Outgoing::CloseSession { id }, COMMAND_TIMEOUT);
         self.open_session();
+    }
+
+    /// Asks the helper to fetch the plan's usage now. The reply is not waited for, so the
+    /// controller never stops for it (an unread reply is dropped in `helper`); new figures
+    /// come as a `limits` event. Without a ready session there is nothing to fetch.
+    fn refresh_usage(&self) {
+        if !matches!(self.snapshot().connection, Connection::Ready { .. }) {
+            return;
+        }
+        if let Some(client) = &self.client {
+            let _ = client.command(|id| Outgoing::RefreshUsage { id });
+        }
     }
 
     /// The connection failed. A helper that already stopped is reported by its `Closed`

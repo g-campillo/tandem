@@ -58,6 +58,9 @@ pub(super) struct ChatUi {
     pub ticker: Option<Task<()>>,
     /// The usage rings under the composer's message box.
     pub rings: Entity<UsageRings>,
+    /// Asks for the plan's usage again each time the window becomes active: Claude Code used
+    /// elsewhere on the same plan, such as in the `claude` CLI, moves the limits meanwhile.
+    _activation: Subscription,
     /// The Copy button that shows it just copied, and the timer that ends it.
     pub copied: CopyConfirmation,
     pub copied_timer: Option<Task<()>>,
@@ -84,6 +87,11 @@ impl ChatUi {
                 _ => {}
             },
         );
+        let activation = cx.observe_window_activation(window, |this, window, _| {
+            if window.is_window_active() {
+                this.chat_command(Command::RefreshUsage);
+            }
+        });
         Self {
             visible: true,
             companion: None,
@@ -99,6 +107,7 @@ impl ChatUi {
             tools: RefCell::default(),
             ticker: None,
             rings: cx.new(|_| UsageRings::new()),
+            _activation: activation,
             copied: CopyConfirmation::default(),
             copied_timer: None,
             _composer_events: events,

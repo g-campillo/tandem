@@ -5,6 +5,7 @@ mod support;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use support::{
     Harness, event, expect, hello, open_ok, permission_request, preamble, reply_error, reply_ok,
     session_data, tool_request, turn_finished, turn_ok, turn_ok_with,
@@ -375,6 +376,51 @@ fn usage_events_fill_the_usage_and_a_new_task_forgets_the_session_part() {
     assert_eq!(state.usage.five_hour, Some(window(37.0, Some(1000))));
     assert_eq!(state.usage.scoped.len(), 1, "plan limits are the account's");
     harness.wait_ready();
+    harness.finish();
+}
+
+#[test]
+fn refresh_usage_asks_the_helper_and_the_new_limits_show() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                expect(json!({"type": "refresh_usage"})),
+                reply_ok(json!({})),
+                event(
+                    json!({"event": "limits", "five_hour": {"pct": 51, "resets_at": 4_000_000_000_i64},
+                    "seven_day": null, "scoped": [], "source": "usage"}),
+                ),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::RefreshUsage);
+    harness.wait_for("the fetched limits", |state| {
+        state.usage.five_hour == Some(window(51.0, Some(4_000_000_000)))
+    });
+    harness.finish();
+}
+
+#[test]
+fn refresh_usage_sends_nothing_without_a_ready_session() {
+    let mut session = session_data();
+    session["auth"] = json!({"ok": false, "reason": "signed_out",
+        "detail": "Claude Code is not signed in."});
+    let harness = Harness::started(
+        &[
+            hello(),
+            vec![expect(json!({"type": "open_session"})), reply_ok(session)],
+        ]
+        .concat(),
+    );
+    harness.wait_for("signed out", |state| {
+        matches!(state.connection, Connection::SignedOut { .. })
+    });
+    harness.send(Command::RefreshUsage);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(harness.sent_of("refresh_usage").is_empty());
     harness.finish();
 }
 

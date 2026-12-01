@@ -4,7 +4,7 @@
 
 use super::{
     CacheView, ClockStyle, LimitLevel, cache_status, format_clock_in, format_countdown,
-    format_tokens, limit_color_level, pct_elapsed, selected_model, up_to_second,
+    format_tokens, limit_color_level, selected_model, up_to_second,
 };
 use crate::state::{ChatState, LimitWindow, UsageState};
 use chrono::TimeZone;
@@ -149,6 +149,11 @@ fn reset_ms(window: &LimitWindow) -> Option<i64> {
     window.resets_at_s.map(|secs| secs.saturating_mul(1000))
 }
 
+/// Whether a window's reset time has passed, which takes its ring away.
+fn reset_passed(window: &LimitWindow, now_ms: i64) -> bool {
+    reset_ms(window).is_some_and(|resets| resets < now_ms)
+}
+
 /// The ring of one plan limit, or `None` once its reset time has passed.
 fn limit_ring<Z: TimeZone>(
     kind: RingKind,
@@ -159,10 +164,10 @@ fn limit_ring<Z: TimeZone>(
 where
     Z::Offset: std::fmt::Display,
 {
-    let resets_ms = reset_ms(window);
-    if resets_ms.is_some_and(|resets| resets < now_ms) {
+    if reset_passed(window, now_ms) {
         return None;
     }
+    let resets_ms = reset_ms(window);
     let (caption, title, weekly) = match &kind {
         RingKind::FiveHour => ("5h".to_owned(), "5-hour limit".to_owned(), false),
         RingKind::Scoped(name) => (name.clone(), format!("{name} weekly limit"), true),
@@ -198,8 +203,9 @@ where
     })
 }
 
-/// The prompt cache's ring: filled by the share of its TTL gone while warm, empty and grey
-/// once cold, and left out before any response reported cache tokens.
+/// The prompt cache's ring: full when the last response wrote the cache, emptying as its TTL
+/// runs out, yellow once half of the TTL has gone and red at 80 %; empty and grey once cold,
+/// and left out before any response reported cache tokens.
 fn cache_ring<Z: TimeZone>(usage: &UsageState, now_ms: i64, zone: &Z) -> Option<RingView>
 where
     Z::Offset: std::fmt::Display,
@@ -224,7 +230,7 @@ where
             let left = format!("{}:{:02}", left_s / 60, left_s % 60);
             let at = format_clock_in(expires_at_ms, ClockStyle::Seconds, zone);
             (
-                pct_elapsed,
+                100 - pct_elapsed,
                 Some(limit_color_level(f64::from(pct_elapsed))),
                 format!("Prompt cache: warm, cold in {left}"),
                 vec![
@@ -308,67 +314,27 @@ pub fn session_effort(state: &ChatState) -> Option<String> {
         .map(|_| effort.clone())
 }
 
-/// Milliseconds until the rings must be drawn again for what they show to stay right, or
-/// `None` when nothing they show changes with time. While a hover card is open its
-/// countdown moves every second, so that is just after the next whole second. Otherwise
-/// it is the first of: the warm cache ring's fill moving on by a percent (about every
-/// hundredth of its TTL), the cache going cold, and a limit's reset time passing (its
-/// ring goes away).
-pub fn rings_refresh_in(usage: &UsageState, card_open: bool, now_ms: i64) -> Option<u64> {
-    // A few milliseconds past the change, so it has happened when the timer fires.
-    const PAST_CHANGE_MS: i64 = 5;
-    let next = if card_open {
-        up_to_second(now_ms + 1)
-    } else {
-        // A limit's ring shows until its reset time and goes the millisecond after.
-        let resets = [usage.five_hour.as_ref(), usage.seven_day.as_ref()]
+/// Milliseconds until the rings must be drawn again, or `None` while no ring shows. While
+/// any ring shows they are drawn again just after every whole second, so countdowns, the
+/// cache ring and a limit passing its reset move on in step with the clock.
+pub fn rings_refresh_in(usage: &UsageState, now_ms: i64) -> Option<u64> {
+    // A few milliseconds past the second, so the countdowns have moved on when the timer fires.
+    const PAST_SECOND_MS: i64 = 5;
+    if !any_ring_shows(usage, now_ms) {
+        return None;
+    }
+    Some((up_to_second(now_ms + 1) - now_ms + PAST_SECOND_MS).unsigned_abs())
+}
+
+/// Whether `ring_views` shows any ring at `now_ms`.
+fn any_ring_shows(usage: &UsageState, now_ms: i64) -> bool {
+    usage.context.is_some()
+        || usage.cache.is_some()
+        || [usage.five_hour.as_ref(), usage.seven_day.as_ref()]
             .into_iter()
             .flatten()
             .chain(usage.scoped.iter().map(|(_, window)| window))
-            .filter_map(reset_ms)
-            .filter(|resets| *resets >= now_ms)
-            .map(|resets| resets + 1);
-        cache_ring_changes_at(usage, now_ms)
-            .into_iter()
-            .chain(resets)
-            .min()?
-    };
-    Some((next - now_ms + PAST_CHANGE_MS).unsigned_abs())
-}
-
-/// The first moment (epoch ms) after `now_ms` at which the warm cache's ring looks
-/// different: its fill has moved on by a percent, or the cache is cold. `None` unless the
-/// cache is warm.
-fn cache_ring_changes_at(usage: &UsageState, now_ms: i64) -> Option<i64> {
-    let CacheView::Warm {
-        left_s,
-        expires_at_ms,
-        pct_elapsed: fill,
-        ttl_secs,
-    } = cache_status(usage.cache.as_ref(), now_ms)
-    else {
-        return None;
-    };
-    // The fill only grows as the seconds left run down, so the seconds left at which it
-    // first differs are the most seconds below `left_s` with a different fill.
-    let moved = |left: u64| pct_elapsed(left, ttl_secs) != fill;
-    if left_s == 0 || !moved(0) {
-        return Some(expires_at_ms);
-    }
-    // `moved(low)` holds and `moved(high)` does not.
-    let (mut low, mut high) = (0, left_s);
-    while high - low > 1 {
-        let middle = low + (high - low) / 2;
-        if moved(middle) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    // The seconds left fall to `low` once fewer than `low + 1` whole seconds remain to
-    // the expiry rounded up; `low` is below `left_s`, which came from an i64.
-    let fill_moves = up_to_second(expires_at_ms) - (low as i64 + 1) * 1000 + 1;
-    Some(fill_moves.min(expires_at_ms))
+            .any(|window| !reset_passed(window, now_ms))
 }
 
 #[cfg(test)]
@@ -590,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_warm_cache_shows_the_share_of_its_ttl_gone_and_when_it_goes_cold() {
+    fn a_warm_cache_shows_the_share_of_its_ttl_left_and_when_it_goes_cold() {
         // Written 108 s ago with a 5-minute TTL: 3:12 left, cold at 1:29:12 PM.
         let usage = UsageState {
             cache: Some(CacheState {
@@ -603,7 +569,7 @@ mod tests {
             views(&usage, None),
             vec![RingView {
                 kind: RingKind::Cache,
-                fill: 36.0,
+                fill: 64.0,
                 level: Some(LimitLevel::Ok),
                 caption: "Cache".into(),
                 label: "Prompt cache: warm, cold in 3:12".into(),
@@ -614,6 +580,24 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    #[test]
+    fn the_cache_ring_starts_full_and_empties_as_its_ttl_runs_out() {
+        let look = |gone_ms: i64| {
+            let ring = &views(&cache(now() - gone_ms, 300), None)[0];
+            (ring.fill, ring.level)
+        };
+        assert_eq!(look(0), (100.0, Some(LimitLevel::Ok)));
+        assert_eq!(look(60_000), (80.0, Some(LimitLevel::Ok)));
+        assert_eq!(look(150_000), (50.0, Some(LimitLevel::Warn)));
+        assert_eq!(look(240_000), (20.0, Some(LimitLevel::Crit)));
+        assert_eq!(
+            look(299_500),
+            (0.0, Some(LimitLevel::Crit)),
+            "still warm with one second left"
+        );
+        assert_eq!(look(300_000), (0.0, None), "cold");
     }
 
     #[test]
@@ -794,129 +778,89 @@ mod tests {
         }
     }
 
-    /// The cache ring's fill and colour at `now_ms`.
-    fn cache_look(usage: &UsageState, now_ms: i64) -> Option<(f32, Option<LimitLevel>)> {
-        ring_views_in(usage, "Opus 5.5", None, now_ms, &chrono::Utc)
-            .into_iter()
-            .find(|ring| ring.kind == RingKind::Cache)
-            .map(|ring| (ring.fill, ring.level))
-    }
-
     #[test]
-    fn nothing_that_changes_with_time_needs_no_refresh() {
-        assert_eq!(rings_refresh_in(&UsageState::default(), false, now()), None);
-        let cold = UsageState {
-            context: context(1000, 200_000, 0.5),
-            cache: Some(CacheState {
-                at_ms: now() - 300_000,
-                ttl_secs: Some(300),
-            }),
-            five_hour: Some(window(10.0, None)),
-            seven_day: Some(window(10.0, Some(now() - 1000))),
+    fn without_a_ring_the_rings_are_not_redrawn() {
+        assert_eq!(rings_refresh_in(&UsageState::default(), now()), None);
+        let expired = UsageState {
+            five_hour: Some(window(10.0, Some(now() - 1000))),
+            scoped: vec![("Fable".into(), window(5.0, Some(now() - 1000)))],
             ..UsageState::default()
         };
-        assert_eq!(rings_refresh_in(&cold, false, now()), None);
+        assert_eq!(rings_refresh_in(&expired, now()), None);
     }
 
     #[test]
-    fn an_open_card_counts_down_just_after_each_whole_second() {
+    fn shown_rings_are_redrawn_just_after_each_whole_second() {
+        let only_context = UsageState {
+            context: context(1000, 200_000, 0.5),
+            ..UsageState::default()
+        };
+        assert_eq!(rings_refresh_in(&only_context, now()), Some(1005));
+        assert_eq!(rings_refresh_in(&only_context, now() + 250), Some(755));
+        assert_eq!(rings_refresh_in(&only_context, now() + 999), Some(6));
         assert_eq!(
-            rings_refresh_in(&UsageState::default(), true, now()),
-            Some(1005)
+            rings_refresh_in(&cache(now() - 300_000, 300), now()),
+            Some(1005),
+            "a cold cache still shows a grey ring"
         );
-        assert_eq!(
-            rings_refresh_in(&cache(now(), 3600), true, now() + 250),
-            Some(755)
-        );
+        assert_eq!(rings_refresh_in(&cache(now(), 3600), now() + 1), Some(1004));
+        let no_reset = UsageState {
+            five_hour: Some(window(12.0, None)),
+            ..UsageState::default()
+        };
+        assert_eq!(rings_refresh_in(&no_reset, now()), Some(1005));
     }
 
     #[test]
-    fn a_warm_cache_wakes_the_rings_when_its_fill_moves_on_a_percent() {
-        // A 1-hour cache: its fill reaches 1% once 18 s are gone, then moves every 36 s.
-        let hour = cache(now(), 3600);
-        assert_eq!(rings_refresh_in(&hour, false, now()), Some(17_006));
-        assert_eq!(rings_refresh_in(&hour, false, now() + 17_006), Some(36_000));
+    fn a_limit_ring_is_redrawn_until_its_reset_passes() {
+        let usage = UsageState {
+            five_hour: Some(window(10.0, Some(now() + 2000))),
+            ..UsageState::default()
+        };
+        assert_eq!(rings_refresh_in(&usage, now()), Some(1005));
         assert_eq!(
-            cache_look(&hour, now() + 17_006).map(|look| look.0),
-            Some(1.0)
+            rings_refresh_in(&usage, now() + 2000),
+            Some(1005),
+            "still shown at the reset itself"
         );
-        // A 5-minute cache moves every 3 s.
-        let five = cache(now() - 108_000, 300);
-        assert_eq!(rings_refresh_in(&five, false, now() + 1_006), Some(3_000));
+        assert_eq!(rings_refresh_in(&usage, now() + 2001), None);
     }
 
     #[test]
-    fn the_cache_ring_looks_the_same_until_the_refresh_and_different_at_it() {
-        for (usage, from) in [
-            (cache(now(), 3600), now()),
-            (cache(now() - 1_234_567, 3600), now()),
-            (cache(now() - 108_000, 300), now() + 250),
-            (cache(now() - 149_400, 300), now()),
-            (cache(now(), 90), now() + 999),
-        ] {
-            let mut at = from;
-            for _ in 0..5 {
-                let wait = rings_refresh_in(&usage, false, at).unwrap() as i64;
-                let before = cache_look(&usage, at);
+    fn the_redraw_follows_whether_any_ring_shows() {
+        let passed = Some(now() - 1000);
+        let cases = [
+            UsageState::default(),
+            UsageState {
+                context: context(1000, 200_000, 0.5),
+                ..UsageState::default()
+            },
+            cache(now() - 108_000, 300),
+            cache(now() - 300_000, 300),
+            UsageState {
+                five_hour: Some(window(10.0, passed)),
+                seven_day: Some(window(20.0, passed)),
+                scoped: vec![("Fable".into(), window(5.0, passed))],
+                ..UsageState::default()
+            },
+            UsageState {
+                five_hour: Some(window(10.0, passed)),
+                seven_day: Some(window(20.0, Some(now() + 86_400_000))),
+                ..UsageState::default()
+            },
+            UsageState {
+                scoped: vec![("Fable".into(), window(5.0, Some(now() + 3000)))],
+                ..UsageState::default()
+            },
+        ];
+        for usage in &cases {
+            for at in [now(), now() + 5_000] {
                 assert_eq!(
-                    cache_look(&usage, at + wait - 6),
-                    before,
+                    rings_refresh_in(usage, at).is_some(),
+                    !ring_views_in(usage, "Opus 5.5", None, at, &chrono::Utc).is_empty(),
                     "{usage:?} at {at}"
                 );
-                assert_ne!(cache_look(&usage, at + wait), before, "{usage:?} at {at}");
-                at += wait;
             }
         }
-    }
-
-    #[test]
-    fn a_full_cache_ring_wakes_the_rings_when_it_goes_cold() {
-        let usage = cache(now() - 299_500, 300);
-        assert_eq!(
-            cache_look(&usage, now()),
-            Some((100.0, Some(LimitLevel::Crit)))
-        );
-        assert_eq!(rings_refresh_in(&usage, false, now()), Some(505));
-        assert_eq!(cache_look(&usage, now() + 505), Some((0.0, None)));
-        assert_eq!(rings_refresh_in(&usage, false, now() + 505), None);
-    }
-
-    #[test]
-    fn a_limit_wakes_the_rings_when_its_reset_passes() {
-        let usage = UsageState {
-            five_hour: Some(window(10.0, Some(now() + 3 * 3_600_000))),
-            seven_day: Some(window(10.0, Some(now() + 2 * 3_600_000))),
-            scoped: vec![("Fable".into(), window(5.0, Some(now() + 5 * 3_600_000)))],
-            ..UsageState::default()
-        };
-        assert_eq!(rings_refresh_in(&usage, false, now()), Some(7_200_006));
-        assert_eq!(
-            kinds(&ring_views_in(
-                &usage,
-                "Opus 5.5",
-                None,
-                now() + 7_200_006,
-                &chrono::Utc
-            )),
-            vec![RingKind::FiveHour, RingKind::Scoped("Fable".into())]
-        );
-        let soon = UsageState {
-            five_hour: Some(window(10.0, Some(now() + 600_000))),
-            ..UsageState::default()
-        };
-        assert_eq!(
-            rings_refresh_in(&soon, false, now()),
-            Some(600_006),
-            "a reset within the hour does not tick every second"
-        );
-    }
-
-    #[test]
-    fn the_rings_wake_for_whichever_change_comes_first() {
-        let usage = UsageState {
-            five_hour: Some(window(10.0, Some(now() + 10_000))),
-            ..cache(now(), 3600)
-        };
-        assert_eq!(rings_refresh_in(&usage, false, now()), Some(10_006));
     }
 }

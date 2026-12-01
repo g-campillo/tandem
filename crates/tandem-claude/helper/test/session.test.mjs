@@ -1047,6 +1047,24 @@ async function runTools(h) {
   return { from, id, before, after: Date.now() };
 }
 
+/** Lets pending promise callbacks run, such as the end of a fetch whose figures just came. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+/** How many times the plan's usage was asked for in the query. */
+function fetches(query) {
+  return query.calls.filter(([name]) => name === 'usage').length;
+}
+
+/** Matches a `limits` event whose 5-hour window is at `pct`. */
+function limitsAt(pct) {
+  return (frame) => isEvent('limits')(frame) && frame.five_hour?.pct === pct;
+}
+
+/** Mocks `setTimeout` and `Date` from noon on 1 December 2026; `setImmediate` stays real. */
+function mockClock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-01T12:00:00Z') });
+}
+
 test('tool calls carry their id, tool, parent and detail', async () => {
   const h = start();
   await h.open();
@@ -1197,7 +1215,7 @@ test('without getContextUsage the context comes from the last main response', as
   assert.ok(h.frames.indexOf(context[0]) > finished, 'reported once the window is known');
 });
 
-test('context usage and plan limits are asked for after open and after each turn', async () => {
+test('the context size is asked for after open and after each turn, the plan usage after open', async () => {
   const h = start({ MOCK_USAGE: 'ok' });
   const { query } = await h.open();
   const context = await h.waitFor(isEvent('usage_context'));
@@ -1248,7 +1266,7 @@ test('context usage and plan limits are asked for after open and after each turn
       ['usage', { skipBehaviors: true }],
       ['getContextUsage', { detail: 'summary' }],
     ],
-    'the plan usage is asked for at most every 180 s',
+    'the plan usage is not asked for after a turn',
   );
 });
 
@@ -1368,6 +1386,127 @@ test('a session that closed reports no late usage', async () => {
   answer({ totalTokens: 1, maxTokens: 2, model: 'm' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(events(h, from), []);
+});
+
+test('the plan usage is fetched when the session opens and every 60 s after', async (t) => {
+  mockClock(t);
+  const h = start({ MOCK_USAGE: 'live' });
+  const { query } = await h.open();
+  await h.waitFor(limitsAt(10));
+  await settle();
+  t.mock.timers.tick(59_999);
+  await settle();
+  assert.equal(fetches(query), 1);
+  t.mock.timers.tick(1);
+  await h.waitFor(limitsAt(20));
+  await settle();
+  t.mock.timers.tick(60_000);
+  await h.waitFor(limitsAt(30));
+  assert.equal(fetches(query), 3);
+});
+
+test('refresh_usage replies at once and fetches unless the last fetch started under 10 s ago', async (t) => {
+  mockClock(t);
+  const h = start({ MOCK_USAGE: 'live' });
+  const { query } = await h.open();
+  await h.waitFor(limitsAt(10));
+  const early = h.send({ type: 'refresh_usage' });
+  assert.deepEqual(h.frames.find(isReply(early)), { type: 'reply', id: early, ok: true, data: {} });
+  await settle();
+  assert.equal(fetches(query), 1, 'the last fetch started just now');
+
+  t.mock.timers.tick(10_000);
+  const later = h.send({ type: 'refresh_usage' });
+  assert.deepEqual(h.frames.find(isReply(later)), { type: 'reply', id: later, ok: true, data: {} });
+  await h.waitFor(limitsAt(20));
+  await settle();
+
+  t.mock.timers.tick(59_999);
+  await settle();
+  assert.equal(fetches(query), 2, 'the next timed fetch comes 60 s after the asked one');
+  t.mock.timers.tick(1);
+  await h.waitFor(limitsAt(30));
+});
+
+test('only one plan usage fetch runs at a time, and one that hangs for 30 s stops holding back the next', async (t) => {
+  mockClock(t);
+  const h = start({ MOCK_USAGE: 'live' });
+  const { query } = await h.open();
+  await h.waitFor(limitsAt(10));
+  await settle();
+  query.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = (opts) => {
+    query.calls.push(['usage', opts]);
+    return new Promise(() => {});
+  };
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(fetches(query), 2);
+
+  t.mock.timers.tick(15_000);
+  h.send({ type: 'refresh_usage' });
+  await settle();
+  assert.equal(fetches(query), 2, 'the hanging fetch still holds back the next');
+
+  t.mock.timers.tick(15_000);
+  await settle();
+  h.send({ type: 'refresh_usage' });
+  await settle();
+  assert.equal(fetches(query), 3, 'after 30 s the hanging fetch no longer holds back the next');
+});
+
+test('a failed plan usage fetch keeps the last figures and the timed fetches go on', async (t) => {
+  mockClock(t);
+  const h = start({ MOCK_USAGE: 'live' });
+  const { query } = await h.open();
+  await h.waitFor(limitsAt(10));
+  await settle();
+  const live = query.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+  query.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = (opts) => {
+    query.calls.push(['usage', opts]);
+    return Promise.reject(new Error('429 Too Many Requests'));
+  };
+  const from = h.frames.length;
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(fetches(query), 2);
+  assert.deepEqual(h.frames.slice(from), [], 'no limits, notice or session_closed');
+
+  query.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = live;
+  t.mock.timers.tick(60_000);
+  await h.waitFor(limitsAt(20), from);
+});
+
+test('closing the session stops the timed fetches', async (t) => {
+  mockClock(t);
+  const h = start({ MOCK_USAGE: 'live' });
+  const { query } = await h.open();
+  await h.waitFor(limitsAt(10));
+  const closed = h.send({ type: 'close_session' });
+  await h.waitFor(isReply(closed));
+  t.mock.timers.tick(180_000);
+  await settle();
+  assert.equal(fetches(query), 1);
+});
+
+test('refresh_usage without an open session replies ok and fetches nothing', async () => {
+  const h = start({ MOCK_USAGE: 'live' });
+  const opened = queries.length;
+  const id = h.send({ type: 'refresh_usage' });
+  assert.deepEqual(await h.waitFor(isReply(id)), { type: 'reply', id, ok: true, data: {} });
+  await settle();
+  assert.equal(queries.length, opened);
+  assert.equal(h.frames.length, 1);
+});
+
+test('a live mock reply writes a 5-minute cache', async () => {
+  const h = start({ MOCK_USAGE: 'live' });
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('hello');
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  assert.equal(finished.status, 'completed');
+  assert.deepEqual(eventsNamed(h, 'cache', from).map(({ ttl }) => ttl), ['5m']);
+  assert.deepEqual(eventsNamed(h, 'assistant_text', from).map(({ text }) => text), ['ok']);
 });
 
 // --- host frames -----------------------------------------------------------------------

@@ -64,6 +64,11 @@ pub enum Outgoing {
     Interrupt {
         id: u64,
     },
+    /// Asks the helper to fetch the plan's usage limits now. It replies at once; new
+    /// figures follow as a `limits` event.
+    RefreshUsage {
+        id: u64,
+    },
     CloseSession {
         id: u64,
     },
@@ -400,6 +405,14 @@ mod tests {
             },
         };
         assert!(encode(&frame).is_err());
+    }
+
+    #[test]
+    fn refresh_usage_is_a_frame_of_its_own() {
+        assert_eq!(
+            encode(&Outgoing::RefreshUsage { id: 7 }).unwrap(),
+            b"{\"v\":1,\"type\":\"refresh_usage\",\"id\":7}\n"
+        );
     }
 
     #[test]
