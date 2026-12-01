@@ -1,6 +1,6 @@
 //! The chat panel beside the editor: header, connection notice, transcript, the card of the
 //! step being built (or of the finished task), and composer.
-use super::chat_logic::{check_title, finding_label, task_menu_name, task_status};
+use super::chat_logic::{check_title, finding_label, task_menu_label, task_menu_name};
 use super::chat_timeline::{
     BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Row, block_max_height, dot_state,
     fence_label, in_running_turn, timeline,
@@ -13,7 +13,7 @@ use super::panels::code_note;
 use super::*;
 use crate::appearance::{
     Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, palette, panel_error,
-    path_button, solid_section, wrapping_button,
+    path_button, solid_section, truncating_button,
 };
 use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
 use gpui_kit::assets::IconName as Lucide;
@@ -462,7 +462,7 @@ impl Workspace {
             .map(|task| {
                 (
                     task.id.clone(),
-                    format!("{} · {}", task.title, task_status(task.phase, task.closed)),
+                    task_menu_label(&task.title, task.phase, task.closed),
                     active.as_deref() == Some(task.id.as_str()),
                 )
             })
@@ -470,7 +470,7 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         // The default variant's border and fill and the caret make it read as a button
         // that opens a menu, not as text.
-        wrapping_button(Button::new("chat-task"), title, cx)
+        let button = truncating_button(Button::new("chat-task"), title, cx)
             .accessibility_label(name)
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
@@ -489,7 +489,14 @@ impl Workspace {
                             .on_click(on_command(&weak, Command::SelectTask(id.clone()))),
                     )
                 })
-            })
+            });
+        // The menu puts the button in a box as wide as the whole title. This box may
+        // shrink to the header's width, so a long title is cut with "…" instead of
+        // running past the pane.
+        div()
+            .min_w_0()
+            .max_w_full()
+            .child(button)
             .into_any_element()
     }
 

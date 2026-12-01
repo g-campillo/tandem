@@ -91,6 +91,30 @@ pub fn task_status(phase: Phase, closed: bool) -> &'static str {
     }
 }
 
+/// How many characters of a task's title a row of the task menu shows: a short name fits
+/// whole, and a longer one cut with "…" still leaves room for the status.
+pub const TASK_MENU_TITLE_CHARS: usize = 40;
+
+/// `text` when it has at most `max` characters; otherwise its first `max` characters,
+/// without the spaces they end in, and "…".
+pub fn ellipsize(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
+}
+
+/// One task in the task menu: its title, cut to 40 characters with "…", then where it
+/// is, so a long title never pushes the status out of the menu. The task button's
+/// accessible name keeps the whole title (`task_menu_name`).
+pub fn task_menu_label(title: &str, phase: Phase, closed: bool) -> String {
+    format!(
+        "{} · {}",
+        ellipsize(title, TASK_MENU_TITLE_CHARS),
+        task_status(phase, closed)
+    )
+}
+
 /// The accessible name of the task button in the chat header, given the active task's
 /// title, phase and whether it is closed: it says the button opens the task menu and,
 /// because the header shows no phase, where the task is.
@@ -372,6 +396,65 @@ mod tests {
         assert_eq!(task_status(Phase::Done, false), "Done");
         assert_eq!(task_status(Phase::Done, true), "Closed");
         assert_eq!(task_status(Phase::Build, false), "Build");
+    }
+
+    #[test]
+    fn task_menu_name_keeps_a_long_title_whole() {
+        let title = "é".repeat(60);
+        assert_eq!(
+            task_menu_name(Some((&title, Phase::Plan, false))),
+            format!("Task menu: {title} (Plan)")
+        );
+    }
+
+    #[test]
+    fn ellipsize_cuts_text_longer_than_max_characters_and_adds_an_ellipsis() {
+        assert_eq!(ellipsize("Fix the parser", 40), "Fix the parser");
+        assert_eq!(ellipsize("abcd", 4), "abcd");
+        assert_eq!(ellipsize("abcde", 4), "abcd…");
+        assert_eq!(ellipsize("", 4), "");
+    }
+
+    #[test]
+    fn ellipsize_drops_the_spaces_a_cut_ends_in() {
+        assert_eq!(ellipsize("abc def", 4), "abc…");
+    }
+
+    #[test]
+    fn ellipsize_counts_characters_not_bytes() {
+        assert_eq!(
+            ellipsize(&"é".repeat(41), 40),
+            format!("{}…", "é".repeat(40))
+        );
+        assert_eq!(ellipsize(&"é".repeat(40), 40), "é".repeat(40));
+    }
+
+    #[test]
+    fn task_menu_label_shows_a_short_title_whole_and_its_status() {
+        assert_eq!(
+            task_menu_label("Fix the parser", Phase::Build, false),
+            "Fix the parser · Build"
+        );
+        let forty = "a".repeat(40);
+        assert_eq!(
+            task_menu_label(&forty, Phase::Discuss, false),
+            format!("{forty} · Discuss")
+        );
+    }
+
+    #[test]
+    fn task_menu_label_cuts_a_long_title_to_40_characters_before_the_status() {
+        let title = "Add a --json flag to the CLI (Claude did step 1)";
+        assert_eq!(title.chars().count(), 48);
+        assert_eq!(
+            task_menu_label(title, Phase::Build, false),
+            "Add a --json flag to the CLI (Claude did… · Build"
+        );
+        let sixty = "b".repeat(60);
+        assert_eq!(
+            task_menu_label(&sixty, Phase::Done, true),
+            format!("{}… · Closed", "b".repeat(40))
+        );
     }
 
     #[test]

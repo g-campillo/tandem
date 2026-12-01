@@ -46,7 +46,7 @@ The send button sits inside the message box, at its bottom right. The small ring
 
 Commands Claude ran, its edits and the files it wrote show in code cards, and code in its replies in boxes that look the same, with the language and a **Copy** button in the top-right corner. A card or box shows at most 16 lines and scrolls inside itself past that, and sideways for long lines, with a scroll bar along each edge that has more; once it reaches its end, the wheel scrolls the chat again. Every **Copy** button in the chat, and the sign-in command's in Settings, shows a check mark and `Copied` for about a second after a click.
 
-Each project has its own list of tasks. The task button in the chat header shows the active task's title (`Tasks` when there is none) with a border and a `▾`; its menu offers `New task` (also in the **Chat** menu) and lists the tasks as `<title> · <phase>`. A task is titled after your first message, and after the plan's goal once there is a plan. `New task` does nothing while the current task is still empty, and you cannot switch tasks while Claude is working.
+Each project has its own list of tasks. The task button in the chat header shows the active task's title (`Tasks` when there is none) with a border and a `▾`; its menu offers `New task` (also in the **Chat** menu) and lists the tasks as `<title> · <phase>`. A title too wide for the button ends in `…`, and in the menu a title longer than 40 characters is cut to 40 with `…`, so the phase always shows. A task is titled after your first message, and after the plan's goal once there is a plan. `New task` does nothing while the current task is still empty, and you cannot switch tasks while Claude is working.
 
 ### Discuss
 
