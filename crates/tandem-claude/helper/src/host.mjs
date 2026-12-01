@@ -108,6 +108,12 @@ export function createHelper({ sdk, write, versions, env, onExit }) {
           session?.interrupt();
           reply({});
           return;
+        case 'refresh_usage':
+          // The reply only says the fetch was asked for; new figures follow as a `limits`
+          // event. Without an open session there is nothing to fetch.
+          session?.refreshUsage();
+          reply({});
+          return;
         case 'close_session':
           closeSession();
           reply({});

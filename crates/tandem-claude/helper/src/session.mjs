@@ -31,8 +31,12 @@ const DECLINED_MESSAGE = 'The user declined this in Tandem.';
 const STOPPED_MESSAGE = 'Claude Code stopped.';
 const MISSING_CONVERSATION = /No conversation found with session ID/;
 const TANDEM_TOOL_PREFIX = 'mcp__tandem__';
-/** The plan's usage is asked for at most this often after turns. */
-const USAGE_REFRESH_MS = 180_000;
+/** While the session is open, the plan's usage is fetched this often. */
+const USAGE_POLL_MS = 60_000;
+/** A fetch Tandem asks for is skipped when the last one started less than this long ago. */
+const USAGE_MIN_GAP_MS = 10_000;
+/** A fetch that has not answered after this long no longer holds back the next one. */
+const USAGE_FETCH_WAIT_MS = 30_000;
 /** The model of the assistant message Claude Code makes up to report an API error. */
 const SYNTHETIC_MODEL = '<synthetic>';
 const THINKING_BLOCKS = new Set(['thinking', 'redacted_thinking']);
@@ -158,7 +162,12 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   /** The message id of the last main response the cache ledger recorded. */
   let lastResponseId;
   const limits = createLimits();
-  let usageAskedAt = null;
+  /** When the last fetch of the plan's usage started (epoch ms), or null before the first. */
+  let limitsAskedAt = null;
+  /** The fetch still running, if any: only one runs at a time. */
+  let limitsFetch = null;
+  /** The timer of the next timed fetch. */
+  let limitsTimer = null;
 
   async function preToolUse(input) {
     try {
@@ -288,6 +297,10 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   /** Ends the session on purpose: nothing more reaches the SDK and no session_closed is sent. */
   function stop() {
     closed = true;
+    if (limitsTimer !== null) {
+      clearTimeout(limitsTimer);
+      limitsTimer = null;
+    }
     queue.end();
     try {
       q?.close();
@@ -536,15 +549,43 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   }
 
   /**
-   * Refreshes the context size, and the plan's limits when `force` is set or they were
-   * last asked for over 180 s ago. Never awaited: a turn never waits for either.
+   * Fetches the plan's limits, unless a fetch is still running, and sets the next timed
+   * fetch USAGE_POLL_MS from now. A fetch that has not answered after USAGE_FETCH_WAIT_MS
+   * stops holding back the next one; its answer, if it still comes, counts.
    */
-  function refreshUsage(force) {
-    refreshContext().catch(() => {});
-    if (force || usageAskedAt === null || Date.now() - usageAskedAt >= USAGE_REFRESH_MS) {
-      usageAskedAt = Date.now();
-      refreshLimits().catch(() => {});
+  function fetchLimits() {
+    if (closed || refused || !ready) {
+      return;
     }
+    if (limitsTimer !== null) {
+      clearTimeout(limitsTimer);
+    }
+    limitsTimer = setTimeout(fetchLimits, USAGE_POLL_MS);
+    limitsTimer.unref?.();
+    if (limitsFetch !== null) {
+      return;
+    }
+    limitsAskedAt = Date.now();
+    let waiting;
+    const giveUp = new Promise((resolve) => {
+      waiting = setTimeout(resolve, USAGE_FETCH_WAIT_MS);
+      waiting.unref?.();
+    });
+    const fetch = Promise.race([refreshLimits(), giveUp]).finally(() => {
+      clearTimeout(waiting);
+      if (limitsFetch === fetch) {
+        limitsFetch = null;
+      }
+    });
+    limitsFetch = fetch;
+  }
+
+  /** Tandem asks for the plan's limits now, as when its window became active. */
+  function requestLimits() {
+    if (limitsAskedAt !== null && Date.now() - limitsAskedAt < USAGE_MIN_GAP_MS) {
+      return;
+    }
+    fetchLimits();
   }
 
   function onResult(message) {
@@ -572,7 +613,8 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       }
     }
     finishTurn(status, error);
-    refreshUsage(false);
+    // The plan's limits come from the timed fetches, not after each turn.
+    refreshContext().catch(() => {});
   }
 
   function onMessage(message) {
@@ -638,7 +680,10 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     ready = true;
     if (auth.ok) {
       // After the open reply is written, so these never arrive before it.
-      setImmediate(() => refreshUsage(true));
+      setImmediate(() => {
+        refreshContext().catch(() => {});
+        fetchLimits();
+      });
     }
     return {
       auth,
@@ -764,6 +809,8 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     runTurn,
     interrupt,
     close,
+    /** Fetches the plan's limits now unless one started under 10 s ago; never awaited. */
+    refreshUsage: requestLimits,
     get busy() {
       return current !== null;
     },
