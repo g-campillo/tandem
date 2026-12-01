@@ -1,14 +1,16 @@
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::color::Colors as TermColors;
 use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::vte::ansi::{CursorShape, Processor};
+use alacritty_terminal::vte::ansi::{Color as TermColor, CursorShape, NamedColor, Processor, Rgb};
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt};
 use gpui_kit::*;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,6 +21,38 @@ mod tests;
 
 /// The rows of the terminal.
 const ROWS: u16 = 9;
+
+/// The key context of the terminal view.
+const KEY_CONTEXT: &str = "Terminal";
+
+/// Key bindings that keep Tab and ⇧Tab for the shell while the terminal has focus. The
+/// toolkit binds both to moving the focus in its `Root` context; a `NoAction` binding in
+/// the deeper `Terminal` context switches those off there, so the keys reach
+/// `TerminalView::key`. main.rs binds these.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("tab", NoAction, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(KEY_CONTEXT)),
+    ]
+}
+
+/// The bytes a named key sends to the shell, or `None` for a key that types its
+/// character. ⇧Tab sends the back-tab sequence ESC [ Z, as xterm does.
+fn named_key_bytes(key: &str, shift: bool) -> Option<&'static [u8]> {
+    let bytes: &'static [u8] = match key {
+        "enter" => b"\r",
+        "backspace" => b"\x7f",
+        "tab" if shift => b"\x1b[Z",
+        "tab" => b"\t",
+        "escape" => b"\x1b",
+        "up" => b"\x1b[A",
+        "down" => b"\x1b[B",
+        "right" => b"\x1b[C",
+        "left" => b"\x1b[D",
+        _ => return None,
+    };
+    Some(bytes)
+}
 
 /// The font the terminal's output is drawn in.
 #[derive(Clone, Debug, PartialEq)]
@@ -255,37 +289,59 @@ pub struct Terminal {
     revision: Arc<AtomicU64>,
 }
 
+/// The command that starts the user's shell in `cwd`: `$SHELL` (else the account's shell,
+/// else /bin/sh), started as a login shell the way Terminal starts it (`argv[0]` is "-zsh"),
+/// so it reads the user's startup files: their prompt, aliases, functions and PATH.
+fn shell_command(cwd: &Path) -> CommandBuilder {
+    // A builder without arguments runs portable-pty's default program: the shell above,
+    // as a login shell.
+    let mut command = CommandBuilder::new_default_prog();
+    command.cwd(cwd);
+    command.env("TERM", "xterm-256color");
+    // Programs may send 24-bit colour, and macOS `ls` colours its output only with CLICOLOR
+    // set. The user's startup files can still change either.
+    command.env("COLORTERM", "truecolor");
+    command.env("CLICOLOR", "1");
+    // Name this terminal to the shell. A Tandem started from Terminal would otherwise pass
+    // on Terminal's name and session, and macOS's /etc/zshrc would then load Terminal's
+    // session restore (/etc/zshrc_Apple_Terminal) here.
+    command.env("TERM_PROGRAM", "Tandem");
+    command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    command.env_remove("TERM_SESSION_ID");
+    // Finder launches have a sparse PATH. Add the usual tool folders after the inherited
+    // ones; the shell's startup files (path_helper, Homebrew's shellenv) put theirs first.
+    let mut paths: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        for candidate in [
+            PathBuf::from(home).join(".cargo/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ] {
+            if candidate.is_dir() && !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
+    if let Ok(path) = std::env::join_paths(paths) {
+        command.env("PATH", path);
+    }
+    command
+}
+
 impl Terminal {
+    /// Starts the user's shell (see `shell_command`) in `cwd`.
     pub fn new(cwd: &Path) -> Result<Self> {
+        Self::spawn(shell_command(cwd))
+    }
+
+    /// Runs `command` in a new PTY of the terminal's size and reads its output into the grid.
+    fn spawn(command: CommandBuilder) -> Result<Self> {
         let size = Size {
             rows: ROWS,
             cols: 100,
         };
         let pair = native_pty_system().openpty(size.pty())?;
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.arg("-i");
-        command.cwd(cwd);
-        command.env("TERM", "xterm-256color");
-        command.env("PS1", "tandem$ ");
-        command.env("ENV", "/dev/null");
-        // Finder launches have a sparse PATH. Extend only this child process,
-        // preserving inherited precedence and leaving shell/global files alone.
-        let mut paths: Vec<PathBuf> =
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-        if let Some(home) = std::env::var_os("HOME") {
-            for candidate in [
-                PathBuf::from(home).join(".cargo/bin"),
-                PathBuf::from("/opt/homebrew/bin"),
-                PathBuf::from("/usr/local/bin"),
-            ] {
-                if candidate.is_dir() && !paths.contains(&candidate) {
-                    paths.push(candidate);
-                }
-            }
-        }
-        if let Ok(path) = std::env::join_paths(paths) {
-            command.env("PATH", path);
-        }
         let child = pair.slave.spawn_command(command)?;
         let mut reader = pair.master.try_clone_reader()?;
         let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
@@ -342,12 +398,17 @@ impl Terminal {
         visible_text(&term)
     }
 
-    /// The visible text and the cursor, read under one lock so that they agree.
-    fn snapshot(&self) -> (String, Option<CursorCell>) {
+    /// The visible text, the visible rows with their looks and the cursor, read under one
+    /// lock so that they agree.
+    fn snapshot(&self) -> (String, Vec<StyledRow>, Option<CursorCell>) {
         let Ok(term) = self.grid.lock() else {
-            return (String::new(), None);
+            return (String::new(), Vec::new(), None);
         };
-        (visible_text(&term), visible_cursor(&term))
+        (
+            visible_text(&term),
+            styled_rows(&term),
+            visible_cursor(&term),
+        )
     }
 
     fn resize(&self, rows: u16, cols: u16) -> Result<()> {
@@ -385,6 +446,288 @@ fn visible_text(term: &Term<Events>) -> String {
         .map(|line| line.trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A colour as the view paints it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Ink {
+    /// The theme's text colour.
+    #[default]
+    Text,
+    /// The theme's background colour, for inverse video of default text.
+    Back,
+    /// Entry `n` of the 256-colour palette. Entries 0–15 come from `ANSI_DARK` or
+    /// `ANSI_LIGHT` when the row is drawn, so a theme change recolours the output at once.
+    Indexed(u8),
+    /// An exact colour: 24-bit colour, or a palette entry the program redefined (OSC 4).
+    Rgb(Rgb),
+}
+
+/// How a cell's underline is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum UnderlineLook {
+    #[default]
+    None,
+    /// Single, double, dotted and dashed underlines.
+    Straight,
+    /// A curly underline (SGR 4:3).
+    Wavy,
+}
+
+/// How a run of cells is drawn. The default is plain text in the theme's colours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CellLook {
+    fg: Ink,
+    /// `None`: no background of its own, so the panel shows through.
+    bg: Option<Ink>,
+    bold: bool,
+    dim: bool,
+    italic: bool,
+    underline: UnderlineLook,
+    strikeout: bool,
+}
+
+/// One visible row as the view draws it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct StyledRow {
+    text: String,
+    /// Byte ranges of `text`, in order, together covering all of it, each with the look
+    /// of its cells. Neighbouring ranges have different looks.
+    spans: Vec<(Range<usize>, CellLook)>,
+}
+
+/// The colour `value` written as 0xRRGGBB.
+const fn hex(value: u32) -> Rgb {
+    Rgb {
+        r: (value >> 16) as u8,
+        g: (value >> 8) as u8,
+        b: value as u8,
+    }
+}
+
+/// The 16 ANSI colours in Tandem's dark look: black, red, green, yellow, blue, magenta, cyan
+/// and white, then their bright variants. Each has a contrast of at least 3:1 against the
+/// dark terminal panel (#1E1E1E), and red to white at least 4.5:1. Black is a visible grey
+/// because zsh-syntax-highlighting draws comments in black.
+const ANSI_DARK: [Rgb; 16] = [
+    hex(0x707070),
+    hex(0xFF7B72),
+    hex(0x3FB950),
+    hex(0xD29922),
+    hex(0x58A6FF),
+    hex(0xBC8CFF),
+    hex(0x39C5CF),
+    hex(0xC8C8C8),
+    hex(0x8C8C8C),
+    hex(0xFFA198),
+    hex(0x56D364),
+    hex(0xE3B341),
+    hex(0x79C0FF),
+    hex(0xD2A8FF),
+    hex(0x56D4DD),
+    hex(0xFFFFFF),
+];
+
+/// The 16 ANSI colours in Tandem's light look, in the order of `ANSI_DARK`. Each has a
+/// contrast of at least 3:1 against the light terminal panel (#F2F2F2), and red to white at
+/// least 4.5:1. White is a mid grey, for the same reason black is a grey in the dark look:
+/// programs draw text in it.
+const ANSI_LIGHT: [Rgb; 16] = [
+    hex(0x1F1F1F),
+    hex(0xCF222E),
+    hex(0x116329),
+    hex(0x4D2D00),
+    hex(0x0969DA),
+    hex(0x7C4AD9),
+    hex(0x17767D),
+    hex(0x6B6B6B),
+    hex(0x595959),
+    hex(0xA40E26),
+    hex(0x1A7F37),
+    hex(0x633C01),
+    hex(0x1A7AE6),
+    hex(0x8A5CE8),
+    hex(0x2B8299),
+    hex(0x808080),
+];
+
+/// Entry `index` of the xterm 256-colour palette in the dark or light look: the 16 ANSI
+/// colours of that look, a 6×6×6 colour cube, then 24 greys.
+fn indexed_rgb(index: u8, dark: bool) -> Rgb {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    match index {
+        0..=15 => {
+            let ansi = if dark { &ANSI_DARK } else { &ANSI_LIGHT };
+            ansi[usize::from(index)]
+        }
+        16..=231 => {
+            let i = usize::from(index - 16);
+            Rgb {
+                r: LEVELS[i / 36],
+                g: LEVELS[i / 6 % 6],
+                b: LEVELS[i % 6],
+            }
+        }
+        _ => {
+            let level = 8 + 10 * (index - 232);
+            Rgb {
+                r: level,
+                g: level,
+                b: level,
+            }
+        }
+    }
+}
+
+/// The colour `ink` paints in the dark or light look, or `None` for the theme's text and
+/// background colours, which the view takes from the theme.
+fn ink_rgb(ink: Ink, dark: bool) -> Option<Rgb> {
+    match ink {
+        Ink::Indexed(index) => Some(indexed_rgb(index, dark)),
+        Ink::Rgb(color) => Some(color),
+        Ink::Text | Ink::Back => None,
+    }
+}
+
+/// The ink of a cell colour, and whether the colour is a dim one. Palette entries the
+/// program redefined in `colors` (OSC 4) become exact colours.
+fn cell_ink(color: TermColor, colors: &TermColors) -> (Ink, bool) {
+    let palette = |index: u8| colors[usize::from(index)].map_or(Ink::Indexed(index), Ink::Rgb);
+    match color {
+        TermColor::Spec(color) => (Ink::Rgb(color), false),
+        TermColor::Indexed(index) => (palette(index), false),
+        TermColor::Named(name) if (name as usize) < 16 => (palette(name as u8), false),
+        TermColor::Named(NamedColor::Background) => (Ink::Back, false),
+        TermColor::Named(NamedColor::DimForeground) => (Ink::Text, true),
+        TermColor::Named(name) if (NamedColor::DimBlack..=NamedColor::DimWhite).contains(&name) => {
+            (
+                palette((name as usize - NamedColor::DimBlack as usize) as u8),
+                true,
+            )
+        }
+        // The foreground, the bright foreground and the cursor colour.
+        TermColor::Named(_) => (Ink::Text, false),
+    }
+}
+
+/// How `cell` is drawn: its colours, with inverse and hidden text applied, and its text
+/// attributes. Bold does not brighten the colours.
+fn cell_look(cell: &Cell, colors: &TermColors) -> CellLook {
+    let (mut fg, dim_color) = cell_ink(cell.fg, colors);
+    // The default background paints nothing.
+    let mut bg = Some(cell_ink(cell.bg, colors).0).filter(|ink| *ink != Ink::Back);
+    let flags = cell.flags;
+    if flags.contains(Flags::INVERSE) {
+        (fg, bg) = (bg.unwrap_or(Ink::Back), Some(fg));
+    }
+    if flags.contains(Flags::HIDDEN) {
+        fg = bg.unwrap_or(Ink::Back);
+    }
+    let underline = if flags.contains(Flags::UNDERCURL) {
+        UnderlineLook::Wavy
+    } else if flags.intersects(
+        Flags::UNDERLINE
+            | Flags::DOUBLE_UNDERLINE
+            | Flags::DOTTED_UNDERLINE
+            | Flags::DASHED_UNDERLINE,
+    ) {
+        UnderlineLook::Straight
+    } else {
+        UnderlineLook::None
+    };
+    CellLook {
+        fg,
+        bg,
+        bold: flags.contains(Flags::BOLD),
+        dim: flags.contains(Flags::DIM) || dim_color,
+        italic: flags.contains(Flags::ITALIC),
+        underline,
+        strikeout: flags.contains(Flags::STRIKEOUT),
+    }
+}
+
+/// The visible rows of `term` with their looks: each row's text, without its trailing blank
+/// cells, in spans of neighbouring cells that look the same.
+fn styled_rows(term: &Term<Events>) -> Vec<StyledRow> {
+    let mut rows = vec![StyledRow::default(); term.screen_lines()];
+    // How much of each row's text to keep: up to the end of its last cell that is not blank.
+    let mut kept = vec![0; rows.len()];
+    for cell in term.grid().display_iter() {
+        if cell.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let line = cell.point.line.0 + term.grid().display_offset() as i32;
+        let Some(index) = usize::try_from(line)
+            .ok()
+            .filter(|index| *index < rows.len())
+        else {
+            continue;
+        };
+        let row = &mut rows[index];
+        let start = row.text.len();
+        row.text.push(cell.cell.c);
+        let marks = cell.cell.zerowidth().unwrap_or_default();
+        row.text.extend(marks);
+        let end = row.text.len();
+        let look = cell_look(cell.cell, term.colors());
+        match row.spans.last_mut() {
+            Some((range, last)) if *last == look => range.end = end,
+            _ => row.spans.push((start..end, look)),
+        }
+        // A blank cell shows nothing: a space without marks, background, underline or
+        // strikeout. Coloured spaces, such as a status bar's, are kept.
+        let blank = cell.cell.c == ' '
+            && marks.is_empty()
+            && look.bg.is_none()
+            && look.underline == UnderlineLook::None
+            && !look.strikeout;
+        if !blank {
+            kept[index] = end;
+        }
+    }
+    for (row, end) in rows.iter_mut().zip(kept) {
+        row.text.truncate(end);
+        row.spans.retain_mut(|(range, _)| {
+            range.end = range.end.min(end);
+            range.start < range.end
+        });
+    }
+    rows
+}
+
+/// How much dim (faint) text fades.
+const DIM_FADE: f32 = 0.4;
+
+/// `color` as a GPUI colour.
+fn hsla(color: Rgb) -> Hsla {
+    rgb((u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b)).into()
+}
+
+/// The toolkit style that draws `look` in the theme of `cx`: default text and background
+/// follow the theme, and palette colours use the theme's dark or light set.
+fn highlight(look: CellLook, cx: &App) -> HighlightStyle {
+    let dark = cx.theme().mode.is_dark();
+    let paint = |ink: Ink| match ink_rgb(ink, dark) {
+        Some(color) => hsla(color),
+        None if ink == Ink::Back => cx.theme().background.alpha(1.),
+        None => cx.theme().foreground,
+    };
+    HighlightStyle {
+        color: Some(paint(look.fg)),
+        background_color: look.bg.map(paint),
+        font_weight: look.bold.then_some(FontWeight::BOLD),
+        font_style: look.italic.then_some(FontStyle::Italic),
+        underline: (look.underline != UnderlineLook::None).then(|| UnderlineStyle {
+            thickness: px(1.),
+            wavy: look.underline == UnderlineLook::Wavy,
+            ..Default::default()
+        }),
+        strikethrough: look.strikeout.then(|| StrikethroughStyle {
+            thickness: px(1.),
+            ..Default::default()
+        }),
+        fade_out: look.dim.then_some(DIM_FADE),
+    }
 }
 
 impl Terminal {
@@ -429,6 +772,8 @@ pub struct TerminalView {
     terminal: Terminal,
     focus: FocusHandle,
     text: String,
+    /// The visible rows with their colours and styles, as of the last output.
+    rows: Vec<StyledRow>,
     revision: u64,
     columns: u16,
     font: TerminalFont,
@@ -473,7 +818,7 @@ impl TerminalView {
                         let revision = view.terminal.revision.load(Ordering::Relaxed);
                         if revision != view.revision {
                             view.revision = revision;
-                            (view.text, view.cursor) = view.terminal.snapshot();
+                            (view.text, view.rows, view.cursor) = view.terminal.snapshot();
                             view.restart_blink(cx);
                             cx.notify();
                         }
@@ -489,6 +834,7 @@ impl TerminalView {
             terminal,
             focus: cx.focus_handle(),
             text: String::new(),
+            rows: Vec::new(),
             revision: 0,
             columns: 100,
             font: TerminalFont::default(),
@@ -609,24 +955,22 @@ impl TerminalView {
             vec![key.key.as_bytes()[0] & 0x1f]
         } else if key.modifiers.platform {
             return;
+        } else if let Some(bytes) = named_key_bytes(&key.key, key.modifiers.shift) {
+            bytes.to_vec()
         } else {
-            match key.key.as_str() {
-                "enter" => b"\r".to_vec(),
-                "backspace" => vec![0x7f],
-                "tab" => b"\t".to_vec(),
-                "escape" => vec![0x1b],
-                "up" => b"\x1b[A".to_vec(),
-                "down" => b"\x1b[B".to_vec(),
-                "right" => b"\x1b[C".to_vec(),
-                "left" => b"\x1b[D".to_vec(),
-                _ => key.key_char.as_deref().unwrap_or("").as_bytes().to_vec(),
-            }
+            key.key_char.as_deref().unwrap_or("").as_bytes().to_vec()
         };
         if !bytes.is_empty() {
             let _ = self.terminal.send(&bytes);
             self.restart_blink(cx);
             cx.stop_propagation();
         }
+    }
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -644,6 +988,10 @@ impl Render for TerminalView {
                     this.sync_focus(window, cx)
                 }),
             ];
+            // The watchers start listening after this frame, so a terminal focused before its
+            // first frame (opening it focuses it) would miss its focus event and draw an
+            // unfocused cursor.
+            self.sync_focus(window, cx);
         }
         let line = self.font.line_height();
         let cursor = self.cursor_overlay(self.cell_width(window), line, cx);
@@ -654,7 +1002,7 @@ impl Render for TerminalView {
                 "Human terminal. Click to type. Control C interrupts the foreground command.",
             )
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            .key_context(KEY_CONTEXT)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
@@ -725,11 +1073,17 @@ impl Render for TerminalView {
                     .font_features(self.font.features.clone())
                     .text_size(px(self.font.size))
                     .line_height(px(line))
-                    .children(
-                        self.text
-                            .lines()
-                            .map(|text| div().h(px(line)).child(text.to_string())),
-                    )
+                    .children(self.rows.iter().map(|row| {
+                        // Default text keeps the style it inherits.
+                        let highlights = row
+                            .spans
+                            .iter()
+                            .filter(|(_, look)| *look != CellLook::default())
+                            .map(|(range, look)| (range.clone(), highlight(*look, cx)));
+                        div()
+                            .h(px(line))
+                            .child(StyledText::new(row.text.clone()).with_highlights(highlights))
+                    }))
                     .children(cursor),
             )
     }

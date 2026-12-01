@@ -1434,7 +1434,9 @@ impl Workspace {
                             cx,
                         )
                         .icon(IconName::SquareTerminal)
-                        .on_click(cx.listener(|this, _, _, cx| this.show_terminal(cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_terminal(window, cx)),
+                        ),
                     ),
             ),
         }

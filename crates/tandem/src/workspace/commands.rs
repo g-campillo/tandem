@@ -638,7 +638,7 @@ pub fn install(cx: &mut App, window: AnyWindowHandle, view: WeakEntity<Workspace
     route::<TransformToLowercase>(cx, window, &view, |v, w, c| v.transform_case(false, w, c));
     route::<ToggleExplorer>(cx, window, &view, |v, w, c| v.toggle_explorer(w, c));
     route::<ShowExplorer>(cx, window, &view, |v, w, c| v.show_explorer(w, c));
-    route::<ToggleBottomPanel>(cx, window, &view, |v, _, c| v.toggle_bottom_panel(c));
+    route::<ToggleBottomPanel>(cx, window, &view, |v, w, c| v.toggle_bottom_panel(w, c));
     route::<ToggleWordWrap>(cx, window, &view, |v, w, c| v.toggle_word_wrap(w, c));
     route::<ToggleFullScreen>(cx, window, &view, |_, w, _| w.toggle_fullscreen());
     route::<Unfold>(cx, window, &view, |v, w, c| v.unfold(w, c));

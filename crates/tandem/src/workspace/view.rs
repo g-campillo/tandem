@@ -636,7 +636,7 @@ impl Workspace {
                     bottom == BottomTab::Terminal,
                     cx,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
             )
             .child(
                 navigation_button(
@@ -679,7 +679,9 @@ impl Workspace {
                     .xsmall()
                     .accessibility_label("Hide Panel")
                     .tooltip(tooltip("Hide Panel", shortcut("Toggle Panel")))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bottom_panel(cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_bottom_panel(window, cx)),
+                    ),
             );
         let content = match bottom {
             BottomTab::Terminal => self
