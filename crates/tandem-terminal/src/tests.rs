@@ -1,11 +1,14 @@
 use super::{
-    BAR, BLINK, CursorCell, CursorLook, CursorRect, Events, Size, Terminal, TerminalFont, Writer,
-    cursor_look, cursor_on, cursor_rect, key_bindings, named_key_bytes, next_blink, scroll_lines,
-    shell_command, view_height, viewport_row, visible_cursor, visible_text, wait_for_line,
+    ANSI_DARK, ANSI_LIGHT, BAR, BLINK, CellLook, CursorCell, CursorLook, CursorRect, Events, Ink,
+    Size, StyledRow, Terminal, TerminalFont, UnderlineLook, Writer, cell_ink, cursor_look,
+    cursor_on, cursor_rect, hex, indexed_rgb, ink_rgb, key_bindings, named_key_bytes, next_blink,
+    scroll_lines, shell_command, styled_rows, view_height, viewport_row, visible_cursor,
+    visible_text, wait_for_line,
 };
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::term::color::Colors as TermColors;
 use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::vte::ansi::{CursorShape, Processor};
+use alacritty_terminal::vte::ansi::{Color as TermColor, CursorShape, NamedColor, Processor, Rgb};
 use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -467,4 +470,324 @@ fn the_next_blink_is_at_the_next_half_second_boundary() {
             "{elapsed} ms"
         );
     }
+}
+
+#[test]
+fn the_shell_command_asks_for_colour() {
+    let command = shell_command(Path::new("/tmp/project"));
+    assert_eq!(command.get_env("COLORTERM"), Some(OsStr::new("truecolor")));
+    assert_eq!(command.get_env("CLICOLOR"), Some(OsStr::new("1")));
+    assert_eq!(command.get_env("TERM"), Some(OsStr::new("xterm-256color")));
+}
+
+#[test]
+fn the_256_colour_palette_follows_xterm() {
+    let rgb = |r, g, b| Rgb { r, g, b };
+    for (index, color) in [
+        (16, rgb(0, 0, 0)),
+        (21, rgb(0, 0, 255)),
+        (196, rgb(255, 0, 0)),
+        (208, rgb(255, 135, 0)),
+        (231, rgb(255, 255, 255)),
+        (232, rgb(8, 8, 8)),
+        (244, rgb(128, 128, 128)),
+        (255, rgb(238, 238, 238)),
+    ] {
+        assert_eq!(indexed_rgb(index, true), color, "{index}");
+    }
+    for index in 0..16 {
+        assert_eq!(
+            indexed_rgb(index, true),
+            ANSI_DARK[usize::from(index)],
+            "{index}"
+        );
+        assert_eq!(
+            indexed_rgb(index, false),
+            ANSI_LIGHT[usize::from(index)],
+            "{index}"
+        );
+    }
+    for index in 16..=255 {
+        assert_eq!(
+            indexed_rgb(index, true),
+            indexed_rgb(index, false),
+            "{index}"
+        );
+    }
+}
+
+/// The WCAG contrast ratio of `a` and `b`, from 1 (the same) to 21 (black on white).
+fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let luminance = |color: Rgb| {
+        let channel = |value: u8| {
+            let c = f64::from(value) / 255.;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn the_ansi_colours_read_well_on_both_looks() {
+    for (look, colors, panel) in [
+        ("dark", ANSI_DARK, hex(0x1E1E1E)),
+        ("light", ANSI_LIGHT, hex(0xF2F2F2)),
+    ] {
+        for (index, color) in colors.into_iter().enumerate() {
+            let ratio = contrast(color, panel);
+            assert!(ratio >= 3.0, "{look} colour {index}: {ratio:.2}");
+            if (1..=7).contains(&index) {
+                assert!(ratio >= 4.5, "{look} colour {index}: {ratio:.2}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ink_rgb_resolves_palette_colours_per_look_and_leaves_theme_colours_to_the_view() {
+    assert_eq!(ink_rgb(Ink::Indexed(1), true), Some(ANSI_DARK[1]));
+    assert_eq!(ink_rgb(Ink::Indexed(1), false), Some(ANSI_LIGHT[1]));
+    let color = Rgb { r: 1, g: 2, b: 3 };
+    for dark in [true, false] {
+        assert_eq!(ink_rgb(Ink::Rgb(color), dark), Some(color));
+        assert_eq!(ink_rgb(Ink::Text, dark), None);
+        assert_eq!(ink_rgb(Ink::Back, dark), None);
+    }
+}
+
+#[test]
+fn named_and_dim_colours_map_to_inks() {
+    let colors = TermColors::default();
+    let named = |name| cell_ink(TermColor::Named(name), &colors);
+    assert_eq!(named(NamedColor::Red), (Ink::Indexed(1), false));
+    assert_eq!(named(NamedColor::BrightBlue), (Ink::Indexed(12), false));
+    assert_eq!(named(NamedColor::Foreground), (Ink::Text, false));
+    assert_eq!(named(NamedColor::BrightForeground), (Ink::Text, false));
+    assert_eq!(named(NamedColor::Cursor), (Ink::Text, false));
+    assert_eq!(named(NamedColor::Background), (Ink::Back, false));
+    assert_eq!(named(NamedColor::DimRed), (Ink::Indexed(1), true));
+    assert_eq!(named(NamedColor::DimWhite), (Ink::Indexed(7), true));
+    assert_eq!(named(NamedColor::DimForeground), (Ink::Text, true));
+    assert_eq!(
+        cell_ink(TermColor::Indexed(208), &colors),
+        (Ink::Indexed(208), false)
+    );
+    let color = Rgb { r: 1, g: 2, b: 3 };
+    assert_eq!(
+        cell_ink(TermColor::Spec(color), &colors),
+        (Ink::Rgb(color), false)
+    );
+}
+
+/// The top visible row after `input`, as the view draws it.
+fn first_row(input: &str) -> StyledRow {
+    styled_rows(&term_after(3, input)).remove(0)
+}
+
+/// Default text drawn in `ink`.
+fn ink(ink: Ink) -> CellLook {
+    CellLook {
+        fg: ink,
+        ..CellLook::default()
+    }
+}
+
+/// Checks that the spans of `row` follow each other without gaps over all of its text, and
+/// that no two neighbours share a look.
+fn assert_spans_cover_the_row(row: &StyledRow) {
+    let mut end = 0;
+    for (range, _) in &row.spans {
+        assert_eq!(range.start, end, "{row:?}");
+        assert!(range.end > range.start, "{row:?}");
+        end = range.end;
+    }
+    assert_eq!(end, row.text.len(), "{row:?}");
+    for pair in row.spans.windows(2) {
+        assert_ne!(pair[0].1, pair[1].1, "{row:?}");
+    }
+}
+
+#[test]
+fn rows_group_cells_with_the_same_look_into_one_span() {
+    let row = first_row("plain");
+    assert_eq!(row.text, "plain");
+    assert_eq!(row.spans, [(0..5, CellLook::default())]);
+
+    let row = first_row("\x1b[31mred\x1b[0m plain");
+    assert_eq!(row.text, "red plain");
+    assert_eq!(
+        row.spans,
+        [(0..3, ink(Ink::Indexed(1))), (3..9, CellLook::default())]
+    );
+
+    // The wide character is one cell, and the ranges count bytes.
+    let row = first_row("\u{1F980}\x1b[32mok");
+    assert_eq!(row.text, "\u{1F980}ok");
+    assert_eq!(
+        row.spans,
+        [(0..4, CellLook::default()), (4..6, ink(Ink::Indexed(2)))]
+    );
+
+    let row = first_row("e\u{301}x");
+    assert_eq!(row.text, "e\u{301}x");
+    assert_eq!(row.spans, [(0..4, CellLook::default())]);
+
+    for input in [
+        "plain",
+        "\x1b[31mred\x1b[0m plain",
+        "\u{1F980}\x1b[32mok",
+        "e\u{301}x",
+        "a\x1b[1mb\x1b[0mc\r\n\x1b[44m \x1b[0m\r\n\x1b[7mz",
+    ] {
+        for row in styled_rows(&term_after(3, input)) {
+            assert_spans_cover_the_row(&row);
+        }
+    }
+}
+
+#[test]
+fn sgr_attributes_set_the_look() {
+    let look = |input: &str| first_row(input).spans[0].1;
+    assert_eq!(
+        look("\x1b[1;92mx"),
+        CellLook {
+            bold: true,
+            ..ink(Ink::Indexed(10))
+        }
+    );
+    assert_eq!(look("\x1b[38;5;208mx"), ink(Ink::Indexed(208)));
+    assert_eq!(
+        look("\x1b[38;2;10;20;30;48;2;40;50;60mx"),
+        CellLook {
+            bg: Some(Ink::Rgb(Rgb {
+                r: 40,
+                g: 50,
+                b: 60
+            })),
+            ..ink(Ink::Rgb(Rgb {
+                r: 10,
+                g: 20,
+                b: 30
+            }))
+        }
+    );
+    assert_eq!(
+        look("\x1b[44mx"),
+        CellLook {
+            bg: Some(Ink::Indexed(4)),
+            ..CellLook::default()
+        }
+    );
+    // Inverse video swaps the colours, default ones included.
+    assert_eq!(
+        look("\x1b[7mx"),
+        CellLook {
+            bg: Some(Ink::Text),
+            ..ink(Ink::Back)
+        }
+    );
+    assert_eq!(
+        look("\x1b[7;31;42mx"),
+        CellLook {
+            bg: Some(Ink::Indexed(1)),
+            ..ink(Ink::Indexed(2))
+        }
+    );
+    assert_eq!(
+        look("\x1b[2;3;4;9mx"),
+        CellLook {
+            dim: true,
+            italic: true,
+            underline: UnderlineLook::Straight,
+            strikeout: true,
+            ..CellLook::default()
+        }
+    );
+    assert_eq!(
+        look("\x1b[4:3mx"),
+        CellLook {
+            underline: UnderlineLook::Wavy,
+            ..CellLook::default()
+        }
+    );
+    // Hidden text is drawn in its background colour.
+    assert_eq!(look("\x1b[8;31mx"), ink(Ink::Back));
+    // OSC 4 redefines red.
+    assert_eq!(
+        look("\x1b]4;1;rgb:12/34/56\x1b\\\x1b[31mx"),
+        ink(Ink::Rgb(Rgb {
+            r: 0x12,
+            g: 0x34,
+            b: 0x56
+        }))
+    );
+}
+
+#[test]
+fn trailing_blanks_are_cut_but_coloured_spaces_stay() {
+    let row = first_row("ab   ");
+    assert_eq!(row.text, "ab");
+    assert_eq!(row.spans, [(0..2, CellLook::default())]);
+
+    let row = first_row("\x1b[44m  \x1b[0m  ");
+    assert_eq!(row.text, "  ");
+    assert_eq!(
+        row.spans,
+        [(
+            0..2,
+            CellLook {
+                bg: Some(Ink::Indexed(4)),
+                ..CellLook::default()
+            }
+        )]
+    );
+
+    let row = first_row("\x1b[4m  ");
+    assert_eq!(row.text, "  ");
+    assert_eq!(
+        row.spans,
+        [(
+            0..2,
+            CellLook {
+                underline: UnderlineLook::Straight,
+                ..CellLook::default()
+            }
+        )]
+    );
+
+    let term = term_after(3, "");
+    let rows = styled_rows(&term);
+    assert_eq!(rows.len(), term.screen_lines());
+    assert!(
+        rows.iter().all(|row| *row == StyledRow::default()),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_coloured_zsh_prompt_reaches_the_grid() {
+    let zdotdir = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let terminal = zsh_terminal(
+        project.path(),
+        zdotdir.path(),
+        "PS1='%F{green}tandem-test%f> '\n",
+    );
+    wait_for_line(&terminal, "tandem-test>").unwrap();
+    let term = terminal.grid.lock().unwrap();
+    let rows = styled_rows(&term);
+    let prompt = rows
+        .iter()
+        .find(|row| row.text == "tandem-test>")
+        .unwrap_or_else(|| panic!("no prompt row in {rows:?}"));
+    assert_eq!(
+        prompt.spans,
+        [(0..11, ink(Ink::Indexed(2))), (11..12, CellLook::default())]
+    );
 }
