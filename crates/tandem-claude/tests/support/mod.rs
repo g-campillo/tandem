@@ -67,6 +67,8 @@ pub struct Harness {
     run: Option<Run>,
     /// Runs whose companion was dropped without waiting (`abandon()`).
     abandoned: Vec<Run>,
+    /// Passed to `CompanionConfig::name_tasks` by the next `start`; off by default.
+    pub name_tasks: bool,
 }
 
 /// The files of one helper run.
@@ -94,6 +96,7 @@ impl Harness {
             host: None,
             run: None,
             abandoned: Vec::new(),
+            name_tasks: false,
         }
     }
 
@@ -129,6 +132,7 @@ impl Harness {
             store: Arc::clone(&self.store),
             launch,
             offline,
+            name_tasks: self.name_tasks,
         });
         let buffers = Arc::clone(&self.buffers);
         self.host = Some(thread::spawn(move || answer_host(&signals, &buffers)));

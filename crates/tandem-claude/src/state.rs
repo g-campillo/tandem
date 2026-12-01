@@ -343,6 +343,10 @@ pub struct CompanionConfig {
     pub launch: Option<Launch>,
     /// Never start the helper (`TANDEM_CLAUDE_OFFLINE=1`).
     pub offline: bool,
+    /// Ask Claude Haiku for a short name for each new task after its first message. The
+    /// scripted tests switch it off, because their helper script lists every frame Tandem
+    /// sends.
+    pub name_tasks: bool,
 }
 
 #[cfg(test)]

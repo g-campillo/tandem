@@ -1,6 +1,7 @@
 //! One real Claude turn through the real helper, Node and Claude Code, using the signed-in
-//! Claude subscription. It is skipped unless `TANDEM_REAL_CLAUDE_SMOKE=1`; every other test
-//! runs against the scripted fake helper and never starts a real turn.
+//! Claude subscription, and the name Claude Haiku gives the task after it. It is skipped
+//! unless `TANDEM_REAL_CLAUDE_SMOKE=1`; every other test runs against the scripted fake
+//! helper and never starts a real turn.
 //!
 //! Run it once, by hand:
 //! `TANDEM_REAL_CLAUDE_SMOKE=1 cargo test -p tandem-claude --test real_smoke -- --nocapture`
@@ -17,6 +18,9 @@ use tandem_core::chat::{ChatPrefs, ItemKind};
 
 const READY_LIMIT: Duration = Duration::from_secs(60);
 const TURN_LIMIT: Duration = Duration::from_secs(120);
+const NAME_LIMIT: Duration = Duration::from_secs(60);
+/// The one message sent; it is also the task's title until Claude names the task.
+const MESSAGE: &str = "Reply with exactly the word: ok";
 
 #[test]
 fn real_claude_turn_round_trips() {
@@ -45,6 +49,7 @@ fn real_claude_turn_round_trips() {
         store: Arc::clone(&store),
         launch: None,
         offline: false,
+        name_tasks: true,
     });
     // The editor has no open buffers: the host thread ends with the controller.
     thread::spawn(move || {
@@ -84,7 +89,7 @@ fn real_claude_turn_round_trips() {
         "haiku is not offered: {ready:#?}"
     );
 
-    companion.send(Command::Send("Reply with exactly the word: ok".into()));
+    companion.send(Command::Send(MESSAGE.into()));
     let mut seen_turn = false;
     let finished = wait_for(&companion, "a finished turn", TURN_LIMIT, |state| {
         seen_turn |= state.turn == Some(TurnKind::Chat);
@@ -126,6 +131,26 @@ fn real_claude_turn_round_trips() {
         .expect("read the task")
         .expect("the stored task");
     assert!(stored.session_started, "the session was not marked started");
+
+    let named = wait_for(&companion, "the task's name", NAME_LIMIT, |state| {
+        state
+            .task
+            .as_ref()
+            .filter(|task| task.title != MESSAGE)
+            .map(|_| true)
+    });
+    let title = named.task.as_ref().expect("an active task").title.clone();
+    println!("Claude named the task: {title:?}");
+    assert!(!title.trim().is_empty(), "a blank name");
+    assert!(title.chars().count() <= 60, "a name too long: {title:?}");
+    assert!(!title.contains('\n'), "a name with a line break: {title:?}");
+    let stored = store
+        .lock()
+        .unwrap()
+        .chat_task(&task_id)
+        .expect("read the task")
+        .expect("the stored task");
+    assert_eq!(stored.title, title, "the name was not saved");
 
     companion.shutdown();
 }
