@@ -2,6 +2,8 @@
 {"dir":"from_helper","frame":{"v":1,"type":"reply","id":1,"ok":true,"data":{"protocol":1,"helper":"<helper>","sdk":"mock","claude_code":"mock","node":"<node>"}}}
 {"dir":"to_helper","frame":{"v":1,"type":"open_session","id":2,"cwd":"/tmp/tandem-contract","session_id":"11111111-1111-4111-8111-111111111111","resume":null,"use_my_setup":false,"model":"default","effort":null,"permission_mode":"ask","system_append":"x"}}
 {"dir":"from_helper","frame":{"v":1,"type":"reply","id":2,"ok":true,"data":{"auth":{"ok":true},"account":{"subscription":"Claude Ultra","provider":"firstParty"},"claude_code_version":"2.1.325","models":[{"value":"default","name":"Default (recommended)","description":"d","efforts":["low","high"]},{"value":"haiku","name":"Haiku","description":"h","efforts":[]}]}}}
+{"dir":"to_helper","frame":{"v":1,"type":"name_task","id":12,"cwd":"/tmp/tandem-contract","text":"Add a --json flag to the CLI"}}
+{"dir":"from_helper","frame":{"v":1,"type":"reply","id":12,"ok":true,"data":{"title":"Add a JSON output flag"}}}
 {"dir":"to_helper","frame":{"v":1,"type":"turn","id":3,"text":"plan","policy":"discuss","model":"default","effort":null,"permission_mode":"ask"}}
 {"dir":"from_helper","frame":{"v":1,"type":"reply","id":3,"ok":true,"data":{}}}
 {"dir":"from_helper","frame":{"v":1,"type":"event","event":"turn_started","turn":3}}

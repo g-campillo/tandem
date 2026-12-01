@@ -9,8 +9,8 @@ use crate::guided::{self, TurnProgress};
 use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
 use crate::protocol::{
-    Event, HelloData, HostRequest, Incoming, OpenSession, Outgoing, PROTOCOL_VERSION, Policy,
-    ResponseBody, SessionData, Turn, TurnStatus, WireError,
+    Event, HelloData, HostRequest, Incoming, NameData, OpenSession, Outgoing, PROTOCOL_VERSION,
+    Policy, ResponseBody, SessionData, Turn, TurnStatus, WireError,
 };
 use crate::state::{
     BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
@@ -42,6 +42,8 @@ const SHUTDOWN_JOIN: Duration = Duration::from_secs(4);
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
 const TITLE_CHARS: usize = 60;
+/// How much of a task's first message Claude reads to name the task.
+const NAME_SOURCE_CHARS: usize = 2_000;
 
 const OFFLINE_REASON: &str = "Claude is switched off for this run.";
 const OFFLINE_HINT: &str = "Unset TANDEM_CLAUDE_OFFLINE and restart Tandem.";
@@ -202,6 +204,7 @@ fn run(
                 closing: false,
                 progress: TurnProgress::default(),
                 tool_items: HashMap::new(),
+                naming: HashMap::new(),
             };
             controller.connect();
             controller.serve();
@@ -300,6 +303,13 @@ struct PendingPermission {
     item: i64,
 }
 
+/// A name asked of Claude for a task after its first message.
+struct PendingName {
+    task: String,
+    /// The title the task got at once; Claude's name replaces only this one.
+    immediate: String,
+}
+
 /// A permission request that arrived while another card was waiting.
 struct PermissionAsk {
     request: String,
@@ -337,6 +347,8 @@ pub(crate) struct Controller {
     /// The active task's tool calls still waiting for their result: tool use id to the id
     /// of the chat item that shows the call.
     tool_items: HashMap<String, i64>,
+    /// Names asked of Claude and not answered yet, by the id of their `name_task` command.
+    naming: HashMap<u64, PendingName>,
 }
 
 impl Controller {
@@ -630,6 +642,9 @@ impl Controller {
         // Whatever the old helper still sends is ignored.
         self.generation += 1;
         self.hello = None;
+        // The next helper numbers its commands from 1 again, so the names asked of this one
+        // are forgotten.
+        self.naming.clear();
     }
 
     /// Sends a command and waits for its reply, queueing everything else that arrives
@@ -757,8 +772,14 @@ impl Controller {
                     command,
                 }),
             },
-            // A reply nobody waits for any more.
-            Received::Frame(Incoming::Reply { .. }) => {}
+            // Claude's name for a task; any other reply has nobody waiting for it any more.
+            Received::Frame(Incoming::Reply { id, ok, data, .. }) => {
+                if let Some(pending) = self.naming.remove(&id)
+                    && ok
+                {
+                    self.task_named(pending, data);
+                }
+            }
         }
     }
 
@@ -1009,7 +1030,6 @@ impl Controller {
             Ok(plan) => plan,
             Err(error) => return (false, format!("{error:#}")),
         };
-        task.title = title_from(&plan.goal);
         task.plan = Some(plan.clone());
         task.phase = Phase::Plan;
         self.save_task(task);
@@ -1217,11 +1237,73 @@ impl Controller {
         self.append_item(ItemKind::User {
             text: text.to_owned(),
         });
+        let mut naming = None;
         if task.title == NEW_TASK_TITLE {
             task.title = title_from(text.lines().next().unwrap_or(text));
+            naming = Some(PendingName {
+                task: task.id.clone(),
+                immediate: task.title.clone(),
+            });
             self.save_task(task);
         }
         self.start_turn(TurnKind::Chat, prompt, policy);
+        if let Some(pending) = naming {
+            self.request_name(pending, text);
+        }
+    }
+
+    /// Asks Claude for a short name for the task that `text` began, without waiting: the
+    /// reply comes back like any other frame and `task_named` applies it.
+    fn request_name(&mut self, pending: PendingName, text: &str) {
+        if !self.config.name_tasks {
+            return;
+        }
+        let Some(client) = &self.client else {
+            return;
+        };
+        let cwd = self.project.key().to_owned();
+        let text = cut(text, NAME_SOURCE_CHARS).to_owned();
+        if let Ok(id) = client.command(|id| Outgoing::NameTask { id, cwd, text }) {
+            self.naming.insert(id, pending);
+        }
+    }
+
+    /// Claude's name for a task replaces the title the task got at its first message,
+    /// unless that title changed meanwhile. The task may no longer be the active one.
+    fn task_named(&mut self, pending: PendingName, data: Value) {
+        let Ok(NameData { title }) = serde_json::from_value(data) else {
+            return;
+        };
+        let title = title_from(title.lines().next().unwrap_or_default());
+        if title.is_empty() {
+            return;
+        }
+        let state = self.snapshot();
+        if let Some(task) = state.task.as_ref().filter(|task| task.id == pending.task) {
+            if task.title == pending.immediate {
+                let mut task = task.clone();
+                task.title = title;
+                self.save_task(task);
+            }
+            return;
+        }
+        let key = self.project.key().to_owned();
+        let renamed = self.with_store(|store| {
+            let Some(mut task) = store.chat_task(&pending.task)? else {
+                return Ok(None);
+            };
+            if task.title != pending.immediate {
+                return Ok(None);
+            }
+            task.title = title;
+            store.save_chat_task(&task)?;
+            store.chat_tasks(&key).map(Some)
+        });
+        match renamed {
+            Ok(Some(tasks)) => self.update(|state| state.tasks = tasks),
+            Ok(None) => {}
+            Err(error) => self.set_banner(format!("Could not save the task: {error:#}")),
+        }
     }
 
     /// "Commit" or "Commit & push" on the Task complete card: a chat turn in which Claude

@@ -70,6 +70,13 @@ pub enum Outgoing {
     Shutdown {
         id: u64,
     },
+    /// Asks for a short title for a task from its first message. The reply comes when
+    /// Claude answered, with `NameData`, or with an error.
+    NameTask {
+        id: u64,
+        cwd: String,
+        text: String,
+    },
     /// Answers a helper `request` with the same id.
     Response {
         id: String,
@@ -108,7 +115,7 @@ pub enum Incoming {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct WireError {
     /// One of `bad_request`, `no_session`, `busy`, `auth_refused`, `resume_failed`,
-    /// `spawn_failed`, `internal`.
+    /// `spawn_failed`, `timeout`, `internal`.
     pub code: String,
     pub message: String,
 }
@@ -301,6 +308,12 @@ pub struct HelloData {
     pub node: String,
 }
 
+/// Reply data for `name_task`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct NameData {
+    pub title: String,
+}
+
 /// Reply data for `open_session`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SessionData {
@@ -375,6 +388,7 @@ pub fn decode(line: &[u8]) -> Result<Incoming> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn encode_refuses_a_frame_over_the_limit() {
@@ -413,6 +427,22 @@ mod tests {
             let error = format!("{:#}", decode(line).unwrap_err());
             assert!(!error.contains("secret-token"), "{error}");
         }
+    }
+
+    #[test]
+    fn name_task_carries_the_folder_and_the_first_message() {
+        let line = encode(&Outgoing::NameTask {
+            id: 7,
+            cwd: "/tmp/project".into(),
+            text: "Add a flag".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            line,
+            b"{\"v\":1,\"type\":\"name_task\",\"id\":7,\"cwd\":\"/tmp/project\",\"text\":\"Add a flag\"}\n"
+        );
+        let data: NameData = serde_json::from_value(json!({"title": "Add a CLI flag"})).unwrap();
+        assert_eq!(data.title, "Add a CLI flag");
     }
 
     #[test]

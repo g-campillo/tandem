@@ -397,6 +397,201 @@ fn a_long_first_line_is_cut_for_the_title() {
 }
 
 #[test]
+fn the_first_message_names_the_task_with_claudes_title() {
+    let mut harness = Harness::new();
+    harness.name_tasks = true;
+    let key = harness.key();
+    harness.start(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                expect(json!({
+                    "type": "name_task", "cwd": key,
+                    "text": "Add a --json flag\nthat prints results as JSON"
+                })),
+                reply_ok(json!({"title": "Add JSON output flag"})),
+                assistant("ok"),
+                turn_finished(3, "completed"),
+            ],
+            turn_ok(),
+            vec![assistant("again"), turn_finished(5, "completed")],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send(
+        "  Add a --json flag\nthat prints results as JSON\n".into(),
+    ));
+
+    let state = harness.wait_for("Claude's title", |state| {
+        state
+            .task
+            .as_ref()
+            .is_some_and(|task| task.title == "Add JSON output flag")
+    });
+    assert_eq!(state.tasks[0].title, "Add JSON output flag");
+    assert_eq!(state.banner, None);
+    let task = state.task.clone().unwrap();
+    let saved = harness.with_store(|store| store.chat_task(&task.id).unwrap().unwrap());
+    assert_eq!(saved.title, "Add JSON output flag");
+
+    finished_with(&harness, "ok");
+    harness.send(Command::Send("Thanks".into()));
+    let state = finished_with(&harness, "again");
+    assert_eq!(state.task.as_ref().unwrap().title, "Add JSON output flag");
+    // Once the helper has stopped, its log holds every frame Tandem wrote.
+    assert_eq!(harness.stop(), Some(0), "the fake helper did not finish");
+    assert_eq!(
+        harness.sent_of("name_task").len(),
+        1,
+        "only the first message asks"
+    );
+}
+
+#[test]
+fn the_first_line_stays_when_claude_cannot_name_the_task() {
+    for reply in [
+        reply_error("timeout", "Claude did not name the chat in time."),
+        reply_ok(json!({"title": "   "})),
+        reply_ok(json!({"name": "wrong shape"})),
+    ] {
+        let mut harness = Harness::new();
+        harness.name_tasks = true;
+        harness.start(
+            &[
+                preamble(),
+                turn_ok(),
+                vec![
+                    expect(json!({"type": "name_task"})),
+                    reply.clone(),
+                    assistant("ok"),
+                    turn_finished(3, "completed"),
+                ],
+            ]
+            .concat(),
+        );
+        harness.wait_ready();
+        harness.send(Command::Send("Add a --json flag\nmore".into()));
+        // The name reply comes before "ok" on the same pipe, so it has been handled.
+        let state = finished_with(&harness, "ok");
+        let task = state.task.clone().unwrap();
+        assert_eq!(task.title, "Add a --json flag", "{reply}");
+        assert_eq!(state.tasks[0].title, "Add a --json flag", "{reply}");
+        assert_eq!(state.banner, None, "{reply}");
+        let saved = harness.with_store(|store| store.chat_task(&task.id).unwrap().unwrap());
+        assert_eq!(saved.title, "Add a --json flag", "{reply}");
+        harness.finish();
+    }
+}
+
+#[test]
+fn a_name_that_comes_after_switching_tasks_renames_the_earlier_task() {
+    let mut harness = Harness::new();
+    harness.name_tasks = true;
+    harness.start(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                expect(json!({"type": "name_task"})),
+                assistant("ok"),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "close_session"})),
+                reply_ok(json!({})),
+                expect(json!({"type": "open_session"})),
+                reply_ok(session_data()),
+                json!({"send": {"type": "reply", "id": 4, "ok": true,
+                    "data": {"title": "Add JSON output flag"}}}),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Add a --json flag".into()));
+    let state = finished_with(&harness, "ok");
+    let first = state.task.clone().unwrap();
+    assert_eq!(first.title, "Add a --json flag");
+
+    harness.send(Command::NewTask);
+    let state = harness.wait_for("the first task's new name", |state| {
+        state
+            .tasks
+            .iter()
+            .any(|task| task.id == first.id && task.title == "Add JSON output flag")
+    });
+    let active = state.task.clone().unwrap();
+    assert_ne!(active.id, first.id);
+    assert_eq!(active.title, NEW_TASK_TITLE);
+    assert_eq!(state.banner, None);
+    let saved = harness.with_store(|store| store.chat_task(&first.id).unwrap().unwrap());
+    assert_eq!(saved.title, "Add JSON output flag");
+    let saved = harness.with_store(|store| store.chat_task(&active.id).unwrap().unwrap());
+    assert_eq!(saved.title, NEW_TASK_TITLE);
+    harness.finish();
+}
+
+#[test]
+fn a_task_that_already_has_a_title_is_not_named() {
+    let mut harness = Harness::new();
+    harness.name_tasks = true;
+    let key = harness.key();
+    harness.with_store(|store| {
+        let mut task = store.create_chat_task(&key).unwrap();
+        task.title = "Print results as JSON".into();
+        store.save_chat_task(&task).unwrap();
+    });
+    harness.start(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![assistant("ok"), turn_finished(3, "completed")],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Add a --json flag".into()));
+    let state = finished_with(&harness, "ok");
+    assert_eq!(state.task.as_ref().unwrap().title, "Print results as JSON");
+    // Once the helper has stopped, its log holds every frame Tandem wrote.
+    assert_eq!(harness.stop(), Some(0), "the fake helper did not finish");
+    assert!(harness.sent_of("name_task").is_empty());
+}
+
+#[test]
+fn a_long_first_message_is_cut_before_naming_and_a_long_name_is_cut() {
+    let mut harness = Harness::new();
+    harness.name_tasks = true;
+    harness.start(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                expect(json!({"type": "name_task", "text": "a".repeat(2_000)})),
+                reply_ok(json!({"title": "é".repeat(70)})),
+                assistant("ok"),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("a".repeat(3_000)));
+    // The first line gave the title "a" × 60 at once; Claude's name replaces it.
+    let state = harness.wait_for("Claude's title cut to 60 characters", |state| {
+        state
+            .task
+            .as_ref()
+            .is_some_and(|task| task.title == "é".repeat(60))
+    });
+    let task = state.task.clone().unwrap();
+    let saved = harness.with_store(|store| store.chat_task(&task.id).unwrap().unwrap());
+    assert_eq!(saved.title, "é".repeat(60));
+    finished_with(&harness, "ok");
+    harness.finish();
+}
+
+#[test]
 fn a_proposed_plan_moves_the_task_to_plan_and_can_be_replaced() {
     let harness = Harness::started(
         &[
@@ -437,7 +632,10 @@ fn a_proposed_plan_moves_the_task_to_plan_and_can_be_replaced() {
     assert_eq!(response(&harness, "r1")["text"], PLAN_SHOWN);
     let task = state.task.clone().unwrap();
     assert_eq!(task.phase, Phase::Plan);
-    assert_eq!(task.title, "Print results as JSON when --json is set");
+    assert_eq!(
+        task.title, "Plan a --json flag",
+        "a plan does not rename the task"
+    );
     let plan = task.plan.clone().expect("a plan");
     assert_eq!(
         plan.steps[0].language, "rust",
@@ -459,7 +657,7 @@ fn a_proposed_plan_moves_the_task_to_plan_and_can_be_replaced() {
     assert!(plan_actions_visible(&state, plans[1].id));
     let task = state.task.clone().unwrap();
     assert_eq!(task.plan.as_ref().unwrap().goal, "Print JSON for --json");
-    assert_eq!(task.title, "Print JSON for --json");
+    assert_eq!(task.title, "Plan a --json flag");
 
     let rejected = response(&harness, "r3");
     assert_eq!(rejected["ok"], false);

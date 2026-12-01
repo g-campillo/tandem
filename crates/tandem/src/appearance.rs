@@ -172,8 +172,9 @@ pub fn tree_button(
         )
 }
 
-/// Content-sized actions wrap their label within a narrow utility viewport.
-pub fn wrapping_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
+/// Content-sized actions keep their label on one line: a label wider than the space it
+/// has ends in "…".
+pub fn truncating_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
     let label = label.into();
     button
         .small()
@@ -184,12 +185,7 @@ pub fn wrapping_button(button: Button, label: impl Into<SharedString>, cx: &App)
         .py_1()
         .rounded(px(RADIUS_CONTROL))
         .accessibility_label(label.clone())
-        .child(
-            interface_text(0., cx)
-                .min_w_0()
-                .whitespace_normal()
-                .child(label),
-        )
+        .child(interface_text(0., cx).min_w_0().truncate().child(label))
 }
 
 /// Shared utility-panel typography and spacing: prose one pixel larger than the

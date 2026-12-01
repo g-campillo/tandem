@@ -92,6 +92,20 @@ fn helper_frames_carry_the_expected_values() {
     assert_eq!(session.account.provider.as_deref(), Some("firstParty"));
     assert_eq!(session.models[1].name, "Haiku");
     assert!(session.models[1].efforts.is_empty());
+    let name = decoded
+        .iter()
+        .find_map(|frame| match frame {
+            Incoming::Reply {
+                id: 12,
+                ok: true,
+                data,
+                ..
+            } => Some(data),
+            _ => None,
+        })
+        .expect("the name_task reply");
+    let name: protocol::NameData = serde_json::from_value(name.clone()).unwrap();
+    assert_eq!(name.title, "Add a JSON output flag");
     assert!(decoded.iter().any(|frame| matches!(
         frame,
         Incoming::Request { id, request: protocol::HostRequest::Permission { command: Some(command), path: None, .. } }
