@@ -17,6 +17,10 @@ use tandem_core::chat::{ChangeSet, Decision, Mode, Phase};
 /// cursor there.
 const STEP_REVEAL_WAIT: Duration = Duration::from_secs(10);
 
+/// The message box starts one line tall and grows with its text, wrapped lines included,
+/// up to this many lines; a longer message scrolls inside the box.
+const COMPOSER_MAX_LINES: usize = 8;
+
 /// What waits for the open buffers to be saved before Claude edits the files on disk.
 pub(super) enum PendingAfterSave {
     Takeover {
@@ -64,7 +68,7 @@ impl ChatUi {
         super::code_view::register_fence_aliases();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .rows(3)
+                .auto_grow(1, COMPOSER_MAX_LINES)
                 .placeholder("Message Claude…")
                 .submit_on_enter(true)
         });

@@ -35,8 +35,7 @@ Claude
 │ [Build the rest for me]                       │
 └───────────────────────────────────────────────┘
 ┌───────────────────────────────────────────────┐
-│ Message Claude…                               │
-│                                          [↑]  │
+│ Message Claude…                          [↑]  │
 └───────────────────────────────────────────────┘
   Model ▾  Effort ▾  Permissions: Ask ▾
                 ◔ Context ◔ 5h ◔ Weekly ◔ Cache
@@ -50,7 +49,7 @@ Each project has its own list of tasks. The task button in the chat header shows
 
 ### Discuss
 
-Describe what you want in the composer (Enter sends, Shift+Enter adds a line). Claude researches before it answers: it reads the project's code, searches the web when facts may have changed, and asks clarifying questions in the chat. What it does shows in the transcript as short activity lines such as `↳ read src/cli.rs`, `↳ searched "clap bool flag"` or ``↳ ran `cargo test` ``. Claude does not change files in this phase, unless Permissions is set to Bypass and you ask it to.
+Describe what you want in the composer (Enter sends, Shift+Enter adds a line). The message box is one line tall while empty and grows with your text up to eight lines; a longer message scrolls inside the box. Claude researches before it answers: it reads the project's code, searches the web when facts may have changed, and asks clarifying questions in the chat. What it does shows in the transcript as short activity lines such as `↳ read src/cli.rs`, `↳ searched "clap bool flag"` or ``↳ ran `cargo test` ``. Claude does not change files in this phase, unless Permissions is set to Bypass and you ask it to.
 
 A message that starts with `/` goes to Claude Code exactly as typed, so Claude Code's slash commands and your skills keep working.
 
