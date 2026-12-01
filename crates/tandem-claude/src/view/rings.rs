@@ -203,8 +203,9 @@ where
     })
 }
 
-/// The prompt cache's ring: filled by the share of its TTL gone while warm, empty and grey
-/// once cold, and left out before any response reported cache tokens.
+/// The prompt cache's ring: full when the last response wrote the cache, emptying as its TTL
+/// runs out, yellow once half of the TTL has gone and red at 80 %; empty and grey once cold,
+/// and left out before any response reported cache tokens.
 fn cache_ring<Z: TimeZone>(usage: &UsageState, now_ms: i64, zone: &Z) -> Option<RingView>
 where
     Z::Offset: std::fmt::Display,
@@ -229,7 +230,7 @@ where
             let left = format!("{}:{:02}", left_s / 60, left_s % 60);
             let at = format_clock_in(expires_at_ms, ClockStyle::Seconds, zone);
             (
-                pct_elapsed,
+                100 - pct_elapsed,
                 Some(limit_color_level(f64::from(pct_elapsed))),
                 format!("Prompt cache: warm, cold in {left}"),
                 vec![
@@ -555,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_warm_cache_shows_the_share_of_its_ttl_gone_and_when_it_goes_cold() {
+    fn a_warm_cache_shows_the_share_of_its_ttl_left_and_when_it_goes_cold() {
         // Written 108 s ago with a 5-minute TTL: 3:12 left, cold at 1:29:12 PM.
         let usage = UsageState {
             cache: Some(CacheState {
@@ -568,7 +569,7 @@ mod tests {
             views(&usage, None),
             vec![RingView {
                 kind: RingKind::Cache,
-                fill: 36.0,
+                fill: 64.0,
                 level: Some(LimitLevel::Ok),
                 caption: "Cache".into(),
                 label: "Prompt cache: warm, cold in 3:12".into(),
@@ -579,6 +580,24 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    #[test]
+    fn the_cache_ring_starts_full_and_empties_as_its_ttl_runs_out() {
+        let look = |gone_ms: i64| {
+            let ring = &views(&cache(now() - gone_ms, 300), None)[0];
+            (ring.fill, ring.level)
+        };
+        assert_eq!(look(0), (100.0, Some(LimitLevel::Ok)));
+        assert_eq!(look(60_000), (80.0, Some(LimitLevel::Ok)));
+        assert_eq!(look(150_000), (50.0, Some(LimitLevel::Warn)));
+        assert_eq!(look(240_000), (20.0, Some(LimitLevel::Crit)));
+        assert_eq!(
+            look(299_500),
+            (0.0, Some(LimitLevel::Crit)),
+            "still warm with one second left"
+        );
+        assert_eq!(look(300_000), (0.0, None), "cold");
     }
 
     #[test]
