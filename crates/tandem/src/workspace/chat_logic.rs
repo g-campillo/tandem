@@ -24,6 +24,34 @@ pub fn next_bottom(current: Option<BottomTab>, clicked: BottomTab) -> Option<Bot
     }
 }
 
+/// Where the keyboard focus goes when the bottom panel changes from `before` to `after`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelFocus {
+    /// Into the terminal: the change showed it.
+    Terminal,
+    /// Back to the editor: the change hid the terminal while it had the focus.
+    Editor,
+    /// Where it is.
+    Stay,
+}
+
+/// Where the focus goes when the bottom panel changes from `before` to `after` while
+/// the terminal has the focus (`terminal_focused`) or not.
+pub fn panel_focus(
+    before: Option<BottomTab>,
+    after: Option<BottomTab>,
+    terminal_focused: bool,
+) -> PanelFocus {
+    let terminal = Some(BottomTab::Terminal);
+    if after == terminal && before != terminal {
+        PanelFocus::Terminal
+    } else if before == terminal && after != terminal && terminal_focused {
+        PanelFocus::Editor
+    } else {
+        PanelFocus::Stay
+    }
+}
+
 /// The tallest the card above the composer may be in a window `window_height` high:
 /// 45% of the chat panel, which is the window without the title bar, the status bar
 /// and the panel's inset (64 px), and never less than 160 px.
@@ -400,6 +428,30 @@ mod tests {
                 next_bottom(current, clicked),
                 expected,
                 "{current:?} clicked {clicked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn panel_focus_moves_into_a_shown_terminal_and_out_of_a_hidden_focused_one() {
+        use BottomTab::{Problems, Terminal};
+        let cases = [
+            (None, Some(Terminal), false, PanelFocus::Terminal),
+            (Some(Problems), Some(Terminal), false, PanelFocus::Terminal),
+            (Some(Problems), Some(Terminal), true, PanelFocus::Terminal),
+            (Some(Terminal), None, true, PanelFocus::Editor),
+            (Some(Terminal), Some(Problems), true, PanelFocus::Editor),
+            (Some(Terminal), None, false, PanelFocus::Stay),
+            (Some(Terminal), Some(Problems), false, PanelFocus::Stay),
+            (None, Some(Problems), false, PanelFocus::Stay),
+            (Some(Problems), None, true, PanelFocus::Stay),
+            (Some(Terminal), Some(Terminal), true, PanelFocus::Stay),
+        ];
+        for (before, after, terminal_focused, expected) in cases {
+            assert_eq!(
+                panel_focus(before, after, terminal_focused),
+                expected,
+                "{before:?} to {after:?}, terminal focused: {terminal_focused}"
             );
         }
     }

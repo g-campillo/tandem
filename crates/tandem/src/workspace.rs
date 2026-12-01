@@ -24,7 +24,7 @@ mod tools;
 mod usage_rings;
 mod view;
 use chat::ChatUi;
-use chat_logic::{BottomTab, line_count_label, next_bottom};
+use chat_logic::{BottomTab, PanelFocus, line_count_label, next_bottom, panel_focus};
 use look::LookUi;
 use panes::PaneUi;
 pub use panes::SwapPanes;
@@ -148,7 +148,7 @@ pub fn install_actions(cx: &mut App, window: AnyWindowHandle, view: WeakEntity<W
         }
     });
     route::<Changes>(cx, window, view.clone(), |v, w, c| v.show_diff(w, c));
-    route::<ToggleTerminal>(cx, window, view.clone(), |v, _, c| v.toggle_terminal(c));
+    route::<ToggleTerminal>(cx, window, view.clone(), |v, w, c| v.toggle_terminal(w, c));
     route::<ZoomIn>(cx, window, view.clone(), |v, w, c| v.zoom(1.0, w, c));
     route::<ZoomOut>(cx, window, view.clone(), |v, w, c| v.zoom(-1.0, w, c));
     route::<ToggleChat>(cx, window, view.clone(), |v, _, c| {
@@ -1206,7 +1206,10 @@ impl Workspace {
             }
         }
     }
-    fn toggle_terminal(&mut self, cx: &mut Context<Self>) {
+    /// Shows the terminal, starting it when none runs, and puts the keyboard focus in it; hides
+    /// it when it is shown (⌃`, the activity bar, the panel's Terminal tab, and ⌘J through
+    /// `toggle_bottom_panel`).
+    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading {
             self.message(
                 "Wait for the selected project to finish opening.",
@@ -1235,8 +1238,38 @@ impl Workspace {
                 }
             }
         }
+        let before = self.bottom;
         self.bottom = next_bottom(self.bottom, BottomTab::Terminal);
+        self.follow_bottom_focus(before, window, cx);
         cx.notify();
+    }
+
+    /// Puts the keyboard focus in the terminal, when one runs.
+    fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(terminal) = &self.terminal {
+            let handle = terminal.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+    }
+
+    /// Moves the keyboard focus after the bottom panel changed from `before` to what it
+    /// shows now: into the terminal when the change showed it, and back to the editor when
+    /// it hid the terminal while the terminal had the focus (as hiding the explorer does).
+    fn follow_bottom_focus(
+        &self,
+        before: Option<BottomTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let terminal_focused = self
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.focus_handle(cx).is_focused(window));
+        match panel_focus(before, self.bottom, terminal_focused) {
+            PanelFocus::Terminal => self.focus_terminal(window, cx),
+            PanelFocus::Editor => self.go_to_line(None, window, cx),
+            PanelFocus::Stay => {}
+        }
     }
     /// ⌘= and ⌘−: the editor's font size, for every project.
     fn zoom(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {

@@ -23,15 +23,22 @@ impl Workspace {
         self.set_sidebar(Sidebar::Files, window, cx);
     }
 
-    /// Hides the bottom panel, or shows it again on the tab it was hidden on (⌘J).
-    pub(in crate::workspace) fn toggle_bottom_panel(&mut self, cx: &mut Context<Self>) {
+    /// Hides the bottom panel, or shows it again on the tab it was hidden on (⌘J). Showing
+    /// the terminal this way focuses it; hiding the focused terminal returns the focus to the
+    /// editor.
+    pub(in crate::workspace) fn toggle_bottom_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.bottom {
             self.commands.last_bottom = tab;
             self.bottom = None;
+            self.follow_bottom_focus(Some(tab), window, cx);
             cx.notify();
         } else if self.commands.last_bottom == BottomTab::Terminal {
             // Starts the terminal when needed.
-            self.toggle_terminal(cx);
+            self.toggle_terminal(window, cx);
         } else {
             self.bottom = Some(BottomTab::Problems);
             cx.notify();

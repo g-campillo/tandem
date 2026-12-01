@@ -672,6 +672,12 @@ impl TerminalView {
     }
 }
 
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.watchers.is_empty() {
@@ -686,6 +692,10 @@ impl Render for TerminalView {
                     this.sync_focus(window, cx)
                 }),
             ];
+            // The watchers start listening after this frame, so a terminal focused before its
+            // first frame (opening it focuses it) would miss its focus event and draw an
+            // unfocused cursor.
+            self.sync_focus(window, cx);
         }
         let line = self.font.line_height();
         let cursor = self.cursor_overlay(self.cell_width(window), line, cx);

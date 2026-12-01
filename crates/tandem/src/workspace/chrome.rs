@@ -105,7 +105,9 @@ impl Workspace {
                     .selected(self.bottom.is_some())
                     .accessibility_label("Toggle Panel")
                     .tooltip(tooltip("Toggle Panel", shortcut("Toggle Panel")))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bottom_panel(cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_bottom_panel(window, cx)),
+                    ),
             )
             .child(
                 Button::new("title-toggle-chat")
@@ -188,7 +190,7 @@ impl Workspace {
                 self.bottom = next_bottom(self.bottom, BottomTab::Problems);
                 cx.notify();
             }
-            Activity::Terminal => self.toggle_terminal(cx),
+            Activity::Terminal => self.toggle_terminal(window, cx),
             Activity::Settings => self.open_settings(cx),
         }
     }

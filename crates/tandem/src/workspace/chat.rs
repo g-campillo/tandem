@@ -560,15 +560,16 @@ impl Workspace {
     }
 
     /// "Open Terminal" on the step card: shows the bottom panel on the Terminal tab,
-    /// starting the terminal when none runs.
-    pub(super) fn show_terminal(&mut self, cx: &mut Context<Self>) {
+    /// starting the terminal when none runs, and puts the keyboard focus in it.
+    pub(super) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.bottom == Some(BottomTab::Terminal) {
             if self.terminal.is_some() {
+                self.focus_terminal(window, cx);
                 return;
             }
             self.bottom = None;
         }
-        self.toggle_terminal(cx);
+        self.toggle_terminal(window, cx);
     }
 
     pub(super) fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
