@@ -494,6 +494,18 @@ impl Workspace {
     }
 
     fn chat_body(&self, state: &ChatState, cx: &mut Context<Self>) -> AnyElement {
+        // While the transcript is at its very bottom it stays there: whatever arrives or grows
+        // before the next layout (a message, streamed text, tool output, the Working row, a
+        // card, a taller message box) is laid out with the transcript at its end again. The
+        // handle applies this after layout, with the new end. Scrolled up even slightly, the
+        // transcript stays where the user left it until they scroll back to the end.
+        let scroll = &self.chat.scroll;
+        if super::chat_logic::scrolled_to_bottom(
+            f32::from(scroll.offset().y),
+            f32::from(scroll.max_offset().y),
+        ) {
+            scroll.scroll_to_bottom();
+        }
         let notice = view::connection_notice(&state.connection)
             .map(|notice| self.connection_card(notice, state.turn.is_some(), cx));
         let working = view::working_row(state, now_ms());
@@ -1617,9 +1629,11 @@ impl Workspace {
         let efforts = view::effort_choices(state);
         let focused = self.chat.composer.focus_handle(cx).is_focused(window);
         // The box draws the field's border, fill and focus ring, so the button sits inside
-        // them.
+        // them, beside the message at its bottom right: the box is one line tall while the
+        // message is, and grows with it up to eight lines.
         let message = div()
-            .v_flex()
+            .h_flex()
+            .items_end()
             .min_w_0()
             .rounded(px(RADIUS_CONTROL))
             .border_1()
@@ -1634,16 +1648,19 @@ impl Workspace {
                 }),
             )
             .child(
-                Textarea::new(&self.chat.composer)
-                    .appearance(false)
-                    .aria_label("Message Claude")
-                    .face(&self.look.fonts.chat),
+                // The field fills its frame, so a column of its own gives it the width
+                // left of the button.
+                div().v_flex().flex_1().min_w_0().child(
+                    Textarea::new(&self.chat.composer)
+                        .appearance(false)
+                        .aria_label("Message Claude")
+                        .face(&self.look.fonts.chat),
+                ),
             )
             .child(
                 div()
-                    .h_flex()
-                    .justify_end()
-                    .px(px(6.))
+                    .flex_none()
+                    .pr(px(6.))
                     .pb(px(6.))
                     .child(self.composer_action(mode, cx)),
             );

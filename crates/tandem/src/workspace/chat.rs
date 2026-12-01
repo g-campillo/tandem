@@ -17,6 +17,10 @@ use tandem_core::chat::{ChangeSet, Decision, Mode, Phase};
 /// cursor there.
 const STEP_REVEAL_WAIT: Duration = Duration::from_secs(10);
 
+/// The message box starts one line tall and grows with its text, wrapped lines included,
+/// up to this many lines; a longer message scrolls inside the box.
+const COMPOSER_MAX_LINES: usize = 8;
+
 /// What waits for the open buffers to be saved before Claude edits the files on disk.
 pub(super) enum PendingAfterSave {
     Takeover {
@@ -32,8 +36,9 @@ pub(super) struct ChatUi {
     pub companion: Option<Companion>,
     pub composer: Entity<TextareaState>,
     pub scroll: ScrollHandle,
-    /// The item count when the transcript last scrolled, so new items scroll it again.
-    pub seen_items: usize,
+    /// The task shown at the last state change, so another task opens at its latest
+    /// message.
+    pub shown_task: Option<String>,
     /// Whether a turn ran at the last state change, so its end can be noticed.
     pub was_running: bool,
     /// The decided files of each change set at the last state change, so a Keep or Undo
@@ -64,7 +69,7 @@ impl ChatUi {
         super::code_view::register_fence_aliases();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .rows(3)
+                .auto_grow(1, COMPOSER_MAX_LINES)
                 .placeholder("Message Claude…")
                 .submit_on_enter(true)
         });
@@ -84,7 +89,7 @@ impl ChatUi {
             companion: None,
             composer,
             scroll: ScrollHandle::default(),
-            seen_items: 0,
+            shown_task: None,
             was_running: false,
             decided: Vec::new(),
             pending: None,
@@ -156,7 +161,7 @@ impl Workspace {
         // Dropping a companion asks its controller to shut down; its signal loop ends
         // when the controller does.
         self.chat.companion = None;
-        self.chat.seen_items = 0;
+        self.chat.shown_task = None;
         self.chat.was_running = false;
         self.chat.decided.clear();
         self.chat.pending = None;
@@ -207,10 +212,13 @@ impl Workspace {
                 let Some(state) = self.chat_state() else {
                     return;
                 };
-                if state.items.len() > self.chat.seen_items || state.streaming.is_some() {
+                // Opening or switching a task starts at its latest message. Otherwise the
+                // transcript follows new content only while it is at its bottom (`chat_body`).
+                let task = state.task.as_ref().map(|task| task.id.clone());
+                if task != self.chat.shown_task {
                     self.chat.scroll.scroll_to_bottom();
+                    self.chat.shown_task = task;
                 }
-                self.chat.seen_items = state.items.len();
                 let running = state.turn.is_some();
                 let decided = decided_files(&state.change_sets);
                 if (self.chat.was_running && !running) || decided != self.chat.decided {
@@ -297,6 +305,8 @@ impl Workspace {
         self.chat
             .composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
+        // Sending goes to the latest message, so the reply shows as it arrives.
+        self.chat.scroll.scroll_to_bottom();
         cx.notify();
     }
 

@@ -35,6 +35,16 @@ pub fn step_card_max_height(window_height: f32) -> f32 {
     }
 }
 
+/// Whether a scroll area shows the very end of its content. `offset` is how far it
+/// is scrolled (GPUI's y offset: 0 at the top, more negative further down) and `max` the
+/// furthest it can scroll, from its last layout (0 when everything fits). A wheel can
+/// carry the offset past the end until the next layout clamps it, so past the end
+/// counts too. The hundredth of a pixel only absorbs GPUI rounding `max` to two
+/// decimals: any scroll up, however small, leaves the bottom.
+pub fn scrolled_to_bottom(offset: f32, max: f32) -> bool {
+    -offset >= max - 0.01
+}
+
 /// The status bar's line count for the open file, counted the way Github counts: a final
 /// trailing newline does not start another line, so an empty file has 0 lines.
 pub fn line_count_label(text: &str) -> String {
@@ -382,6 +392,28 @@ mod tests {
         assert_eq!(step_card_max_height(0.), 160.);
         assert_eq!(step_card_max_height(f32::NAN), 160.);
         assert_eq!(step_card_max_height(f32::INFINITY), 160.);
+    }
+
+    #[test]
+    fn scrolled_to_bottom_is_true_at_the_end_and_past_it() {
+        // Everything fits.
+        assert!(scrolled_to_bottom(0., 0.));
+        // Exactly at the end.
+        assert!(scrolled_to_bottom(-500., 500.));
+        // A wheel past the end, before the next layout clamps it.
+        assert!(scrolled_to_bottom(-530., 500.));
+        // GPUI's rounding.
+        assert!(scrolled_to_bottom(-499.995, 500.));
+        assert!(scrolled_to_bottom(-0.004, 0.));
+    }
+
+    #[test]
+    fn scrolled_to_bottom_is_false_once_scrolled_up_even_slightly() {
+        // Half a pixel up, so a slow trackpad scroll stops following.
+        assert!(!scrolled_to_bottom(-499.5, 500.));
+        assert!(!scrolled_to_bottom(-400., 500.));
+        // At the top of a long transcript.
+        assert!(!scrolled_to_bottom(0., 500.));
     }
 
     #[test]
