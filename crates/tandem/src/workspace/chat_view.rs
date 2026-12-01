@@ -494,6 +494,18 @@ impl Workspace {
     }
 
     fn chat_body(&self, state: &ChatState, cx: &mut Context<Self>) -> AnyElement {
+        // While the transcript is at its very bottom it stays there: whatever arrives or grows
+        // before the next layout (a message, streamed text, tool output, the Working row, a
+        // card, a taller message box) is laid out with the transcript at its end again. The
+        // handle applies this after layout, with the new end. Scrolled up even slightly, the
+        // transcript stays where the user left it until they scroll back to the end.
+        let scroll = &self.chat.scroll;
+        if super::chat_logic::scrolled_to_bottom(
+            f32::from(scroll.offset().y),
+            f32::from(scroll.max_offset().y),
+        ) {
+            scroll.scroll_to_bottom();
+        }
         let notice = view::connection_notice(&state.connection)
             .map(|notice| self.connection_card(notice, state.turn.is_some(), cx));
         let working = view::working_row(state, now_ms());
