@@ -3,6 +3,7 @@
 
 import path from 'node:path';
 import { PROTOCOL_VERSION } from './frames.mjs';
+import { NAME_TIMEOUT_MS, nameTask } from './naming.mjs';
 import { PERMISSION_MODES } from './policy.mjs';
 import { codedError, createSession } from './session.mjs';
 
@@ -28,10 +29,31 @@ function checkOpenFrame(frame) {
   }
 }
 
-export function createHelper({ sdk, write, versions, env, onExit }) {
+/** A task name needs the project folder and the task's first message. */
+function checkNameFrame(frame) {
+  if (
+    typeof frame.cwd !== 'string' ||
+    !path.isAbsolute(frame.cwd) ||
+    typeof frame.text !== 'string' ||
+    frame.text.trim() === ''
+  ) {
+    throw codedError('bad_request', 'name_task needs an absolute cwd and a non-empty text.');
+  }
+}
+
+export function createHelper({
+  sdk,
+  write,
+  versions,
+  env,
+  onExit,
+  nameTimeoutMs = NAME_TIMEOUT_MS,
+}) {
   const pending = new Map();
   let nextRequest = 1;
   let session = null;
+  /** One abort controller per running task naming. */
+  const namings = new Set();
 
   function askHost(request) {
     const id = `r${nextRequest}`;
@@ -102,6 +124,26 @@ export function createHelper({ sdk, write, versions, env, onExit }) {
           reply({});
           await session.runTurn(frame);
           return;
+        case 'name_task': {
+          checkNameFrame(frame);
+          // Not tied to the session: a separate one-shot query that sends no events.
+          const naming = new AbortController();
+          namings.add(naming);
+          try {
+            const title = await nameTask({
+              sdk,
+              env,
+              cwd: frame.cwd,
+              text: frame.text,
+              timeoutMs: nameTimeoutMs,
+              signal: naming.signal,
+            });
+            reply({ title });
+          } finally {
+            namings.delete(naming);
+          }
+          return;
+        }
         case 'interrupt':
           // Not awaited: the reply means the interrupt was requested, and the turn's own
           // turn_finished event follows it.
@@ -147,6 +189,12 @@ export function createHelper({ sdk, write, versions, env, onExit }) {
 
   function close() {
     closeSession();
+    // No naming Claude Code process outlives the helper.
+    const running = [...namings];
+    namings.clear();
+    for (const controller of running) {
+      controller.abort();
+    }
     const waiting = [...pending.values()];
     pending.clear();
     for (const settle of waiting) {

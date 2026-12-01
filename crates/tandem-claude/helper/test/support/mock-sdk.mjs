@@ -2,8 +2,9 @@
 // text of each user message. It never starts Claude Code.
 
 /**
- * Every `query` call, in order: `{ options, calls, prompts, query }`, where `prompts` holds the
- * user messages read so far and `query` is the returned object.
+ * Every `query` call, in order: `{ options, calls, prompts, closed, query }`, where `prompts`
+ * holds the user messages read so far, `closed` is true once the query was closed and
+ * `query` is the returned object.
  */
 export const queries = [];
 
@@ -51,6 +52,12 @@ function assistantText(text) {
 }
 
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false };
+
+/**
+ * What the naming query answers by default: a title in quotes with a period, as a model
+ * might write it.
+ */
+export const TITLE_REPLY = '"Add a JSON output flag."';
 
 /** The model the `tools` scenario's responses come from. */
 export const TOOLS_MODEL = 'claude-opus-5-5';
@@ -263,7 +270,7 @@ function* apiErrorScenario() {
 }
 
 export function query({ prompt, options }) {
-  const record = { options, calls: [], prompts: [] };
+  const record = { options, calls: [], prompts: [], closed: false };
   queries.push(record);
   if (options.env?.MOCK_LOG) {
     // Stray library logging, which the helper must keep off stdout.
@@ -303,6 +310,25 @@ export function query({ prompt, options }) {
     return found.handler;
   }
 
+  /** The naming query's answer, chosen by a word in the chat's first message. */
+  async function* naming(content) {
+    if (content.includes('name_hang')) {
+      // Never answers; only close() ends it.
+      await new Promise(() => {});
+    }
+    if (content.includes('name_fail')) {
+      yield {
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: ['naming failed'],
+      };
+      return;
+    }
+    yield assistantText(content.includes('name_blank') ? '  "."  ' : TITLE_REPLY);
+    yield SUCCESS;
+  }
+
   async function* play() {
     for await (const message of prompt) {
       record.prompts.push(message);
@@ -313,6 +339,11 @@ export function query({ prompt, options }) {
         session_id: 's',
         ...(message.message.content === 'tools' ? { model: TOOLS_MODEL } : {}),
       };
+      // Only the naming query sets persistSession to false.
+      if (options.persistSession === false) {
+        yield* naming(message.message.content);
+        continue;
+      }
       switch (message.message.content) {
         case 'tools':
           yield* toolsScenario(options.cwd);
@@ -490,6 +521,7 @@ export function query({ prompt, options }) {
     },
     applyFlagSettings: control('applyFlagSettings'),
     close() {
+      record.closed = true;
       if (!closed) {
         closed = true;
         resolveClosed(done);
