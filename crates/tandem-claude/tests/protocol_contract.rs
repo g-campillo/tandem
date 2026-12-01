@@ -73,6 +73,16 @@ fn every_tandem_frame_round_trips_through_outgoing() {
 }
 
 #[test]
+fn the_fixture_asks_for_fresh_usage() {
+    assert!(
+        frames("to_helper")
+            .iter()
+            .any(|frame| frame["type"] == "refresh_usage"),
+        "the fixture sends refresh_usage"
+    );
+}
+
+#[test]
 fn helper_frames_carry_the_expected_values() {
     let decoded: Vec<Incoming> = frames("from_helper")
         .iter()
