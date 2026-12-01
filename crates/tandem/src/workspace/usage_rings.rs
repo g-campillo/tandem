@@ -1,9 +1,9 @@
 //! The usage rings under the composer: the session's context, the plan limits and the
 //! prompt cache, each a small ring with a card of details on hover. The rings are their
-//! own view with their own timer. Each time the timer fires GPUI draws the window again,
-//! the workspace included, so it fires only when what the rings show changes with time:
-//! every second while a hover card counts down, otherwise when the cache ring's fill moves
-//! on by a percent, the cache goes cold or a limit's reset time passes.
+//! own view with their own timer, which redraws them just after every whole second while
+//! any ring shows. Each redraw draws the window again, the workspace included, but only
+//! while the window shows the rings: with the chat panel hidden, or the window hidden,
+//! nothing is drawn.
 
 use crate::appearance::{Palette, RADIUS_CARD, RADIUS_CONTROL, interface_text, palette, ui_fonts};
 use gpui_kit::component::hover_card::HoverCard;
@@ -11,7 +11,6 @@ use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tandem_claude::view::{self, CardLine, LimitLevel, RingView};
@@ -29,9 +28,7 @@ pub(super) struct UsageRings {
     effort: Option<String>,
     /// A task is open. Without one the rings are hidden.
     shown: bool,
-    /// The rings whose hover card is open, by key: their countdowns tick every second.
-    open: HashSet<String>,
-    /// Redraws the rings when what they show changes with time (`view::rings_refresh_in`).
+    /// Redraws the rings every second while any shows (`view::rings_refresh_in`).
     refresh: Option<Task<()>>,
 }
 
@@ -42,7 +39,6 @@ impl UsageRings {
             model: String::new(),
             effort: None,
             shown: false,
-            open: HashSet::new(),
             refresh: None,
         }
     }
@@ -77,8 +73,7 @@ impl UsageRings {
         if !self.shown {
             return None;
         }
-        view::rings_refresh_in(&self.usage, !self.open.is_empty(), now_ms())
-            .map(Duration::from_millis)
+        view::rings_refresh_in(&self.usage, now_ms()).map(Duration::from_millis)
     }
 
     /// Restarts the timer: it redraws the rings whenever what they show changes with
@@ -94,23 +89,11 @@ impl UsageRings {
         }));
     }
 
-    fn card_opened(&mut self, key: String, open: bool, cx: &mut Context<Self>) {
-        let changed = if open {
-            self.open.insert(key)
-        } else {
-            self.open.remove(&key)
-        };
-        if changed {
-            self.schedule(cx);
-        }
-    }
-
     fn ring(&self, ring: RingView, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let face = &ui_fonts(cx).interface;
         let color = ring_color(ring.level, p);
         let key = ring.kind.key();
-        let weak = cx.entity().downgrade();
         let trigger = div()
             .id(SharedString::from(format!("usage-ring-trigger-{key}")))
             .h_flex()
@@ -137,10 +120,6 @@ impl UsageRings {
             .appearance(false)
             .open_delay(Duration::from_millis(250))
             .close_delay(Duration::from_millis(150))
-            .on_open_change(move |open, _, cx| {
-                let key = key.clone();
-                let _ = weak.update(cx, |rings, cx| rings.card_opened(key, *open, cx));
-            })
             .trigger(trigger)
             .content(move |_, _, cx| ring_card(&ring, cx))
             .into_any_element()
@@ -154,9 +133,6 @@ impl Render for UsageRings {
         } else {
             Vec::new()
         };
-        // A ring that went away (a reset passed) cannot report its card closing.
-        self.open
-            .retain(|key| rings.iter().any(|ring| ring.kind.key() == *key));
         div()
             .h_flex()
             .flex_wrap()
