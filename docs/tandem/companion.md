@@ -222,6 +222,8 @@ In the tables, **Runs** means without a card, **Asks you** means an Allow/Deny c
 
 Claude Code's `AskUserQuestion`, plan mode and worktree tools are switched off in every mode, because Tandem's chat and plan card replace them. Tandem uses Claude Code's `bypassPermissions` mode only while Permissions is set to Bypass.
 
+Claude always works in Claude Code's Code Mode, which has no setting: instead of one tool call at a time, Claude can write a short script that makes many tool calls. The rules above still apply to each call in a script on its own: every command and edit is checked, shows as its own line in the transcript and, where the tables say **Asks you**, gets its own Allow/Deny card. When Claude Code cannot use Code Mode, for example with an older model, Claude calls its tools one at a time and nothing else changes.
+
 ## Subscription and privacy
 
 Tandem uses your Claude subscription through Claude Code, and nothing else:
@@ -281,6 +283,8 @@ Claude Code 2.1.334 (bundled with the SDK) → your Claude subscription
 | `read_editor_buffer` | Reads a file as it is in the editor, including unsaved changes |
 
 Each tool call is forwarded to Rust and answered there, so validation lives in one place and Claude gets an error it can correct. The helper's modules are `frames` (framing), `env` (scrub), `auth` (account gate), `policy`, `activity` (transcript labels, tool call details and results), `usage` (context size, prompt cache and plan limits), `naming` (the task name from Claude Haiku), `tools`, `session` and `host`; `main.mjs` is the entry point and writes only protocol frames to stdout.
+
+**Code Mode.** Every chat session runs in Claude Code's Code Mode, with no setting to turn it off. The helper turns it on with `settings: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } }` in the session's options, because Claude Code takes this switch from an SDK app only in the env block of its flag settings (the SDK's `settings` option, the CLI's `--settings`), not from the process environment. Each tool call inside a script still reaches Tandem one by one. The SDK reports it as its own tool call with its real tool name, so the `PreToolUse` hook, `canUseTool`, the transcript's activity lines and the permission cards see it as they would outside a script. When Claude Code cannot start Code Mode (an older model, or an account without it), the session uses the ordinary tools and Tandem shows nothing about it. Task naming does not use Code Mode: it runs Claude Haiku with no tools.
 
 **Wire protocol v1.** One JSON object per line, UTF-8, at most 8 MiB per line, each with `"v":1` and a `"type"`.
 

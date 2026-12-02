@@ -577,6 +577,32 @@ test('every mode keeps AskUserQuestion, plan mode and worktree tools switched of
   }
 });
 
+test('every chat session runs in Code Mode, new or resumed, in every permission mode', async () => {
+  const conversations = [
+    ['new', {}],
+    ['resumed', { session_id: null, resume: 'earlier-session' }],
+  ];
+  for (const [kind, conversation] of conversations) {
+    for (const mode of [undefined, 'ask', 'auto', 'bypass']) {
+      for (const useMySetup of [false, true]) {
+        const label = `${kind} session, mode ${mode ?? 'not given'}, use_my_setup ${useMySetup}`;
+        const { reply, query } = await start({ PATH: '/usr/bin' }).open({
+          ...conversation,
+          use_my_setup: useMySetup,
+          ...(mode === undefined ? {} : { permission_mode: mode }),
+        });
+        assert.equal(reply.ok, true, label);
+        assert.deepEqual(
+          query.options.settings,
+          { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } },
+          label,
+        );
+        assert.ok(!('CLAUDE_CODE_EXPERIMENTAL_CODE_MODE' in query.options.env), label);
+      }
+    }
+  }
+});
+
 test('an unknown permission mode is a bad request', async () => {
   const refused = await start().open({ permission_mode: 'yolo' });
   assert.equal(refused.reply.ok, false);

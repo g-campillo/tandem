@@ -175,7 +175,7 @@ test('name_task replies with the title from a one-shot Haiku query without tools
   assert.deepEqual(options.thinking, { type: 'disabled' });
   assert.equal(options.systemPrompt, NAME_SYSTEM_PROMPT);
   assert.equal(options.cwd, project);
-  for (const key of ['canUseTool', 'hooks', 'mcpServers', 'resume', 'sessionId']) {
+  for (const key of ['canUseTool', 'hooks', 'mcpServers', 'resume', 'sessionId', 'settings']) {
     assert.equal(options[key], undefined, key);
   }
   assert.deepEqual(
