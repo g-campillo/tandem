@@ -11,6 +11,7 @@ A task moves through four phases: Discuss, Plan, Build and Done. The chat header
 ```
 Chat · Claude
 [ Print results as JSON when --json is set ▾ ]  ⚙
+[ Chat ]  Step 1 of 3
 ─────────────────────────────────────────────────
 You  Add a --json flag to the CLI
 Claude
@@ -26,13 +27,8 @@ Claude
 │ 3. Add a test              (tests/cli.rs)     │
 │     [ I'll write it ]   [ You do it ]         │
 └───────────────────────────────────────────────┘
-┌ Step 1 of 3 · Edit src/cli.rs  Help: Beginner ▾┐
-│ Add a `json` flag field to the Args struct.   │
-│ Why: clap turns each field into a flag.       │
-│   #[arg(long)]                                │
-│   json: bool,                         [Copy]  │
-│ [Open file] [Check my work] [Do it for me]    │
-│ [Build the rest for me]                       │
+┌───────────────────────────────────────────────┐
+│ ▴ Step 1 of 3 · Edit src/cli… [Check my work] │
 └───────────────────────────────────────────────┘
 ┌───────────────────────────────────────────────┐
 │ Message Claude…                          [↑]  │
@@ -68,13 +64,31 @@ Once Build has started the plan is fixed. If Claude needs a different plan, it s
 
 ### Build, guided
 
-The active step is pinned above the composer as a step card: `Step <n> of <total> · <Create|Edit|Run> <target>`, with a `Help: <level> ▾` button. Claude prepares the guidance for the step (`Preparing this step…`); the card then shows:
+While a step is open, two tabs sit under the chat header: **Chat** and **`Step <n> of <total>`**. The Step tab shows the step card, which fills the chat between the tabs and the message box. Its title, `Step <n> of <total> · <Create|Edit|Run> <target>` with a `Help: <level> ▾` button, stays at the top and its buttons at the bottom. The guidance between them scrolls when it is longer than the chat, and keeps its place when you switch tabs. The Chat tab shows the transcript, with a one-line bar above the message box: the step's title, cut with `…` when the chat is narrow, and **Check my work**. Clicking the title opens the Step tab. Claude prepares the guidance for the step (`Preparing this step…`); the card then shows:
 
 - a one-line summary and `Why:`, the reason for the change;
 - `Where:`, the place of the change: at the beginner level the line it goes next to (for example ``Insert after `pub name: String,` ``), at the other levels a description in words (for example ``in `src/cli.rs`, inside `struct Args`, after the `name` field``);
 - the code (with **Copy**) at the beginner level, or pseudocode at the intermediate level;
 - for a command step, the exact command with **Copy** and **Open Terminal** (opens the terminal at the bottom of the window);
 - explanations of the parts of the code or command: point at a part and a card shows what it does, and every place the part occurs is highlighted. Above the beginner level the explained parts are underlined. An explanation whose part is not in the code (possible with pseudocode, and in guidance saved by earlier versions) is listed under `More explanations`.
+
+```
+[ Print results as JSON when --json is set ▾ ]  ⚙
+  Chat  [ Step 1 of 3 ]
+─────────────────────────────────────────────────
+┌ Step 1 of 3 · Edit src/cli.rs Help: Beginner ▾┐
+│ Add a `json` flag field to the Args struct.   │
+│ Why: clap turns each field into a flag.       │
+│   #[arg(long)]                                │
+│   json: bool,                         [Copy]  │
+│                                               │
+│ [Open file] [Check my work] [Do it for me]    │
+│ [Build the rest for me]                       │
+└───────────────────────────────────────────────┘
+┌───────────────────────────────────────────────┐
+│ Message Claude…                          [↑]  │
+└───────────────────────────────────────────────┘
+```
 
 Code on the step card, and fenced code in Claude's replies and check cards, has the editor's syntax colours in light and dark mode, for Rust, Go, TypeScript, JavaScript and JSX, Python, Java, shell, JSON, TOML, Markdown and diffs. Pseudocode and other languages are shown plain.
 
@@ -85,9 +99,11 @@ The card's buttons:
 - **Do it for me** and **Build the rest for me** hand the work to Claude (see takeover below).
 - **Guide me through this step** appears when the card has no guidance (for example after a Stop) and asks Claude again.
 
+The chat switches tabs by itself. When Claude has prepared the guidance for a step whose guidance the chat has not shown yet, the Step tab opens; so after a passed check the verdict stays in view until the next step is ready. While a takeover's changed files wait for **Keep** or **Undo**, a new step's guidance does not open the Step tab, so the changes card stays in view; the bar opens the step when you are ready. When Claude starts answering in the transcript, the Chat tab opens at the latest message. That happens after you send a message; after **Check my work** (on the card, on the bar or with ⌥⌘C), **Do it for me**, **Build the rest for me**, **Check again**, **Fix it for me**, **Commit** and **Commit & push**; when Claude checks the whole task by itself after the last step; and when Claude asks for a permission. **Guide me through this step** and a new help level keep the tab you are on, and their guidance shows on the Step tab. Guidance that was already stored, such as when you open a task, does not switch the tab. Opening or switching a task shows its Chat tab. The tab is not saved: a project opens on the Chat tab.
+
 You can keep chatting during the build. Claude answers your questions about the active step but does not edit files; in Bypass it may, when you ask for a change.
 
-After the last step, Claude checks the whole task against the "done when" criteria, again without being asked. A pass shows `The task meets its "done when" criteria` and the task is done. Otherwise the card says `Not done yet` with what is missing, and a card `All steps are finished` offers **Check again** and **Fix it for me**.
+After the last step, Claude checks the whole task against the "done when" criteria, again without being asked. A pass shows `The task meets its "done when" criteria` and the task is done. Otherwise the card says `Not done yet` with what is missing. The second tab is then **Final check**, with a card `All steps are finished` that offers **Check again** and **Fix it for me**, and the bar on the Chat tab offers **Check again**.
 
 ### Build, takeover
 
@@ -120,10 +136,10 @@ Snapshots live in the Tandem state folder under `takeover/<id>/` and are removed
 
 ### Done
 
-A finished task shows `Task complete.`, and the task menu lists it as `<title> · Done`. A **Task complete** card above the composer shows the goal and what the task took (`4 steps · 6 files changed`: the files of the plan's file steps and those Claude changed in a takeover and you kept; files changed only by a command step are not counted).
+A finished task shows `Task complete.`, and the task menu lists it as `<title> · Done`. The second tab becomes **Task complete**: its card shows the goal and what the task took (`4 steps · 6 files changed`: the files of the plan's file steps and those Claude changed in a takeover and you kept; files changed only by a command step are not counted). On the Chat tab the bar reads `Task complete · 4 steps · 6 files changed`, opens that tab, and has no button.
 
 - **Commit** and **Commit & push** appear when the project is in a git repository (the one whose branch the status bar shows). Each sends a chat turn (`Commit the changes`, `Commit and push the changes`) in which Claude runs `git status` and `git diff`, commits only this task's files (it stages them by name, never with `git add -A`, `git add .` or `git commit -a`, leaves out unrelated changes and anything that may hold secrets, and asks when unsure), writes the message following the repository's conventions and the commit rules in `CLAUDE.md`, and, for Commit & push, pushes the current branch, setting its upstream when it has none. Files with unsaved changes in the editor are named to Claude, because git does not see them. Claude is told not to edit files, amend, rebase or force-push in this turn; in Ask and Auto its edit tools also stay closed, in Bypass they do not. Your **Permissions** setting decides whether each git command asks first: Ask shows **Allow** and **Deny** for `git add`, `git commit` and `git push`, Auto leaves it to Claude Code, Bypass never asks. Tandem does not check which files Claude stages: keeping unrelated or secret files out of the commit relies on Claude following these instructions and on your Permissions mode, so use Ask when you want to see each `git add` first. Both need Claude connected and idle, and a task with a plan (without one, the banner says `Cannot commit: this task has no plan.`).
-- **Close task** marks the task closed: the card goes away, the chat notes `Task closed.`, and the task menu lists it as `<title> · Closed`. The task stays selected and you can keep chatting; nothing is archived and no new task starts. It works without Claude, but not while Claude is working.
+- **Close task** marks the task closed: the card and the tabs go away, the chat notes `Task closed.`, and the task menu lists it as `<title> · Closed`. The task stays selected and you can keep chatting; nothing is archived and no new task starts. It works without Claude, but not while Claude is working.
 
 You can still chat with Claude about a finished task; Claude no longer edits files in it, except in Bypass when you ask for a change. Start a new task for the next feature.
 
