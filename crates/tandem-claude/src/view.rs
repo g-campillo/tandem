@@ -196,7 +196,7 @@ pub fn plan_actions_visible(state: &ChatState, item_id: i64) -> bool {
         && matches!(state.connection, Connection::Ready { .. })
 }
 
-/// The card pinned above the composer while a step of the build is open.
+/// The card of the step being built, on the chat's Step tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepCard {
     /// The step's index in the plan; the card shows `index + 1`.
@@ -251,8 +251,8 @@ pub fn final_card(state: &ChatState) -> bool {
     })
 }
 
-/// The "Task complete" card pinned above the composer once the task passed its final
-/// check, until the user closes the task.
+/// The "Task complete" card on the chat's Step tab once the task passed its final check,
+/// until the user closes the task.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DoneCard {
     pub goal: String,

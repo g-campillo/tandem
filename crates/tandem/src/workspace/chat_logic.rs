@@ -124,17 +124,6 @@ pub fn tab_memory_after(memory: TabMemory, task_changed: bool, facts: ChatTabFac
     }
 }
 
-/// The tallest the card above the composer may be in a window `window_height` high:
-/// 45% of the chat panel, which is the window without the title bar, the status bar
-/// and the panel's inset (64 px), and never less than 160 px.
-pub fn step_card_max_height(window_height: f32) -> f32 {
-    if window_height.is_finite() {
-        ((window_height - 64.) * 0.45).round().max(160.)
-    } else {
-        160.
-    }
-}
-
 /// Whether a scroll area shows the very end of its content. `offset` is how far it
 /// is scrolled (GPUI's y offset: 0 at the top, more negative further down) and `max` the
 /// furthest it can scroll, from its last layout (0 when everything fits). A wheel can
@@ -565,16 +554,6 @@ mod tests {
             task_menu_label(&sixty, Phase::Done, true),
             format!("{}… · Closed", "b".repeat(40))
         );
-    }
-
-    #[test]
-    fn step_card_max_height_is_45_percent_of_the_chat_and_at_least_160() {
-        assert_eq!(step_card_max_height(820.), 340.);
-        assert_eq!(step_card_max_height(600.), 241.);
-        assert_eq!(step_card_max_height(200.), 160.);
-        assert_eq!(step_card_max_height(0.), 160.);
-        assert_eq!(step_card_max_height(f32::NAN), 160.);
-        assert_eq!(step_card_max_height(f32::INFINITY), 160.);
     }
 
     #[test]
