@@ -2,7 +2,7 @@
 //! are tested directly.
 
 use std::ops::Range;
-use tandem_claude::view::{BlockKind, OpenJump};
+use tandem_claude::view::{BlockKind, ChatTabFacts, OpenJump};
 use tandem_core::chat::{
     CheckResult, EditAction, Finding, HELP_LANGUAGES, Phase, Placement, locate,
 };
@@ -49,6 +49,78 @@ pub fn panel_focus(
         PanelFocus::Editor
     } else {
         PanelFocus::Stay
+    }
+}
+
+/// The two views of the chat panel while the task has a build card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatTab {
+    /// The transcript, with the card's one-line bar above the message box.
+    #[default]
+    Chat,
+    /// The build card, filling the panel between the tabs and the composer.
+    Step,
+}
+
+/// What the chat panel keeps between state changes to pick its tab. Window state: it is
+/// never saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabMemory {
+    /// The tab shown while the task has a build card.
+    pub tab: ChatTab,
+    /// The last step whose guidance the chat showed.
+    pub shown: Option<usize>,
+    /// The last step the chat saw Claude prepare guidance for.
+    pub asked: Option<usize>,
+    /// Whether Claude answered in the transcript at the last change.
+    pub answering: bool,
+    /// The permission Claude waited on at the last change.
+    pub permission: Option<i64>,
+}
+
+/// The tab memory after a state change with `facts`; `task_changed` when the chat now
+/// shows another task, or its first.
+///
+/// Opening or switching a task shows the Chat tab, and the guidance it already has
+/// counts as shown. A new permission request, or Claude starting to answer in the
+/// transcript (a message, Check my work, a takeover, a commit), shows the Chat tab, where
+/// that happens. Guidance that Claude prepared for a step whose guidance the chat has not
+/// shown yet shows the Step tab, so the verdict on the last step stays in view until the
+/// next one is ready. Guidance for the same step again (a new help level, "Guide me through
+/// this step") and guidance that appears without a Guidance turn (stored guidance
+/// published after a task opens) keep the tab. Guidance for a new step that
+/// arrives while a takeover's changed files wait for Keep or Undo also keeps the tab, so the
+/// Keep and Undo card stays in view; the bar opens the step when the user is ready (user
+/// decision). Anything else keeps the tab the user picked.
+pub fn tab_memory_after(memory: TabMemory, task_changed: bool, facts: ChatTabFacts) -> TabMemory {
+    if task_changed {
+        return TabMemory {
+            tab: ChatTab::Chat,
+            shown: facts.guided,
+            asked: facts.preparing,
+            answering: facts.answering,
+            permission: facts.permission,
+        };
+    }
+    let asked = facts.preparing.or(memory.asked);
+    let new_permission = facts.permission.is_some() && facts.permission != memory.permission;
+    let started_answering = facts.answering && !memory.answering;
+    let new_guidance = facts
+        .guided
+        .is_some_and(|step| memory.shown != Some(step) && asked == Some(step));
+    let tab = if new_permission || started_answering {
+        ChatTab::Chat
+    } else if new_guidance && !facts.reviewing {
+        ChatTab::Step
+    } else {
+        memory.tab
+    };
+    TabMemory {
+        tab,
+        shown: facts.guided.or(memory.shown),
+        asked,
+        answering: facts.answering,
+        permission: facts.permission,
     }
 }
 
@@ -567,6 +639,255 @@ mod tests {
                 panel_focus(before, after, terminal_focused),
                 expected,
                 "{before:?} to {after:?}, terminal focused: {terminal_focused}"
+            );
+        }
+    }
+
+    /// Facts with only the step the card guides and the step Claude prepares guidance for.
+    fn guidance_facts(guided: Option<usize>, preparing: Option<usize>) -> ChatTabFacts {
+        ChatTabFacts {
+            guided,
+            preparing,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn opening_or_switching_a_task_shows_the_chat_tab_and_counts_its_guidance_as_shown() {
+        let before = TabMemory {
+            tab: ChatTab::Step,
+            shown: Some(0),
+            asked: Some(0),
+            ..Default::default()
+        };
+        let opened = tab_memory_after(before, true, guidance_facts(Some(2), None));
+        assert_eq!(
+            opened,
+            TabMemory {
+                tab: ChatTab::Chat,
+                shown: Some(2),
+                asked: None,
+                answering: false,
+                permission: None,
+            }
+        );
+        assert_eq!(
+            tab_memory_after(opened, false, guidance_facts(Some(2), None)).tab,
+            ChatTab::Chat,
+            "the guidance the task opened with counts as shown"
+        );
+    }
+
+    #[test]
+    fn stored_guidance_that_appears_after_a_task_opens_keeps_the_chat_tab() {
+        let opened = tab_memory_after(TabMemory::default(), true, ChatTabFacts::default());
+        let after = tab_memory_after(opened, false, guidance_facts(Some(0), None));
+        assert_eq!(after.tab, ChatTab::Chat);
+        assert_eq!(after.shown, Some(0));
+    }
+
+    #[test]
+    fn guidance_claude_prepared_for_a_new_step_shows_the_step_tab() {
+        let memory = TabMemory {
+            shown: Some(0),
+            asked: Some(0),
+            ..Default::default()
+        };
+        let preparing = tab_memory_after(memory, false, guidance_facts(None, Some(1)));
+        assert_eq!(preparing.tab, ChatTab::Chat, "while Claude prepares it");
+        assert_eq!(preparing.asked, Some(1));
+        assert_eq!(
+            tab_memory_after(preparing, false, guidance_facts(Some(1), Some(1))).tab,
+            ChatTab::Step,
+            "once it arrives"
+        );
+
+        let cases = [
+            (
+                "the Guidance turn ended before the chat saw the guidance",
+                TabMemory {
+                    asked: Some(1),
+                    ..memory
+                },
+                guidance_facts(Some(1), None),
+            ),
+            (
+                "the turn and its guidance first show in the same change",
+                memory,
+                guidance_facts(Some(1), Some(1)),
+            ),
+        ];
+        for (case, memory, facts) in cases {
+            assert_eq!(
+                tab_memory_after(memory, false, facts).tab,
+                ChatTab::Step,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn guidance_for_the_same_step_again_keeps_the_tab() {
+        let memory = TabMemory {
+            shown: Some(1),
+            asked: Some(1),
+            ..Default::default()
+        };
+        let preparing = tab_memory_after(memory, false, guidance_facts(None, Some(1)));
+        assert_eq!(
+            preparing.tab,
+            ChatTab::Chat,
+            "while the guidance is cleared"
+        );
+        assert_eq!(
+            tab_memory_after(preparing, false, guidance_facts(Some(1), None)).tab,
+            ChatTab::Chat,
+            "once it is back"
+        );
+    }
+
+    #[test]
+    fn guidance_from_a_chat_turn_keeps_the_tab() {
+        for tab in [ChatTab::Chat, ChatTab::Step] {
+            let memory = TabMemory {
+                tab,
+                shown: Some(0),
+                asked: Some(0),
+                answering: true,
+                ..Default::default()
+            };
+            let facts = ChatTabFacts {
+                guided: Some(1),
+                answering: true,
+                ..Default::default()
+            };
+            assert_eq!(tab_memory_after(memory, false, facts).tab, tab, "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn claude_starting_to_answer_in_the_transcript_shows_the_chat_tab() {
+        let answering = ChatTabFacts {
+            answering: true,
+            ..Default::default()
+        };
+        let cases = [
+            ("Claude starts to answer", false, ChatTab::Chat),
+            (
+                "the user went back to Step during the turn",
+                true,
+                ChatTab::Step,
+            ),
+        ];
+        for (case, was_answering, expected) in cases {
+            let memory = TabMemory {
+                tab: ChatTab::Step,
+                answering: was_answering,
+                ..Default::default()
+            };
+            assert_eq!(
+                tab_memory_after(memory, false, answering).tab,
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_guidance_turn_keeps_the_tab() {
+        for tab in [ChatTab::Chat, ChatTab::Step] {
+            let memory = TabMemory {
+                tab,
+                shown: Some(1),
+                asked: Some(1),
+                ..Default::default()
+            };
+            assert_eq!(
+                tab_memory_after(memory, false, guidance_facts(None, Some(1))).tab,
+                tab,
+                "{tab:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_permission_request_shows_the_chat_tab() {
+        let cases = [
+            ("a new request", None, Some(7), ChatTab::Chat),
+            ("the same request", Some(7), Some(7), ChatTab::Step),
+            ("the request answered", Some(7), None, ChatTab::Step),
+        ];
+        for (case, before, permission, expected) in cases {
+            let memory = TabMemory {
+                tab: ChatTab::Step,
+                answering: true,
+                permission: before,
+                ..Default::default()
+            };
+            let facts = ChatTabFacts {
+                answering: true,
+                permission,
+                ..Default::default()
+            };
+            assert_eq!(
+                tab_memory_after(memory, false, facts).tab,
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn new_guidance_keeps_the_chat_tab_while_changes_wait_for_keep_or_undo() {
+        let memory = TabMemory {
+            shown: Some(0),
+            asked: Some(1),
+            ..Default::default()
+        };
+        let reviewing = ChatTabFacts {
+            reviewing: true,
+            ..guidance_facts(Some(1), None)
+        };
+        let waiting = tab_memory_after(memory, false, reviewing);
+        assert_eq!(waiting.tab, ChatTab::Chat, "while the changes wait");
+        assert_eq!(waiting.shown, Some(1));
+        assert_eq!(
+            tab_memory_after(waiting, false, guidance_facts(Some(1), None)).tab,
+            ChatTab::Chat,
+            "after the user decided, the guidance counts as shown"
+        );
+    }
+
+    #[test]
+    fn claude_answering_wins_over_new_guidance() {
+        let memory = TabMemory {
+            tab: ChatTab::Step,
+            shown: Some(0),
+            asked: Some(1),
+            answering: false,
+            ..Default::default()
+        };
+        let facts = ChatTabFacts {
+            guided: Some(1),
+            answering: true,
+            ..Default::default()
+        };
+        assert_eq!(tab_memory_after(memory, false, facts).tab, ChatTab::Chat);
+    }
+
+    #[test]
+    fn nothing_new_keeps_the_tab_the_user_picked() {
+        for tab in [ChatTab::Chat, ChatTab::Step] {
+            let memory = TabMemory {
+                tab,
+                shown: Some(1),
+                asked: Some(1),
+                ..Default::default()
+            };
+            assert_eq!(
+                tab_memory_after(memory, false, guidance_facts(Some(1), None)).tab,
+                tab,
+                "{tab:?}"
             );
         }
     }

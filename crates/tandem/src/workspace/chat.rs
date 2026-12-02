@@ -1,5 +1,8 @@
 //! The chat panel's state in the workspace and its link to the companion controller.
-use super::chat_logic::{CodeHover, Reveal, SavePlan, TabFacts, reveal_plan, takeover_save_plan};
+use super::chat_logic::{
+    CodeHover, Reveal, SavePlan, TabFacts, TabMemory, reveal_plan, tab_memory_after,
+    takeover_save_plan,
+};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
 use super::usage_rings::UsageRings;
@@ -41,6 +44,8 @@ pub(super) struct ChatUi {
     pub shown_task: Option<String>,
     /// Whether a turn ran at the last state change, so its end can be noticed.
     pub was_running: bool,
+    /// The chat's tab and what it noted at the last state change to pick it.
+    pub tab_memory: TabMemory,
     /// The decided files of each change set at the last state change, so a Keep or Undo
     /// (which can restore or remove files) reloads the editor and the file tree.
     pub decided: Vec<(String, usize)>,
@@ -99,6 +104,7 @@ impl ChatUi {
             scroll: ScrollHandle::default(),
             shown_task: None,
             was_running: false,
+            tab_memory: TabMemory::default(),
             decided: Vec::new(),
             pending: None,
             hover: None,
@@ -172,6 +178,7 @@ impl Workspace {
         self.chat.companion = None;
         self.chat.shown_task = None;
         self.chat.was_running = false;
+        self.chat.tab_memory = TabMemory::default();
         self.chat.decided.clear();
         self.chat.pending = None;
         self.chat.hover = None;
@@ -225,10 +232,16 @@ impl Workspace {
                 // Opening or switching a task starts at its latest message. Otherwise the
                 // transcript follows new content only while it is at its bottom (`chat_body`).
                 let task = state.task.as_ref().map(|task| task.id.clone());
-                if task != self.chat.shown_task {
+                let task_changed = task != self.chat.shown_task;
+                if task_changed {
                     self.chat.scroll.scroll_to_bottom();
                     self.chat.shown_task = task;
                 }
+                self.chat.tab_memory = tab_memory_after(
+                    self.chat.tab_memory,
+                    task_changed,
+                    view::chat_tab_facts(&state),
+                );
                 let running = state.turn.is_some();
                 let decided = decided_files(&state.change_sets);
                 if (self.chat.was_running && !running) || decided != self.chat.decided {
