@@ -183,13 +183,15 @@ It prints the path of `.tandem-local/m5/Tandem.app`, an app named **Tandem M5** 
 
 ## Check the UI offline
 
-`chat_ui_seed` writes a small Rust project and a state folder with five tasks, so the chat panel can be checked by hand without Claude and without using your subscription:
+`chat_ui_seed` writes a small Rust project and a state folder with seven tasks, so the chat panel can be checked by hand without Claude and without using your subscription:
 
 - `Add a --json flag to the CLI`: a conversation and a plan card in the Plan phase;
 - `Add a --json flag to the CLI (guided)`, selected at start: a guided build at step 1 of 4 with stored guidance at all three help levels (the Beginner one inserts after a line);
 - `Add a --json flag to the CLI (Claude did step 1)`: a takeover's three changed files waiting for Keep or Undo;
 - `Reword the name help text (update a line)`: Beginner guidance that replaces one line, for checking the selection **Open file** makes;
-- `Run the tests (a command step)`: Beginner guidance for a command, for checking explanations on a command.
+- `Run the tests (a command step)`: Beginner guidance for a command, for checking explanations on a command;
+- `Add a --json flag to the CLI (all steps finished)`: every step done, with the `All steps are finished` card and its **Check again** and **Fix it for me**;
+- `Add a --json flag to the CLI (done)`: a finished task with its **Task complete** card (`4 steps · 3 files changed`; the seed project is not a git repository, so there is no **Commit**).
 
 ```sh
 ~/.cargo/bin/cargo build -p tandem
