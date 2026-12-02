@@ -265,9 +265,9 @@ crates/tandem-claude          Companion controller on its own thread
    │  wire protocol v1: newline-delimited JSON over stdio
    ▼
 crates/tandem-claude/helper   Node helper (plain JavaScript ES modules, no build step)
-   │  @anthropic-ai/claude-agent-sdk 0.3.325
+   │  @anthropic-ai/claude-agent-sdk 0.3.334
    ▼
-Claude Code 2.1.325 (bundled with the SDK) → your Claude subscription
+Claude Code 2.1.334 (bundled with the SDK) → your Claude subscription
 ```
 
 **The helper** (`crates/tandem-claude/helper`) wraps the Claude Agent SDK. It keeps one long-lived SDK session per task in streaming-input mode, so the same session serves discuss, guided, check and takeover turns. A `PreToolUse` hook applies the tables above on every tool call, for the turn's policy and permission mode. Claude Code obeys a hook's refusal in every permission mode, so an edit outside the project is refused in Bypass too. Before each turn the helper sets Claude Code's permission mode: `default` (`acceptEdits` for a takeover) in Ask, `auto` in Auto and `bypassPermissions` in Bypass; a session is started with `allowDangerouslySkipPermissions` only when it is opened in Bypass. The SDK's `canUseTool` callback forwards what still needs approval to Tandem as a permission request, and in Bypass allows it instead. Tandem's own tools are an in-process MCP server named `tandem`:

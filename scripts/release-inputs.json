@@ -3,7 +3,7 @@
   "mit_terms_sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
   "apache_terms_url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt",
   "apache_terms_sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
-  "claude_agent_sdk_version": "0.3.325",
-  "claude_code_version": "2.1.325",
-  "claude_code_binary_sha256": "84590fefe6338be9087f5814b61f9a54c5f21524163a4c127cb5a808e31009f2"
+  "claude_agent_sdk_version": "0.3.334",
+  "claude_code_version": "2.1.334",
+  "claude_code_binary_sha256": "99400f510692e6ff7ce1a5b816c2e88ad5ac8f67e4aac6dfca57d3ac6f6a127d"
 }
