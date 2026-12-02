@@ -1,6 +1,6 @@
-//! The chat panel beside the editor: header, connection notice, transcript, the card of the
-//! step being built (or of the finished task), and composer.
-use super::chat_logic::{check_title, finding_label, task_menu_label, task_menu_name};
+//! The chat panel beside the editor: header, the Chat and Step tabs while the task has a
+//! build card, connection notice, the transcript or the card, and composer.
+use super::chat_logic::{ChatTab, check_title, finding_label, task_menu_label, task_menu_name};
 use super::chat_timeline::{
     BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Row, block_max_height, dot_state,
     fence_label, in_running_turn, timeline,
@@ -12,8 +12,8 @@ use super::fonts::FaceStyle as _;
 use super::panels::code_note;
 use super::*;
 use crate::appearance::{
-    Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, palette, panel_error,
-    path_button, solid_section, truncating_button,
+    Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, navigation_button,
+    palette, panel_error, path_button, solid_section, truncating_button,
 };
 use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
 use gpui_kit::assets::IconName as Lucide;
@@ -27,12 +27,11 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
-use tandem_claude::prompts::kind_label;
 use tandem_claude::view::{
-    self, BlockKind, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, DoneCard, StepBlock,
-    StepCard, WorkingRow,
+    self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, DoneCard,
+    StepBlock, StepCard, WorkingRow,
 };
-use tandem_claude::{ChatState, Connection, TakeoverRequest};
+use tandem_claude::{ChatState, TakeoverRequest};
 use tandem_core::chat::{
     ChangeKind, ChatItem, CheckResult, DEFAULT_MODEL, Decision, Finding, Guidance, HelpLevel,
     ItemKind, Plan, StepKind,
@@ -175,6 +174,23 @@ pub(super) fn help_level_menu(
             })
         })
         .into_any_element()
+}
+
+/// The button of the chat's `tab`, selected while `shown` is that tab.
+fn tab_button(
+    id: &'static str,
+    label: String,
+    icon: Lucide,
+    tab: ChatTab,
+    shown: ChatTab,
+    cx: &mut Context<Workspace>,
+) -> Button {
+    navigation_button(
+        compact_button(Button::new(id), label, cx).icon(icon),
+        tab == shown,
+        cx,
+    )
+    .on_click(cx.listener(move |this, _, _, cx| this.show_chat_tab(tab, cx)))
 }
 
 /// "You" above the user's message, in the chat's small print.
@@ -372,14 +388,10 @@ impl Workspace {
         inset + (self.chat_line_height() - 8.) / 2.
     }
 
-    /// The chat panel; `card_max` is the tallest the card above the composer may be, in
-    /// pixels.
-    pub(super) fn chat_panel(
-        &self,
-        card_max: f32,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The chat panel. While the task has a build card, the Chat and Step tabs under the
+    /// header switch between the transcript and the card filling the panel; the composer
+    /// stays under both.
+    pub(super) fn chat_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let state = self.chat_state();
         let panel = div()
@@ -390,10 +402,33 @@ impl Workspace {
             .min_h_0()
             .child(self.chat_header(state.as_deref(), cx));
         match state {
-            Some(state) => panel
-                .child(self.chat_body(&state, cx))
-                .children(self.build_card(&state, card_max, cx))
-                .child(self.chat_composer(&state, window, cx)),
+            Some(state) => {
+                // The status bar's branch is how the workspace knows the project is in git.
+                let card = view::build_card(&state, self.branch.is_some());
+                // Without a card there are no tabs, and the chat is its transcript.
+                let tab = if card.is_some() {
+                    self.chat.tab_memory.tab
+                } else {
+                    ChatTab::Chat
+                };
+                let tabs = card.as_ref().map(|card| self.chat_tabs(card, tab, cx));
+                // Above either tab: it says why the card's buttons are disabled.
+                let notice = view::connection_notice(&state.connection)
+                    .map(|notice| self.connection_card(notice, state.turn.is_some(), cx));
+                let bar = match (&card, tab) {
+                    (Some(card), ChatTab::Chat) => Some(self.card_bar(card, cx)),
+                    _ => None,
+                };
+                let content = match card {
+                    Some(card) if tab == ChatTab::Step => self.card_tab(card, cx),
+                    _ => self.chat_body(&state, cx),
+                };
+                panel
+                    .children(tabs)
+                    .children(notice)
+                    .child(content)
+                    .child(self.chat_composer(&state, bar, window, cx))
+            }
             None => panel.child(
                 div()
                     .flex_1()
@@ -439,6 +474,43 @@ impl Workspace {
                     .tooltip(tooltip("Settings", shortcut("Settings…")))
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
+            .into_any_element()
+    }
+
+    /// The Chat tab and the tab of the build card, under the header. The second is named
+    /// after the card: "Step <n> of <total>", "Final check" or "Task complete".
+    fn chat_tabs(&self, card: &BuildCard, shown: ChatTab, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx.theme().mode);
+        let chat = tab_button(
+            "chat-tab-chat",
+            "Chat".to_owned(),
+            Lucide::MessageSquare,
+            ChatTab::Chat,
+            shown,
+            cx,
+        );
+        let step = tab_button(
+            "chat-tab-step",
+            view::card_tab_label(card),
+            Lucide::ListChecks,
+            ChatTab::Step,
+            shown,
+            cx,
+        );
+        div()
+            // Controls, so in the interface font rather than the chat's that the panel sets.
+            .face(&self.look.fonts.interface)
+            .h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .px_2()
+            .pb_2()
+            .border_b_1()
+            .border_color(p.border)
+            .child(chat)
+            .child(step)
             .into_any_element()
     }
 
@@ -513,8 +585,6 @@ impl Workspace {
         ) {
             scroll.scroll_to_bottom();
         }
-        let notice = view::connection_notice(&state.connection)
-            .map(|notice| self.connection_card(notice, state.turn.is_some(), cx));
         let working = view::working_row(state, now_ms());
         let rows: Vec<AnyElement> =
             timeline(&state.items, state.streaming.is_some(), working.is_some())
@@ -535,7 +605,6 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .children(notice)
             .child(
                 div()
                     .id("chat-transcript")
@@ -1167,59 +1236,71 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The card pinned above the composer: during Build the open step, or the final check
-    /// once every step is finished; then the Task complete card until the task is closed.
-    /// It is at most `max_height` pixels tall.
-    fn build_card(
-        &self,
-        state: &ChatState,
-        max_height: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let (card, hover) = match view::step_card(state) {
-            Some(card) => {
+    /// The Step tab: the build card between the tabs and the composer. The step card fills
+    /// it, its title and buttons staying put while the guidance scrolls between them; the
+    /// shorter final check and Task complete cards sit at the top and scroll when the panel
+    /// is lower than they are.
+    fn card_tab(&self, card: BuildCard, cx: &mut Context<Self>) -> AnyElement {
+        let (card, hover) = match card {
+            BuildCard::Step(card) => {
                 let hover = self.code_hover_card(&card, cx);
-                (self.step_card(card, cx), hover)
+                (self.step_card(*card, cx), hover)
             }
-            None if view::final_card(state) => {
-                let can_act =
-                    matches!(state.connection, Connection::Ready { .. }) && state.turn.is_none();
-                (self.final_card(can_act, cx), None)
-            }
-            // The status bar's branch is how the workspace knows the project is in git.
-            None => (
-                self.done_card(view::done_card(state, self.branch.is_some())?, cx),
-                None,
-            ),
+            BuildCard::Final { can_act } => (self.final_card(can_act, cx), None),
+            BuildCard::Done(card) => (self.done_card(card, cx), None),
         };
-        let p = palette(cx.theme().mode);
-        Some(
-            div()
-                .v_flex()
-                .flex_shrink_0()
-                .min_w_0()
-                .min_h_0()
-                .max_h(px(max_height))
-                .p_2()
-                .border_t_1()
-                .border_color(p.border)
-                .child(card)
-                .children(hover)
-                .into_any_element(),
-        )
+        div()
+            .v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .p_2()
+            .child(card)
+            .children(hover)
+            .into_any_element()
+    }
+
+    /// The build card on the Chat tab: one line with the card's title, which opens the Step
+    /// tab, and the card's main button. The title ends in "…" when the line is too narrow;
+    /// the button keeps its width.
+    fn card_bar(&self, card: &BuildCard, cx: &mut Context<Self>) -> AnyElement {
+        let bar = view::card_bar(card);
+        // Two buttons side by side rather than a clickable row with a button in it: a click
+        // on the toolkit's button also reaches the row under it.
+        let open = truncating_button(Button::new("chat-bar-open"), bar.title.clone(), cx)
+            .ghost()
+            .icon(IconName::ChevronUp)
+            .flex_1()
+            .accessibility_label(format!("Show {}: {}", bar.tab, bar.title))
+            .tooltip(format!("Show {}", bar.tab))
+            // The toolkit centres a button's content, so the rest of the line goes after the
+            // title to keep it at the left.
+            .child(div().flex_1())
+            .on_click(cx.listener(|this, _, _, cx| this.show_chat_tab(ChatTab::Step, cx)));
+        let check = bar.check.map(|label| {
+            compact_button(Button::new("chat-bar-check"), label, cx)
+                .icon(IconName::Check)
+                .primary()
+                .disabled(!bar.can_act)
+                .on_click(cx.listener(|this, _, _, _| this.chat_command(Command::CheckMyWork)))
+        });
+        solid_section(div(), cx)
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .p_1()
+            .border_1()
+            .child(open)
+            .children(check)
+            .into_any_element()
     }
 
     fn step_card(&self, card: StepCard, cx: &mut Context<Self>) -> AnyElement {
         let index = card.index;
         let can_act = card.can_act;
         let weak = cx.entity().downgrade();
-        let title = format!(
-            "Step {} of {} · {} {}",
-            index + 1,
-            card.total,
-            kind_label(card.kind),
-            card.target
-        );
+        let title = view::step_title(&card);
         let body = match &card.guidance {
             Some(guidance) => self.guidance_view(&card, guidance, cx),
             None => self.unguided_view(&card, cx),
@@ -1227,6 +1308,7 @@ impl Workspace {
         // The title and the buttons stay put; the guidance between them scrolls.
         solid_section(div().id(("chat-step-card", index)), cx)
             .v_flex()
+            .flex_1()
             .min_w_0()
             .min_h_0()
             .gap_2()
@@ -1254,6 +1336,7 @@ impl Workspace {
             .child(
                 div()
                     .id(("chat-step-body", index))
+                    .track_scroll(&self.chat.step_scroll)
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
@@ -1622,12 +1705,13 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// The composer: one box with the message and, inside it at the bottom right, the
-    /// Send (or Stop) button; under the box the Model, Effort and Permissions pickers and
-    /// the usage rings.
+    /// The composer: on the Chat tab the build card's bar (`bar`), then one box with the
+    /// message and, inside it at the bottom right, the Send (or Stop) button; under the box
+    /// the Model, Effort and Permissions pickers and the usage rings.
     fn chat_composer(
         &self,
         state: &ChatState,
+        bar: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1681,6 +1765,7 @@ impl Workspace {
             .p_2()
             .border_t_1()
             .border_color(p.border)
+            .children(bar)
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
             })

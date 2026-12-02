@@ -1,5 +1,8 @@
 //! The chat panel's state in the workspace and its link to the companion controller.
-use super::chat_logic::{CodeHover, Reveal, SavePlan, TabFacts, reveal_plan, takeover_save_plan};
+use super::chat_logic::{
+    ChatTab, CodeHover, Reveal, SavePlan, TabFacts, TabMemory, reveal_plan, tab_memory_after,
+    takeover_save_plan,
+};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
 use super::usage_rings::UsageRings;
@@ -41,12 +44,18 @@ pub(super) struct ChatUi {
     pub shown_task: Option<String>,
     /// Whether a turn ran at the last state change, so its end can be noticed.
     pub was_running: bool,
+    /// The chat's tab and what it noted at the last state change to pick it.
+    pub tab_memory: TabMemory,
     /// The decided files of each change set at the last state change, so a Keep or Undo
     /// (which can restore or remove files) reloads the editor and the file tree.
     pub decided: Vec<(String, usize)>,
     pub pending: Option<PendingAfterSave>,
     /// The explained part of the step card's code under the pointer.
     pub hover: Option<CodeHover>,
+    /// Where the step card's guidance is scrolled, kept while the Step tab is hidden.
+    pub step_scroll: ScrollHandle,
+    /// The step `step_scroll` belongs to; another step's guidance starts at its top.
+    pub step_scroll_for: Option<usize>,
     /// An "Open file" waiting for its file to become the active tab, and when it was asked.
     pub reveal: Option<(OpenTarget, Instant)>,
     /// The tool calls (by item id) whose folded lines, search hits or subagent calls the
@@ -99,9 +108,12 @@ impl ChatUi {
             scroll: ScrollHandle::default(),
             shown_task: None,
             was_running: false,
+            tab_memory: TabMemory::default(),
             decided: Vec::new(),
             pending: None,
             hover: None,
+            step_scroll: ScrollHandle::default(),
+            step_scroll_for: None,
             reveal: None,
             expanded: HashSet::new(),
             tools: RefCell::default(),
@@ -159,6 +171,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows `tab` of the chat panel. The explanation of a part of the step's code goes, so
+    /// it does not come back with the Step tab while the pointer is elsewhere.
+    pub(super) fn show_chat_tab(&mut self, tab: ChatTab, cx: &mut Context<Self>) {
+        if self.chat.tab_memory.tab != tab {
+            self.chat.tab_memory.tab = tab;
+            self.chat.hover = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn chat_command(&self, command: Command) {
         if let Some(companion) = &self.chat.companion {
             companion.send(command);
@@ -172,9 +194,12 @@ impl Workspace {
         self.chat.companion = None;
         self.chat.shown_task = None;
         self.chat.was_running = false;
+        self.chat.tab_memory = TabMemory::default();
         self.chat.decided.clear();
         self.chat.pending = None;
         self.chat.hover = None;
+        self.chat.step_scroll = ScrollHandle::default();
+        self.chat.step_scroll_for = None;
         self.chat.reveal = None;
         self.chat.expanded.clear();
         self.chat.tools.borrow_mut().clear();
@@ -225,9 +250,29 @@ impl Workspace {
                 // Opening or switching a task starts at its latest message. Otherwise the
                 // transcript follows new content only while it is at its bottom (`chat_body`).
                 let task = state.task.as_ref().map(|task| task.id.clone());
-                if task != self.chat.shown_task {
+                let task_changed = task != self.chat.shown_task;
+                if task_changed {
                     self.chat.scroll.scroll_to_bottom();
                     self.chat.shown_task = task;
+                }
+                let before = self.chat.tab_memory.tab;
+                self.chat.tab_memory = tab_memory_after(
+                    self.chat.tab_memory,
+                    task_changed,
+                    view::chat_tab_facts(&state),
+                );
+                if self.chat.tab_memory.tab != before {
+                    // The explanation of a part of the step's code belongs to the Step tab.
+                    self.chat.hover = None;
+                    if self.chat.tab_memory.tab == ChatTab::Chat {
+                        // Claude's answer, or its question, arrives at the end of the transcript.
+                        self.chat.scroll.scroll_to_bottom();
+                    }
+                }
+                let step = view::step_card(&state).map(|card| card.index);
+                if task_changed || step != self.chat.step_scroll_for {
+                    self.chat.step_scroll = ScrollHandle::default();
+                    self.chat.step_scroll_for = step;
                 }
                 let running = state.turn.is_some();
                 let decided = decided_files(&state.change_sets);

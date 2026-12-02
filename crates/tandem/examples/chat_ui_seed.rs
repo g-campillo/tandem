@@ -1,9 +1,11 @@
 //! Offline seed for checking the chat panel by hand. It writes a small project and a state
-//! folder with five tasks: one in Plan, whose transcript has a reply with fenced code; one
+//! folder with seven tasks: one in Plan, whose transcript has a reply with fenced code; one
 //! in a guided Build with stored guidance for its first step at all three help levels
 //! (selected); one guided step whose Beginner guidance replaces a line; one guided command
-//! step; and one whose first step Claude did in a takeover, with the three changed files
-//! waiting for Keep or Undo. It starts no helper and uses no Claude subscription.
+//! step; one whose first step Claude did in a takeover, with the three changed files waiting
+//! for Keep or Undo; one guided build with every step finished, waiting for its final check;
+//! and one finished task with its Task complete card. It starts no helper and uses no Claude
+//! subscription.
 use anyhow::{Result, ensure};
 use std::{fs, path::PathBuf};
 use tandem_core::chat::{
@@ -230,6 +232,39 @@ fn seed_guided_task(
     Ok(task)
 }
 
+/// Creates a guided build of `plan` with every step finished, in `phase`: Build shows the
+/// final check card, Done the Task complete card.
+fn seed_finished_task(
+    store: &mut Store,
+    project: &Project,
+    title: &str,
+    plan: &Plan,
+    phase: Phase,
+) -> Result<ChatTask> {
+    let mut task = store.create_chat_task(project.key())?;
+    task.title = title.into();
+    task.phase = phase;
+    task.mode = Mode::Guided;
+    task.current_step = plan.steps.len();
+    task.plan = Some(plan.clone());
+    store.save_chat_task(&task)?;
+    let mut items = vec![
+        ItemKind::Plan { plan: plan.clone() },
+        ItemKind::Notice {
+            text: "You are building this. Claude guides each step.".into(),
+        },
+    ];
+    if phase == Phase::Done {
+        items.push(ItemKind::Notice {
+            text: "Task complete.".into(),
+        });
+    }
+    for kind in items {
+        store.append_chat_item(&task.id, &kind)?;
+    }
+    Ok(task)
+}
+
 /// Plays Claude's takeover of step 1 for real: snapshots the project into the state
 /// folder, modifies `src/cli.rs`, creates `src/json.rs` and deletes `src/main.rs`, then
 /// records the diff as a change set waiting for review.
@@ -385,6 +420,21 @@ fn main() -> Result<()> {
         "Run the tests (a command step)",
         &command_plan,
         &[command_guidance()],
+    )?;
+
+    seed_finished_task(
+        &mut store,
+        &project,
+        "Add a --json flag to the CLI (all steps finished)",
+        &plan,
+        Phase::Build,
+    )?;
+    seed_finished_task(
+        &mut store,
+        &project,
+        "Add a --json flag to the CLI (done)",
+        &plan,
+        Phase::Done,
     )?;
 
     let mut takeover = store.create_chat_task(project.key())?;
