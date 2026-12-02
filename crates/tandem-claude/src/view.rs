@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
+use crate::prompts::kind_label;
 use crate::protocol::{ModelChoice, ProgressState};
 use crate::state::{CacheState, ChatState, Connection, Progress, TurnKind};
 use chrono::{DateTime, TimeZone};
@@ -318,6 +319,141 @@ fn done_summary(plan: &Plan, change_sets: &[ChangeSet]) -> String {
 /// "1 step", "3 steps".
 fn counted(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// The card the build shows, from the open step to the finished task. The chat shows it
+/// on a tab of its own, and on the Chat tab as a one-line bar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BuildCard {
+    /// A step of the build is open. Boxed: a step card with its guidance is much larger
+    /// than the other cards.
+    Step(Box<StepCard>),
+    /// Every step is finished and Claude checks the "done when" criteria. `can_act` when
+    /// Claude is connected and no turn runs.
+    Final { can_act: bool },
+    /// The task passed its final check and is not closed yet.
+    Done(DoneCard),
+}
+
+/// The task's build card, if it has one: the open step, else the final check once every
+/// step is finished, else the Task complete card. `git` says whether the project is in a
+/// git work tree.
+pub fn build_card(state: &ChatState, git: bool) -> Option<BuildCard> {
+    if let Some(card) = step_card(state) {
+        return Some(BuildCard::Step(Box::new(card)));
+    }
+    if final_card(state) {
+        return Some(BuildCard::Final {
+            can_act: matches!(state.connection, Connection::Ready { .. }) && state.turn.is_none(),
+        });
+    }
+    done_card(state, git).map(BuildCard::Done)
+}
+
+/// The step card's title, such as "Step 2 of 4 · Edit src/main.rs".
+pub fn step_title(card: &StepCard) -> String {
+    format!(
+        "Step {} of {} · {} {}",
+        card.index + 1,
+        card.total,
+        kind_label(card.kind),
+        card.target
+    )
+}
+
+/// The name of the tab that shows `card`: "Step 2 of 4", "Final check" or "Task complete".
+pub fn card_tab_label(card: &BuildCard) -> String {
+    match card {
+        BuildCard::Step(step) => format!("Step {} of {}", step.index + 1, step.total),
+        BuildCard::Final { .. } => "Final check".to_owned(),
+        BuildCard::Done(_) => "Task complete".to_owned(),
+    }
+}
+
+/// The build card summed up in one line on the Chat tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardBar {
+    /// The card's title; the Task complete card adds what the task took.
+    pub title: String,
+    /// The name of the tab that shows the card.
+    pub tab: String,
+    /// The label of the card's main button, which asks Claude to check the work. The Task
+    /// complete card has none.
+    pub check: Option<&'static str>,
+    /// Claude is connected and no turn runs, so the button works. False without a button.
+    pub can_act: bool,
+}
+
+/// The one-line bar for `card`.
+pub fn card_bar(card: &BuildCard) -> CardBar {
+    let tab = card_tab_label(card);
+    match card {
+        BuildCard::Step(step) => CardBar {
+            title: step_title(step),
+            tab,
+            check: Some("Check my work"),
+            can_act: step.can_act,
+        },
+        BuildCard::Final { can_act } => CardBar {
+            title: "All steps are finished".to_owned(),
+            tab,
+            check: Some("Check again"),
+            can_act: *can_act,
+        },
+        BuildCard::Done(done) => CardBar {
+            title: if done.summary.is_empty() {
+                "Task complete".to_owned()
+            } else {
+                format!("Task complete · {}", done.summary)
+            },
+            tab,
+            check: None,
+            can_act: false,
+        },
+    }
+}
+
+/// What one state change says about the chat's tabs; the workspace's `tab_memory_after`
+/// turns it into the tab to show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChatTabFacts {
+    /// The step whose guidance the step card shows; `None` without a step card or guidance.
+    pub guided: Option<usize>,
+    /// The step Claude prepares guidance for in the running Guidance turn.
+    pub preparing: Option<usize>,
+    /// Claude answers in the transcript: a turn other than a Guidance turn runs, or a
+    /// takeover is being prepared.
+    pub answering: bool,
+    /// The Permission item Claude waits on, by id.
+    pub permission: Option<i64>,
+    /// A takeover's changed files wait for Keep or Undo in the transcript.
+    pub reviewing: bool,
+}
+
+/// The facts about the chat's tabs in `state`.
+pub fn chat_tab_facts(state: &ChatState) -> ChatTabFacts {
+    let card = step_card(state);
+    ChatTabFacts {
+        guided: card
+            .as_ref()
+            .filter(|card| card.guidance.is_some())
+            .map(|card| card.index),
+        preparing: card
+            .as_ref()
+            .filter(|card| card.preparing)
+            .map(|card| card.index),
+        answering: state.preparing_takeover
+            || state
+                .turn
+                .as_ref()
+                .is_some_and(|turn| !matches!(turn, TurnKind::Guidance { .. })),
+        permission: state.pending_permission,
+        reviewing: state.change_sets.iter().any(|set| {
+            set.files
+                .iter()
+                .any(|file| file.decision == Decision::Undecided)
+        }),
+    }
 }
 
 /// Whether Claude is editing files: a takeover turn runs or its snapshot is being taken.
@@ -1540,6 +1676,227 @@ mod tests {
         assert!(changes_card(&state, "set-1").unwrap().can_act);
         state.preparing_takeover = true;
         assert!(!changes_card(&state, "set-1").unwrap().can_act);
+    }
+
+    #[test]
+    fn build_card_is_the_open_step_then_the_final_check_then_task_complete() {
+        let state = guided_state(1);
+        let step = step_card(&state).map(|card| BuildCard::Step(Box::new(card)));
+        assert!(step.is_some(), "the open step has a card");
+        assert_eq!(build_card(&state, true), step, "an open step");
+
+        let mut state = guided_state(2);
+        assert_eq!(
+            build_card(&state, true),
+            Some(BuildCard::Final { can_act: true }),
+            "every step finished"
+        );
+        state.turn = Some(TurnKind::FinalCheck);
+        assert_eq!(
+            build_card(&state, true),
+            Some(BuildCard::Final { can_act: false }),
+            "while the final check runs"
+        );
+        state.turn = None;
+        state.connection = Connection::Starting;
+        assert_eq!(
+            build_card(&state, true),
+            Some(BuildCard::Final { can_act: false }),
+            "without Claude"
+        );
+
+        let mut state = done_state();
+        let done = done_card(&state, false).map(BuildCard::Done);
+        assert!(done.is_some(), "the done task has a card");
+        assert_eq!(build_card(&state, false), done, "a done task");
+        state.task.as_mut().unwrap().closed = true;
+        assert_eq!(build_card(&state, true), None, "a closed task");
+
+        let mut state = guided_state(0);
+        state.task.as_mut().unwrap().phase = Phase::Plan;
+        assert_eq!(build_card(&state, true), None, "a task in Plan");
+        state.task = None;
+        assert_eq!(build_card(&state, true), None, "no task");
+    }
+
+    #[test]
+    fn step_title_names_the_step_its_kind_and_its_target() {
+        let cases = [
+            (0, "Step 1 of 2 · Edit src/a.rs"),
+            (1, "Step 2 of 2 · Run go test ./..."),
+        ];
+        for (step, title) in cases {
+            let card = step_card(&guided_state(step)).expect("a step card");
+            assert_eq!(step_title(&card), title, "step index {step}");
+        }
+    }
+
+    #[test]
+    fn card_tab_label_names_the_step_the_final_check_or_task_complete() {
+        let cases = [
+            (
+                build_card(&guided_state(1), true).expect("a step card"),
+                "Step 2 of 2",
+            ),
+            (BuildCard::Final { can_act: true }, "Final check"),
+            (
+                build_card(&done_state(), true).expect("a done card"),
+                "Task complete",
+            ),
+        ];
+        for (card, label) in cases {
+            assert_eq!(card_tab_label(&card), label, "the tab for {label}");
+        }
+    }
+
+    #[test]
+    fn card_bar_sums_up_each_card_with_its_main_button() {
+        let mut state = guided_state(0);
+        let step_bar = CardBar {
+            title: "Step 1 of 2 · Edit src/a.rs".into(),
+            tab: "Step 1 of 2".into(),
+            check: Some("Check my work"),
+            can_act: true,
+        };
+        assert_eq!(
+            card_bar(&build_card(&state, true).expect("a step card")),
+            step_bar,
+            "an open step"
+        );
+        state.turn = Some(TurnKind::Chat);
+        assert_eq!(
+            card_bar(&build_card(&state, true).expect("a step card")),
+            CardBar {
+                can_act: false,
+                ..step_bar
+            },
+            "an open step while a turn runs"
+        );
+
+        assert_eq!(
+            card_bar(&BuildCard::Final { can_act: true }),
+            CardBar {
+                title: "All steps are finished".into(),
+                tab: "Final check".into(),
+                check: Some("Check again"),
+                can_act: true,
+            },
+            "every step finished"
+        );
+
+        let mut state = done_state();
+        assert_eq!(
+            card_bar(&build_card(&state, true).expect("a done card")),
+            CardBar {
+                title: "Task complete · 2 steps · 1 file changed".into(),
+                tab: "Task complete".into(),
+                check: None,
+                can_act: false,
+            },
+            "a done task"
+        );
+        state.task.as_mut().unwrap().plan = None;
+        assert_eq!(
+            card_bar(&build_card(&state, true).expect("a done card")).title,
+            "Task complete",
+            "a done task with an empty summary"
+        );
+    }
+
+    #[test]
+    fn chat_tab_facts_read_the_guided_step_the_guidance_turn_the_answering_turn_and_the_permission()
+    {
+        let mut state = guided_state(0);
+        state.guidance = Some(guidance(0));
+        assert_eq!(
+            chat_tab_facts(&state),
+            ChatTabFacts {
+                guided: Some(0),
+                ..Default::default()
+            },
+            "guidance for the open step"
+        );
+
+        let mut state = guided_state(1);
+        state.guidance = Some(guidance(0));
+        state.turn = Some(TurnKind::Guidance {
+            step: 1,
+            level: HelpLevel::Beginner,
+        });
+        assert_eq!(
+            chat_tab_facts(&state),
+            ChatTabFacts {
+                preparing: Some(1),
+                ..Default::default()
+            },
+            "guidance for another step while Claude prepares the open one"
+        );
+
+        let cases = [
+            TurnKind::Chat,
+            TurnKind::Check { step: 1 },
+            TurnKind::FinalCheck,
+            takeover_turn(),
+        ];
+        for turn in cases {
+            state.turn = Some(turn.clone());
+            let facts = chat_tab_facts(&state);
+            assert!(facts.answering, "{turn:?}");
+            assert_eq!(facts.preparing, None, "{turn:?}");
+        }
+
+        state.turn = None;
+        state.preparing_takeover = true;
+        assert!(
+            chat_tab_facts(&state).answering,
+            "a takeover being prepared"
+        );
+        state.preparing_takeover = false;
+
+        state.pending_permission = Some(7);
+        assert_eq!(
+            chat_tab_facts(&state),
+            ChatTabFacts {
+                permission: Some(7),
+                ..Default::default()
+            },
+            "a permission request"
+        );
+
+        let mut state = done_state();
+        state.guidance = Some(guidance(0));
+        assert_eq!(
+            chat_tab_facts(&state),
+            ChatTabFacts::default(),
+            "a done task has no step card"
+        );
+
+        let mut state = guided_state(1);
+        state.change_sets = vec![ChangeSet {
+            id: "set-1".into(),
+            task_id: "t".into(),
+            scope: TakeoverScope::Step(0),
+            status: ChangeSetStatus::Review,
+            files: vec![
+                change("src/a.rs", ChangeKind::Modified, Decision::Kept, true),
+                change("src/b.rs", ChangeKind::Created, Decision::Undecided, true),
+            ],
+            created_at_ms: 1,
+        }];
+        assert_eq!(
+            chat_tab_facts(&state),
+            ChatTabFacts {
+                reviewing: true,
+                ..Default::default()
+            },
+            "a file waits for Keep or Undo"
+        );
+        state.change_sets[0].files[1].decision = Decision::Undone;
+        state.change_sets[0].status = ChangeSetStatus::Resolved;
+        assert!(
+            !chat_tab_facts(&state).reviewing,
+            "every file is kept or undone"
+        );
     }
 
     #[test]

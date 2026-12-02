@@ -27,12 +27,11 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
-use tandem_claude::prompts::kind_label;
 use tandem_claude::view::{
-    self, BlockKind, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, DoneCard, StepBlock,
-    StepCard, WorkingRow,
+    self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, DoneCard,
+    StepBlock, StepCard, WorkingRow,
 };
-use tandem_claude::{ChatState, Connection, TakeoverRequest};
+use tandem_claude::{ChatState, TakeoverRequest};
 use tandem_core::chat::{
     ChangeKind, ChatItem, CheckResult, DEFAULT_MODEL, Decision, Finding, Guidance, HelpLevel,
     ItemKind, Plan, StepKind,
@@ -1176,21 +1175,14 @@ impl Workspace {
         max_height: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (card, hover) = match view::step_card(state) {
-            Some(card) => {
+        // The status bar's branch is how the workspace knows the project is in git.
+        let (card, hover) = match view::build_card(state, self.branch.is_some())? {
+            BuildCard::Step(card) => {
                 let hover = self.code_hover_card(&card, cx);
-                (self.step_card(card, cx), hover)
+                (self.step_card(*card, cx), hover)
             }
-            None if view::final_card(state) => {
-                let can_act =
-                    matches!(state.connection, Connection::Ready { .. }) && state.turn.is_none();
-                (self.final_card(can_act, cx), None)
-            }
-            // The status bar's branch is how the workspace knows the project is in git.
-            None => (
-                self.done_card(view::done_card(state, self.branch.is_some())?, cx),
-                None,
-            ),
+            BuildCard::Final { can_act } => (self.final_card(can_act, cx), None),
+            BuildCard::Done(card) => (self.done_card(card, cx), None),
         };
         let p = palette(cx.theme().mode);
         Some(
@@ -1213,13 +1205,7 @@ impl Workspace {
         let index = card.index;
         let can_act = card.can_act;
         let weak = cx.entity().downgrade();
-        let title = format!(
-            "Step {} of {} · {} {}",
-            index + 1,
-            card.total,
-            kind_label(card.kind),
-            card.target
-        );
+        let title = view::step_title(&card);
         let body = match &card.guidance {
             Some(guidance) => self.guidance_view(&card, guidance, cx),
             None => self.unguided_view(&card, cx),
