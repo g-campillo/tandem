@@ -271,6 +271,13 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       systemPrompt: { type: 'preset', preset: 'claude_code', append: openFrame.system_append },
       settingSources: openFrame.use_my_setup ? ['user', 'project', 'local'] : [],
       ...(openFrame.use_my_setup ? { skills: 'all' } : { strictMcpConfig: true }),
+      // Code Mode is always on: Claude can answer with one script that makes many tool
+      // calls. Claude Code takes this switch from an SDK app only in the env block of its
+      // flag settings (this option, the CLI's --settings); in the process env it is
+      // refused. Each call inside a script still reaches the PreToolUse hook and
+      // canUseTool on its own. When Claude Code cannot use Code Mode (an older model, or
+      // the account does not have it), the session uses the ordinary tools.
+      settings: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } },
       ...(openFrame.model && openFrame.model !== 'default' ? { model: openFrame.model } : {}),
       ...(openFrame.effort ? { effort: openFrame.effort } : {}),
       // Claude Code accepts setPermissionMode('bypassPermissions') only in a session launched

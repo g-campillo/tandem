@@ -55,6 +55,11 @@ def check_helper_pins():
         raise ValueError('Pinned Claude Agent SDK changed: ' + CLAUDE_BINARY
                          + ' does not match the fingerprint in scripts/release-inputs.json')
 
+def known_claude_binary(path):
+    """True when the Claude Code binary at path has the pinned fingerprint, or one an earlier release was built with."""
+    known = {PINS['claude_code_binary_sha256'], *PINS.get('earlier_claude_code_binary_sha256', [])}
+    return path.is_file() and digest(path) in known
+
 def _skip_installer_files(directory, names):
     # npm's .bin folders hold symlinks to package scripts, and the hidden
     # lockfile is npm's install cache; neither is needed to run the helper.
@@ -139,7 +144,9 @@ def verify_bundle(bundle):
         helper = bundle / 'Contents/Resources/claude-helper'
         if not (helper / 'main.mjs').is_file():
             raise ValueError('The bundled Claude helper is missing')
-        if not (helper / CLAUDE_BINARY).is_file() or digest(helper / CLAUDE_BINARY) != PINS['claude_code_binary_sha256']:
+        # A release built before the last SDK update carries the Claude Code it was built with; its
+        # fingerprint stays listed in earlier_claude_code_binary_sha256, so it can still be installed over and rolled back to.
+        if not known_claude_binary(helper / CLAUDE_BINARY):
             raise ValueError('Claude Code fingerprint changed')
     executable=bundle/'Contents/MacOS/tandem'
     if executable.is_symlink() or not executable.is_file():

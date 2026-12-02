@@ -40,12 +40,12 @@ def fake_helper(root,sdk_version=None):
     return helper
 
 class ReleaseSafety(unittest.TestCase):
-    def fixture(self,root,name,helper=True):
+    def fixture(self,root,name,helper=True,binary=FIXTURE_BINARY):
         """A signed-release lookalike; helper=False is a release from before the Claude helper."""
         bundle=root/name/'Tandem.app';resources=bundle/'Contents/Resources';resources.mkdir(parents=True)
         executable=bundle/'Contents/MacOS/tandem';executable.parent.mkdir();executable.write_bytes(b'test executable')
         files={}
-        contents=[('claude-helper/main.mjs',b'// entry point\n'),('claude-helper/'+release.CLAUDE_BINARY,FIXTURE_BINARY)] if helper else [('runtime/bin/agent',b'older agent runtime')]
+        contents=[('claude-helper/main.mjs',b'// entry point\n'),('claude-helper/'+release.CLAUDE_BINARY,binary)] if helper else [('runtime/bin/agent',b'older agent runtime')]
         for relative,content in contents:
             file=resources/relative;file.parent.mkdir(parents=True,exist_ok=True);file.write_bytes(content);files[str(file.relative_to(bundle))]=release.digest(file)
         (resources/'notice.txt').write_text('Fixture notice');files['Contents/Resources/notice.txt']=release.digest(resources/'notice.txt')
@@ -74,6 +74,22 @@ class ReleaseSafety(unittest.TestCase):
                 apps=root/'Applications';release.install(older,apps);installed=release.install(current,apps)
                 self.assertEqual((apps/'Tandem.app').resolve(),Path(installed['current']))
                 release.rollback(apps);self.assertEqual((apps/'Tandem.app').resolve().parent.name,'older')
+    def test_install_over_and_rollback_to_a_release_built_with_an_earlier_pinned_claude_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);older=self.fixture(root,'older');current=self.fixture(root,'current',binary=b'newer Claude Code binary')
+            pins={**release.PINS,'claude_code_binary_sha256':release.digest(self.bundled_binary(current)),
+                  'earlier_claude_code_binary_sha256':[release.digest(self.bundled_binary(older))]}
+            with patch.object(release,'PINS',pins),patch.object(release,'verify_signature'):
+                release.verify_bundle(older)
+                apps=root/'Applications';release.install(older,apps);installed=release.install(current,apps)
+                self.assertEqual((apps/'Tandem.app').resolve(),Path(installed['current']))
+                release.rollback(apps);self.assertEqual((apps/'Tandem.app').resolve().parent.name,'older')
+    def test_verify_bundle_refuses_a_claude_binary_that_no_release_pinned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);bundle=self.fixture(root,'one')
+            pins={**release.PINS,'claude_code_binary_sha256':'0'*64,'earlier_claude_code_binary_sha256':['1'*64]}
+            with patch.object(release,'PINS',pins),patch.object(release,'verify_signature'):
+                with self.assertRaisesRegex(ValueError,'Claude Code fingerprint changed'):release.verify_bundle(bundle)
     def test_a_release_that_declares_the_claude_helper_must_contain_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);bundle=self.fixture(root,'one');helper=bundle/'Contents/Resources/claude-helper'
@@ -196,6 +212,14 @@ class ReleaseSafety(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);helper=fake_helper(root)
             with patch.object(release,'HELPER',helper),patch.object(release,'PINS',{**release.PINS,'claude_code_binary_sha256':'0'*64}):
+                with self.assertRaisesRegex(ValueError,'Pinned Claude Agent SDK changed'):release.copy_helper(root/'Resources')
+            self.assertFalse((root/'Resources/claude-helper').exists())
+
+    def test_copy_helper_refuses_a_claude_binary_that_only_an_earlier_release_pinned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);helper=fake_helper(root)
+            pins={**release.PINS,'claude_code_binary_sha256':'0'*64,'earlier_claude_code_binary_sha256':[release.digest(helper/release.CLAUDE_BINARY)]}
+            with patch.object(release,'HELPER',helper),patch.object(release,'PINS',pins):
                 with self.assertRaisesRegex(ValueError,'Pinned Claude Agent SDK changed'):release.copy_helper(root/'Resources')
             self.assertFalse((root/'Resources/claude-helper').exists())
 
