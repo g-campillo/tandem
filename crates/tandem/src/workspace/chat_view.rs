@@ -415,6 +415,10 @@ impl Workspace {
                 // Above either tab: it says why the card's buttons are disabled.
                 let notice = view::connection_notice(&state.connection)
                     .map(|notice| self.connection_card(notice, state.turn.is_some(), cx));
+                let bar = match (&card, tab) {
+                    (Some(card), ChatTab::Chat) => Some(self.card_bar(card, cx)),
+                    _ => None,
+                };
                 let content = match card {
                     Some(card) if tab == ChatTab::Step => self.card_tab(card, cx),
                     _ => self.chat_body(&state, cx),
@@ -423,7 +427,7 @@ impl Workspace {
                     .children(tabs)
                     .children(notice)
                     .child(content)
-                    .child(self.chat_composer(&state, window, cx))
+                    .child(self.chat_composer(&state, bar, window, cx))
             }
             None => panel.child(
                 div()
@@ -1256,6 +1260,42 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The build card on the Chat tab: one line with the card's title, which opens the Step
+    /// tab, and the card's main button. The title ends in "…" when the line is too narrow;
+    /// the button keeps its width.
+    fn card_bar(&self, card: &BuildCard, cx: &mut Context<Self>) -> AnyElement {
+        let bar = view::card_bar(card);
+        // Two buttons side by side rather than a clickable row with a button in it: a click
+        // on the toolkit's button also reaches the row under it.
+        let open = truncating_button(Button::new("chat-bar-open"), bar.title.clone(), cx)
+            .ghost()
+            .icon(IconName::ChevronUp)
+            .flex_1()
+            .accessibility_label(format!("Show {}: {}", bar.tab, bar.title))
+            .tooltip(format!("Show {}", bar.tab))
+            // The toolkit centres a button's content, so the rest of the line goes after the
+            // title to keep it at the left.
+            .child(div().flex_1())
+            .on_click(cx.listener(|this, _, _, cx| this.show_chat_tab(ChatTab::Step, cx)));
+        let check = bar.check.map(|label| {
+            compact_button(Button::new("chat-bar-check"), label, cx)
+                .icon(IconName::Check)
+                .primary()
+                .disabled(!bar.can_act)
+                .on_click(cx.listener(|this, _, _, _| this.chat_command(Command::CheckMyWork)))
+        });
+        solid_section(div(), cx)
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .p_1()
+            .border_1()
+            .child(open)
+            .children(check)
+            .into_any_element()
+    }
+
     fn step_card(&self, card: StepCard, cx: &mut Context<Self>) -> AnyElement {
         let index = card.index;
         let can_act = card.can_act;
@@ -1665,12 +1705,13 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// The composer: one box with the message and, inside it at the bottom right, the
-    /// Send (or Stop) button; under the box the Model, Effort and Permissions pickers and
-    /// the usage rings.
+    /// The composer: on the Chat tab the build card's bar (`bar`), then one box with the
+    /// message and, inside it at the bottom right, the Send (or Stop) button; under the box
+    /// the Model, Effort and Permissions pickers and the usage rings.
     fn chat_composer(
         &self,
         state: &ChatState,
+        bar: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1724,6 +1765,7 @@ impl Workspace {
             .p_2()
             .border_t_1()
             .border_color(p.border)
+            .children(bar)
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
             })
