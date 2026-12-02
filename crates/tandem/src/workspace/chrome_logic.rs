@@ -149,16 +149,6 @@ pub fn tab_name(path: &str, dirty: bool, saving: bool) -> String {
     }
 }
 
-/// The status bar's cursor position, from the editor's 0-based line and column.
-pub fn cursor_label(line: u32, column: u32) -> String {
-    format!("Ln {}, Col {}", u64::from(line) + 1, u64::from(column) + 1)
-}
-
-/// The status bar's name for a language id of `Document::language`.
-pub fn language_label(language: &str) -> &'static str {
-    tandem_core::languages::language_label(language)
-}
-
 /// How many errors and warnings the language tools report for the open file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProblemCounts {
@@ -335,36 +325,6 @@ mod tests {
         );
         assert_eq!(tab_name("src/a.rs", true, true), "src/a.rs, saving");
         assert_eq!(tab_name("src/a.rs", false, true), "src/a.rs, saving");
-    }
-
-    #[test]
-    fn cursor_label_counts_from_one() {
-        assert_eq!(cursor_label(0, 0), "Ln 1, Col 1");
-        assert_eq!(cursor_label(41, 7), "Ln 42, Col 8");
-        assert_eq!(
-            cursor_label(u32::MAX, u32::MAX),
-            "Ln 4294967296, Col 4294967296"
-        );
-    }
-
-    #[test]
-    fn language_label_names_every_language_tandem_knows() {
-        for (id, label) in [
-            ("rust", "Rust"),
-            ("python", "Python"),
-            ("java", "Java"),
-            ("typescriptreact", "TypeScript JSX"),
-            ("vue", "Vue"),
-            ("json", "JSON"),
-            ("jsonc", "JSON with Comments"),
-            ("scss", "SCSS"),
-            ("toml", "TOML"),
-            ("markdown", "Markdown"),
-            ("plain_text", "Plain Text"),
-            ("anything else", "Plain Text"),
-        ] {
-            assert_eq!(language_label(id), label);
-        }
     }
 
     #[test]

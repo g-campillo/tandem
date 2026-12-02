@@ -94,7 +94,7 @@ Code on the step card, and fenced code in Claude's replies and check cards, has 
 
 The card's buttons:
 
-- **Open file** (file steps) opens the step's file, as a new buffer if it does not exist yet. At the beginner level it takes you to the change: the cursor goes to the end of the line the new code follows (or the start of the line it precedes), the lines to replace or remove are selected, and the status bar says what to do. Claude names the line and its text, and Tandem checks both against the file as it is in the editor, unsaved changes included, before it shows the guidance. If the file changed since then, Tandem looks for the line's text again; if it is gone, the file opens at the top and the status bar says so. At the intermediate and expert levels the file opens without moving the cursor, because `Where:` says where to look.
+- **Open file** (file steps) opens the step's file, as a new buffer if it does not exist yet. At the beginner level it takes you to the change: the cursor goes to the end of the line the new code follows (or the start of the line it precedes), and the lines to replace or remove are selected. Claude names the line and its text, and Tandem checks both against the file as it is in the editor, unsaved changes included, before it shows the guidance. If the file changed since then, Tandem looks for the line's text again; if it is gone, the file opens at the top. At the intermediate and expert levels the file opens without moving the cursor, because `Where:` says where to look.
 - **Check my work** (⌥⌘C) asks Claude to inspect your work on this step. Claude may run build, test and lint commands for this. Files with unsaved changes are named in the request, and Claude is told to read them from the editor; commands only see saved files. The verdict appears as a card: `Step <n> looks right`, or `Step <n> needs changes` with each finding as `<path>:<line>  <problem>`, its reason and a hint. A finding with a path opens the file at that line. A pass moves the plan to the next step, and Claude prepares its guidance without being asked.
 - **Do it for me** and **Build the rest for me** hand the work to Claude (see takeover below).
 - **Guide me through this step** appears when the card has no guidance (for example after a Stop) and asks Claude again.
@@ -112,7 +112,7 @@ A takeover lets Claude do the work itself, by editing files and running commands
 - **Do it for me** (step card): only the active step. Claude does it, records it as done, and stops; the plan moves to the next step and Claude prepares its guidance, so you continue writing.
 - **Build the rest for me** (step card), **You do it** (plan card) and **Fix it for me** (final card): every remaining step, in order. When the steps are done, Claude checks the "done when" criteria, fixes what fails, and reports the result. If Claude needs a decision from you, it stops and asks in the chat; your answer lets it continue the same takeover.
 
-A note appears in the transcript as Claude finishes each step (`Step <n> done: …`). Before Claude starts, Tandem saves your unsaved buffers, because Claude edits the files on disk. It closes new tabs that were never saved and are still empty, so no empty files are created. It does not start when a save is still running, when an unsaved buffer's file changed on disk, or when an unsaved buffer is read-only; the status bar says why. A note in the chat lists the files Tandem saved. While Claude works, the editor is read-only, saving is paused, and the title bar shows `Claude is editing files · ⌘. stops`.
+A note appears in the transcript as Claude finishes each step (`Step <n> done: …`). Before Claude starts, Tandem saves your unsaved buffers, because Claude edits the files on disk. It closes new tabs that were never saved and are still empty, so no empty files are created. It does not start when a save is still running, when an unsaved buffer's file changed on disk, or when an unsaved buffer is read-only. A note in the chat lists the files Tandem saved. While Claude works, the editor is read-only, saving is paused, and the title bar shows `Claude is editing files · ⌘. stops`.
 
 When the takeover turn ends, a card `Claude changed <n> file(s)` lists every file that differs from before, each marked `Created`, `Modified` or `Deleted`:
 
@@ -165,7 +165,7 @@ Tandem runs every Claude turn under one of four policies. Discussing and plannin
 
 ### Permissions
 
-The **Permissions** button next to Model and Effort, and the same control in Settings (⌘,) → **Claude** and in the status bar, chooses how often Claude asks before it acts:
+The **Permissions** button next to Model and Effort, and the same control in Settings (⌘,) → **Claude**, chooses how often Claude asks before it acts:
 
 - **Ask** (the default). Tandem asks you, with an Allow/Deny card, before a command it does not allow by itself.
 - **Auto.** Claude Code's auto mode: its safety check lets routine actions run and asks only about risky ones, with the same card. Tandem's own rules add no cards.
