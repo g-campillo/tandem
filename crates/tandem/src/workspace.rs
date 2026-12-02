@@ -24,7 +24,7 @@ mod tools;
 mod usage_rings;
 mod view;
 use chat::ChatUi;
-use chat_logic::{BottomTab, PanelFocus, line_count_label, next_bottom, panel_focus};
+use chat_logic::{BottomTab, PanelFocus, next_bottom, panel_focus};
 use look::LookUi;
 use panes::PaneUi;
 pub use panes::SwapPanes;

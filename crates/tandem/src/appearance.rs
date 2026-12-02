@@ -100,21 +100,6 @@ pub fn compact_button_in(button: Button, label: impl Into<SharedString>, face: &
         .child(div().face(face).child(label))
 }
 
-/// A clickable item of the status bar: 20 px high with text one pixel smaller than the
-/// interface's.
-pub fn status_item(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
-    let label = label.into();
-    let size = ui_fonts(cx).interface.size;
-    button
-        .ghost()
-        .xsmall()
-        .h(px(row_height(20., size)))
-        .px_1()
-        .rounded(px(4.))
-        .accessibility_label(label.clone())
-        .child(interface_text(-1., cx).child(label))
-}
-
 /// Long paths stay visible and retain their complete accessible name.
 pub fn path_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
     path_button_in(button, label, &ui_fonts(cx).interface)
