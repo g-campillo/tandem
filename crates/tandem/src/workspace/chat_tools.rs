@@ -11,6 +11,7 @@ use super::chat_view::CopiedSide;
 use super::code_view::syntax_runs;
 use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
+use super::tool_icons::{ToolIcon, call_icon};
 use super::*;
 use crate::appearance::{Palette, RADIUS_CONTROL, palette, ui_fonts};
 use crate::scrolling::{ScrollBlock, scroll_block};
@@ -43,6 +44,8 @@ pub(super) struct CodeLine {
 /// every frame. It is made again when its result arrives or the theme changes.
 pub(super) struct PreparedTool {
     theme: Arc<HighlightTheme>,
+    /// The icon at the start of its summary line.
+    icon: ToolIcon,
     /// Whether the call had a result, and that result's error flag and length.
     result: Option<(bool, usize)>,
     view: ToolView,
@@ -158,6 +161,7 @@ fn prepare(kind: &ItemKind, root: &str, theme: Arc<HighlightTheme>) -> Option<Pr
     };
     Some(PreparedTool {
         theme,
+        icon: call_icon(tool.as_deref(), *activity),
         result: result_key(kind),
         view,
         code,
@@ -389,6 +393,20 @@ impl ConversationView {
         let p = palette(cx.theme().mode);
         let code = &ui_fonts(cx).chat_code;
         let summary = &tool.view.summary;
+        // The tool's icon, as large as the chat text and centred on the summary's first line,
+        // in the title's colour.
+        let chat = &ui_fonts(cx).chat;
+        let icon = div()
+            .flex_none()
+            .h(px(chat.line_height()))
+            .mr(px(2.))
+            .flex()
+            .items_center()
+            .child(
+                Icon::new(tool.icon)
+                    .with_size(px(chat.size))
+                    .when(legacy, |icon| icon.text_color(p.secondary_foreground)),
+            );
         let line = div()
             .flex()
             .flex_row()
@@ -465,6 +483,7 @@ impl ConversationView {
             .items_start()
             .gap_1()
             .min_w_0()
+            .child(icon)
             .child(line.flex_1())
             .when_some(tool.copy.clone(), |d, text| {
                 d.child(self.copy_button(
