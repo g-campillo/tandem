@@ -4,6 +4,7 @@
 import { checkAccount, checkInit } from './auth.mjs';
 import { activityFor, toolDetail, toolOutput } from './activity.mjs';
 import { scrubEnv } from './env.mjs';
+import { JOB_MESSAGES, createJobTracker } from './jobs.mjs';
 import {
   EDITING_POLICIES,
   EDIT_TOOLS,
@@ -169,6 +170,9 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   let limitsFetch = null;
   /** The timer of the next timed fetch. */
   let limitsTimer = null;
+  /** The work Claude Code runs beside the conversation, and the list last sent to Tandem. */
+  const jobs = createJobTracker();
+  let sentJobs = '[]';
 
   async function preToolUse(input) {
     try {
@@ -345,6 +349,16 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     }
   }
 
+  /** Sends the whole job list when it differs from the last one sent. */
+  function reportJobs() {
+    const list = jobs.list();
+    const key = JSON.stringify(list);
+    if (key !== sentJobs) {
+      sentJobs = key;
+      emit({ event: 'jobs', jobs: list });
+    }
+  }
+
   /** Sends the context size when the window is known and it changed. */
   function reportContext(used, max, model) {
     const percent = percentOf(used, max);
@@ -504,6 +518,9 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
         requestedAt = Date.now();
         reportProgress('working');
       }
+    } else if (JOB_MESSAGES.has(message.subtype) && jobs.handle(message)) {
+      // Sent whether or not a Tandem turn runs: jobs go on after the turn.
+      reportJobs();
     }
   }
 
@@ -600,6 +617,10 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     const window = contextWindowOf(message.modelUsage, context.model);
     if (window !== null) {
       context.max = window;
+    }
+    // A turn Claude Code started on its own ends its foreground jobs too.
+    if (jobs.endTurn()) {
+      reportJobs();
     }
     if (!current) {
       return;

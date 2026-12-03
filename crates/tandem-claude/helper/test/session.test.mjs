@@ -1545,6 +1545,87 @@ test('a live mock reply writes a 5-minute cache', async () => {
   assert.deepEqual(eventsNamed(h, 'assistant_text', from).map(({ text }) => text), ['ok']);
 });
 
+// --- jobs ------------------------------------------------------------------------------
+
+/** Runs the `jobs` scenario and resolves with where its frames start, its turn id and time span. */
+async function runJobs(h) {
+  const from = h.frames.length;
+  const before = Date.now();
+  const id = h.turn('jobs');
+  await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  return { from, id, before, after: Date.now() };
+}
+
+test('the jobs scenario sends the work Claude Code runs and leaves out its own', async () => {
+  const h = start();
+  await h.open();
+  const { from, id, before, after } = await runJobs(h);
+  const frames = h.frames.slice(from);
+  const sent = eventsNamed(h, 'jobs', from);
+  const lists = sent.map((frame) => frame.jobs);
+  assert.deepEqual(
+    lists.map((jobs) => jobs.map((job) => job.id)),
+    [
+      ['task_agent'],
+      ['task_agent'],
+      [],
+      ['task_wf'],
+      ['task_wf'],
+      ['task_wf', 'task_shell'],
+      ['task_wf', 'task_shell', 'task_bg'],
+      ['task_wf', 'task_shell', 'task_bg', 'task_bg2'],
+      ['task_wf', 'task_shell', 'task_bg'],
+    ],
+  );
+  const turnStarted = frames.findIndex(isEvent('turn_started', { turn: id }));
+  const turnFinished = frames.findIndex(isEvent('turn_finished', { turn: id }));
+  assert.ok(turnStarted < frames.indexOf(sent[0]), 'the jobs come after turn_started');
+  assert.ok(frames.indexOf(sent.at(-1)) < turnFinished, 'the jobs come before turn_finished');
+
+  assert.equal(lists[0][0].last_tool, null);
+  assert.equal(lists[1][0].last_tool, 'Grep');
+  assert.deepEqual(lists[3][0].workflow, {
+    name: 'build-execute',
+    done: 0,
+    failed: 0,
+    queued: 0,
+    total: 0,
+    agents: [],
+  });
+  const { agents, ...counts } = lists[4][0].workflow;
+  assert.deepEqual(counts, { name: 'build-execute', done: 1, failed: 1, queued: 1, total: 4 });
+  assert.equal(agents.length, 1);
+  assert.equal(agents[0].label, 'plan #2 implement');
+  assert.equal(agents[0].last_tool, 'Edit');
+  assert.ok(agents[0].started_ms >= before - 30000 && agents[0].started_ms <= after - 30000);
+
+  const last = lists.at(-1);
+  assert.deepEqual(last.map((job) => job.kind), ['workflow', 'shell', 'agent']);
+  assert.ok(last.every((job) => job.background === true));
+  assert.equal(last[1].tool_use_id, 'toolu_s');
+  assert.equal(last[2].agent_type, 'general');
+  assert.ok(last.every((job) => typeof job.started_ms === 'number'));
+  const named = everything(sent);
+  for (const leftOut of ['task_ambient', 'task_dream', 'task_skip']) {
+    assert.ok(!named.includes(leftOut), leftOut);
+  }
+});
+
+test('the end of a turn keeps background jobs', async () => {
+  const h = start();
+  await h.open();
+  const { from, id } = await runJobs(h);
+  const finished = h.frames.findIndex(
+    (frame, at) => at >= from && isEvent('turn_finished', { turn: id })(frame),
+  );
+  const next = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: next }), finished + 1);
+  await settle();
+  assert.deepEqual(eventsNamed(h, 'jobs', finished), []);
+  const last = eventsNamed(h, 'jobs', from).at(-1);
+  assert.deepEqual(last.jobs.map((job) => job.id), ['task_wf', 'task_shell', 'task_bg']);
+});
+
 // --- host frames -----------------------------------------------------------------------
 
 test('hello replies with the versions', async () => {

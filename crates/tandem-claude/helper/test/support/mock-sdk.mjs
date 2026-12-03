@@ -298,6 +298,219 @@ function* apiErrorScenario() {
   };
 }
 
+/** An assistant message with one tool call, from the main conversation or a subagent. */
+function toolUse(id, name, input, parent = null) {
+  return {
+    type: 'assistant',
+    parent_tool_use_id: parent,
+    message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+  };
+}
+
+/** Claude Code's message that a task started. */
+function taskStarted(fields) {
+  return { type: 'system', subtype: 'task_started', ...fields };
+}
+
+/**
+ * Claude Code's task messages: a subagent with its own text and a tool call, a workflow, a
+ * background shell, two background subagents, and tasks Tandem leaves out. The workflow, the
+ * shell and `task_bg` still run when the turn ends.
+ */
+function* jobsScenario(cwd) {
+  const now = Date.now();
+  yield REQUESTING;
+  yield toolUse('toolu_j', 'Agent', {
+    description: 'Find callers',
+    subagent_type: 'explorer',
+    prompt: 'Find the callers of parse.',
+  });
+  yield taskStarted({
+    task_id: 'task_agent',
+    tool_use_id: 'toolu_j',
+    description: 'Find callers',
+    subagent_type: 'explorer',
+    task_type: 'local_agent',
+    prompt: 'Find the callers of parse.',
+  });
+  yield {
+    type: 'assistant',
+    parent_tool_use_id: 'toolu_j',
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'Search src for parse(.' },
+        { type: 'text', text: 'Searching src.' },
+        {
+          type: 'tool_use',
+          id: 'toolu_g',
+          name: 'Grep',
+          input: { pattern: 'parse\\(', path: `${cwd}/src` },
+        },
+      ],
+    },
+  };
+  yield toolResults('toolu_j', [['toolu_g', 'src/main.rs:3: parse(args)']]);
+  yield {
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: 'task_agent',
+    tool_use_id: 'toolu_j',
+    description: 'Find callers',
+    last_tool_name: 'Grep',
+    usage: { total_tokens: 900, tool_uses: 1, duration_ms: 1200 },
+  };
+  yield {
+    type: 'assistant',
+    parent_tool_use_id: 'toolu_j',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'parse is called once, in src/main.rs.' }],
+    },
+  };
+  yield {
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'task_agent',
+    tool_use_id: 'toolu_j',
+    status: 'completed',
+    output_file: '',
+    summary: 'parse is called once, in src/main.rs.',
+  };
+  yield toolResults(null, [['toolu_j', 'parse is called once, in src/main.rs.']]);
+  yield taskStarted({
+    task_id: 'task_wf',
+    task_type: 'local_workflow',
+    workflow_name: 'build-execute',
+    description: 'Run the plan',
+    is_backgrounded: true,
+  });
+  yield {
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: 'task_wf',
+    description: 'plan: plan #2 implement',
+    last_tool_name: 'plan #2 implement',
+    usage: { total_tokens: 0, tool_uses: 0, duration_ms: 0 },
+    workflow_progress: [
+      { type: 'workflow_phase', index: 0, title: 'plan', kind: 'sequential' },
+      {
+        type: 'workflow_agent',
+        index: 0,
+        label: 'plan #1 implement',
+        phaseTitle: 'plan',
+        state: 'done',
+        queuedAt: now - 90000,
+        startedAt: now - 90000,
+      },
+      {
+        type: 'workflow_agent',
+        index: 1,
+        label: 'plan #1 review',
+        phaseTitle: 'plan',
+        state: 'error',
+        startedAt: now - 60000,
+      },
+      {
+        type: 'workflow_agent',
+        index: 2,
+        label: 'plan #2 implement',
+        phaseTitle: 'plan',
+        state: 'progress',
+        startedAt: now - 30000,
+        lastToolName: 'Edit',
+      },
+      {
+        type: 'workflow_agent',
+        index: 3,
+        label: 'plan #3 implement',
+        phaseTitle: 'plan',
+        state: 'start',
+        queuedAt: now - 10000,
+      },
+      { type: 'workflow_log', message: 'started' },
+    ],
+  };
+  yield toolUse('toolu_s', 'Bash', {
+    command: 'npm run dev',
+    description: 'Start the dev server',
+    run_in_background: true,
+  });
+  yield taskStarted({
+    task_id: 'task_shell',
+    tool_use_id: 'toolu_s',
+    task_type: 'local_bash',
+    description: 'Start the dev server',
+    is_backgrounded: true,
+  });
+  yield toolResults(null, [['toolu_s', 'Command running in background with ID: task_shell']]);
+  yield toolUse('toolu_k', 'Agent', {
+    description: 'Watch the logs',
+    subagent_type: 'general',
+    prompt: 'Watch the logs.',
+    run_in_background: true,
+  });
+  yield taskStarted({
+    task_id: 'task_bg',
+    tool_use_id: 'toolu_k',
+    task_type: 'local_agent',
+    description: 'Watch the logs',
+    subagent_type: 'general',
+    is_backgrounded: true,
+    prompt: 'Watch the logs.',
+  });
+  yield toolResults(null, [['toolu_k', 'Async agent launched.']]);
+  yield toolUse('toolu_m', 'Agent', {
+    description: 'Summarize the diff',
+    subagent_type: 'general',
+    prompt: 'Summarize the diff.',
+    run_in_background: true,
+  });
+  yield taskStarted({
+    task_id: 'task_bg2',
+    tool_use_id: 'toolu_m',
+    task_type: 'local_agent',
+    description: 'Summarize the diff',
+    subagent_type: 'general',
+    is_backgrounded: true,
+    prompt: 'Summarize the diff.',
+  });
+  yield toolResults(null, [['toolu_m', 'Async agent launched.']]);
+  yield {
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'task_bg2',
+    tool_use_id: 'toolu_m',
+    status: 'completed',
+    output_file: '',
+    summary: 'The diff renames parse to parse_args.',
+  };
+  yield taskStarted({
+    task_id: 'task_ambient',
+    task_type: 'local_agent',
+    description: 'memory',
+    ambient: true,
+  });
+  yield taskStarted({ task_id: 'task_dream', task_type: 'dream', description: 'dream' });
+  yield taskStarted({
+    task_id: 'task_skip',
+    task_type: 'local_bash',
+    description: 'x',
+    skip_transcript: true,
+  });
+  yield {
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [
+      { task_id: 'task_wf', task_type: 'local_workflow', description: 'Run the plan' },
+      { task_id: 'task_shell', task_type: 'local_bash', description: 'Start the dev server' },
+      { task_id: 'task_bg', task_type: 'local_agent', description: 'Watch the logs' },
+    ],
+  };
+  yield assistantText('Started.');
+  yield SUCCESS;
+}
+
 export function query({ prompt, options }) {
   const record = { options, calls: [], prompts: [], closed: false };
   queries.push(record);
@@ -381,6 +594,9 @@ export function query({ prompt, options }) {
           break;
         case 'api_error':
           yield* apiErrorScenario();
+          break;
+        case 'jobs':
+          yield* jobsScenario(options.cwd);
           break;
         case 'cut_off':
           // A real response stopped by the output limit: it has an error and real usage.
