@@ -1,8 +1,9 @@
 //! Conversations in parallel: a companion opens a given conversation and leaves the
 //! project's selection alone, only the first companion of a project settles the takeovers
-//! that Tandem closed during, an idle conversation can be suspended and resumed, and a link
-//! drives a companion without owning it. Against the scripted fake helper: no Node, no
-//! Claude.
+//! that Tandem closed during, an idle conversation can be suspended and resumed, a link
+//! drives a companion without owning it, conversations of one project run turns at the same
+//! time, and a takeover never overlaps another conversation's turn. Against the scripted
+//! fake helper: no Node, no Claude.
 
 mod support;
 
@@ -10,9 +11,14 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use support::{Harness, event, expect, preamble, reply_ok, turn_finished, turn_ok, turn_ok_with};
+use support::{
+    Harness, Peer, event, expect, preamble, reply_ok, turn_finished, turn_ok, turn_ok_with,
+};
+use tandem_claude::gate::{HANDOVER_RUNNING, HANDOVER_WAITS};
 use tandem_claude::{ChatState, Command, Connection, TakeoverRequest, TurnKind};
-use tandem_core::chat::{ChangeSetStatus, ChatTask, ItemKind, Phase, Plan, PlanStep, StepKind};
+use tandem_core::chat::{
+    Builder, ChangeSetStatus, ChatTask, ItemKind, Mode, Phase, Plan, PlanStep, StepKind,
+};
 
 const CLI: &str = "pub struct Args {}\n";
 const CLAUDE_CLI: &str = "pub struct Args {\n    pub json: bool,\n}\n";
@@ -55,11 +61,11 @@ fn two_tasks() -> (Harness, ChatTask, ChatTask) {
 
 /// A project with `src/cli.rs` and a stored task in Build at its first step, ready for a
 /// takeover.
-fn takeover_setup() -> Harness {
+fn takeover_setup() -> (Harness, ChatTask) {
     let harness = Harness::new();
     std::fs::write(harness.project.join("src/cli.rs"), CLI).unwrap();
     let key = harness.key();
-    harness.with_store(|store| {
+    let task = harness.with_store(|store| {
         let mut task = store.create_chat_task(&key).unwrap();
         task.title = "Print results as JSON".into();
         task.phase = Phase::Build;
@@ -74,8 +80,9 @@ fn takeover_setup() -> Harness {
             }],
         });
         store.save_chat_task(&task).unwrap();
+        task
     });
-    harness
+    (harness, task)
 }
 
 /// Polls the project until `src/cli.rs` holds `text`, for up to 5 s.
@@ -145,7 +152,7 @@ fn a_task_of_another_project_or_a_missing_task_is_unavailable() {
 
 #[test]
 fn without_recover_an_open_takeover_stays_open() {
-    let mut harness = takeover_setup();
+    let (mut harness, _) = takeover_setup();
     harness.start(
         &[
             preamble(),
@@ -302,5 +309,199 @@ fn a_link_reads_and_drives_the_companion() {
     // Dropping the link leaves the companion running.
     drop(link);
     harness.send(Command::RefreshUsage);
+    harness.finish();
+}
+
+/// Waits until the peer's assistant said `text` and its turn is over.
+fn peer_finished_with(peer: &Peer, text: &str) -> Arc<ChatState> {
+    peer.wait_for(&format!("a finished turn ending with {text:?}"), |state| {
+        state.turn.is_none() && has_assistant(state, text)
+    })
+}
+
+/// A turn that holds on for `ms` before Claude says `text` and the turn completes.
+fn slow_turn(turn: Vec<Value>, ms: u64, text: &str) -> Vec<Value> {
+    [
+        turn,
+        vec![
+            json!({ "sleep_ms": ms }),
+            assistant(text),
+            turn_finished(3, "completed"),
+        ],
+    ]
+    .concat()
+}
+
+/// A turn in which Claude says `text` and completes at once.
+fn quick_turn(turn: Vec<Value>, text: &str) -> Vec<Value> {
+    [turn, vec![assistant(text), turn_finished(3, "completed")]].concat()
+}
+
+/// A takeover setup with a second task, B, whose peer runs `peer_lines`; the harness opens
+/// the takeover task, A, and its helper runs `lines`. Both connections are ready.
+fn handover_setup(lines: &[Value], peer_lines: &[Value]) -> (Harness, Peer, ChatTask) {
+    let (mut harness, a) = takeover_setup();
+    let key = harness.key();
+    let b = harness.with_store(|store| store.create_chat_task(&key).unwrap());
+    harness.task = Some(a.id.clone());
+    harness.start(lines);
+    let peer = harness.start_peer(&b.id, peer_lines);
+    assert_eq!(task(&harness.wait_ready()).id, a.id);
+    assert_eq!(task(&peer.wait_ready()).id, b.id);
+    (harness, peer, a)
+}
+
+fn take_over_step() -> Command {
+    Command::Takeover {
+        request: TakeoverRequest::Step,
+        saved: Vec::new(),
+    }
+}
+
+#[test]
+fn two_conversations_run_turns_at_the_same_time() {
+    let (mut harness, a, b) = two_tasks();
+    harness.start(&[preamble(), slow_turn(turn_ok(), 300, "A done.")].concat());
+    let peer = harness.start_peer(
+        &b.id,
+        &[preamble(), quick_turn(turn_ok(), "B done.")].concat(),
+    );
+    assert_eq!(task(&harness.wait_ready()).id, a.id);
+    assert_eq!(task(&peer.wait_ready()).id, b.id);
+
+    harness.send(Command::Send("Hello from A".into()));
+    harness.wait_for("A's running turn", |state| state.turn.is_some());
+    peer.send(Command::Send("Hello from B".into()));
+    peer_finished_with(&peer, "B done.");
+    assert_eq!(
+        harness.state().turn,
+        Some(TurnKind::Chat),
+        "B's turn ran while A's turn ran"
+    );
+
+    finished_with(&harness, "A done.");
+    assert_eq!(harness.gate.claims(), 0);
+    peer.finish();
+    harness.finish();
+}
+
+#[test]
+fn a_handover_waits_while_another_conversation_runs() {
+    let (harness, peer, a) = handover_setup(
+        &[
+            preamble(),
+            quick_turn(turn_ok_with(json!({"policy": "takeover"})), "Step taken."),
+        ]
+        .concat(),
+        &[preamble(), slow_turn(turn_ok(), 500, "B done.")].concat(),
+    );
+    let stored = || harness.with_store(|store| store.chat_task(&a.id).unwrap().unwrap());
+    let before = stored();
+    peer.send(Command::Send("Hello from B".into()));
+    peer.wait_for("B's running turn", |state| state.turn.is_some());
+
+    harness.send(take_over_step());
+    let state = harness.wait_for("the handover banner", |state| {
+        state.banner.as_deref() == Some(HANDOVER_WAITS)
+    });
+    assert!(peer.state().turn.is_some(), "B still runs");
+    assert_eq!(state.turn, None);
+    assert!(!state.preparing_takeover);
+    assert_eq!(task(&state).mode, Mode::Guided);
+    assert_eq!(stored(), before, "the task stays unchanged");
+    assert!(state.change_sets.is_empty(), "{:#?}", state.change_sets);
+    let sets = harness.with_store(|store| store.change_sets(&a.id).unwrap());
+    assert!(sets.is_empty(), "no snapshot is taken: {sets:#?}");
+    assert!(harness.sent_of("turn").is_empty(), "{:#?}", harness.sent());
+
+    peer_finished_with(&peer, "B done.");
+    harness.send(take_over_step());
+    let state = finished_with(&harness, "Step taken.");
+    assert_eq!(harness.sent_of("turn")[0]["policy"], "takeover");
+    assert_eq!(state.change_sets.len(), 1, "{:#?}", state.change_sets);
+    assert_eq!(state.banner, None);
+    assert_eq!(harness.gate.claims(), 0);
+    peer.finish();
+    harness.finish();
+}
+
+#[test]
+fn other_conversations_wait_during_a_handover() {
+    let (harness, peer, _) = handover_setup(
+        &[
+            preamble(),
+            slow_turn(
+                turn_ok_with(json!({"policy": "takeover"})),
+                500,
+                "Step taken.",
+            ),
+        ]
+        .concat(),
+        &[preamble(), quick_turn(turn_ok(), "B done.")].concat(),
+    );
+    harness.send(take_over_step());
+    harness.wait_for("A's takeover", |state| {
+        matches!(state.turn, Some(TurnKind::Takeover { .. }))
+    });
+
+    peer.send(Command::Send("Hello from B".into()));
+    let state = peer.wait_for("the handover banner", |state| {
+        state.banner.as_deref() == Some(HANDOVER_RUNNING)
+    });
+    assert!(harness.state().turn.is_some(), "A's takeover still runs");
+    assert_eq!(state.turn, None);
+    assert!(state.items.is_empty(), "{:#?}", state.items);
+    assert!(peer.sent_of("turn").is_empty(), "{:#?}", peer.sent());
+
+    finished_with(&harness, "Step taken.");
+    peer.send(Command::Send("Hello from B".into()));
+    let state = peer_finished_with(&peer, "B done.");
+    assert_eq!(peer.sent_of("turn").len(), 1);
+    assert_eq!(state.banner, None);
+    assert_eq!(
+        state.items[0].kind,
+        ItemKind::User {
+            text: "Hello from B".into()
+        }
+    );
+    peer.finish();
+    harness.finish();
+}
+
+#[test]
+fn a_claude_mode_conversation_runs_beside_a_me_conversation() {
+    let (mut harness, mut a, b) = two_tasks();
+    a.builder = Builder::Claude;
+    harness.with_store(|store| store.save_chat_task(&a).unwrap());
+    harness.start(
+        &[
+            preamble(),
+            slow_turn(turn_ok_with(json!({"policy": "agent"})), 300, "A done."),
+        ]
+        .concat(),
+    );
+    let peer = harness.start_peer(
+        &b.id,
+        &[
+            preamble(),
+            quick_turn(turn_ok_with(json!({"policy": "discuss"})), "B done."),
+        ]
+        .concat(),
+    );
+    assert_eq!(task(&harness.wait_ready()).builder, Builder::Claude);
+    assert_eq!(task(&peer.wait_ready()).builder, Builder::Me);
+
+    harness.send(Command::Send("Build it".into()));
+    harness.wait_for("A's agent turn", |state| state.turn.is_some());
+    peer.send(Command::Send("Talk it over".into()));
+    peer_finished_with(&peer, "B done.");
+    assert_eq!(
+        harness.state().turn,
+        Some(TurnKind::Agent),
+        "B's discuss turn ran while A's agent turn ran"
+    );
+
+    finished_with(&harness, "A done.");
+    peer.finish();
     harness.finish();
 }

@@ -5,6 +5,7 @@
 //! lives in `guided.rs` and takeovers in `takeover.rs`.
 
 use crate::client::{HelperClient, Received};
+use crate::gate::GateTicket;
 use crate::guided::{self, TurnProgress};
 use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
@@ -248,6 +249,7 @@ fn run(
                 progress: TurnProgress::default(),
                 tool_items: HashMap::new(),
                 naming: HashMap::new(),
+                claim: None,
             };
             controller.connect();
             controller.serve();
@@ -410,6 +412,9 @@ pub(crate) struct Controller {
     tool_items: HashMap<String, i64>,
     /// Names asked of Claude and not answered yet, by the id of their `name_task` command.
     naming: HashMap<u64, PendingName>,
+    /// The active task's claim on the project's `TurnGate`, held from just before a turn
+    /// (or a takeover's snapshot) until the turn ends.
+    pub(crate) claim: Option<GateTicket>,
 }
 
 impl Controller {
@@ -428,6 +433,28 @@ impl Controller {
 
     pub(crate) fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
         work(&mut lock(&self.config.store))
+    }
+
+    /// Claims the project's gate for a turn of the active task and holds the claim in
+    /// `self.claim`; `false` when the gate refuses it (the banner says why). A turn keeps a
+    /// claim that is already held; a `handover` (a takeover) always claims anew.
+    pub(crate) fn claim_turn(&mut self, handover: bool) -> bool {
+        if self.claim.is_some() && !handover {
+            return true;
+        }
+        let Some(task) = self.snapshot().task.as_ref().map(|task| task.id.clone()) else {
+            return false;
+        };
+        match self.config.gate.claim(&task, handover) {
+            Ok(ticket) => {
+                self.claim = Some(ticket);
+                true
+            }
+            Err(message) => {
+                self.set_banner(message);
+                false
+            }
+        }
     }
 
     fn serve(&mut self) {
@@ -1061,6 +1088,7 @@ impl Controller {
     /// permission card denied and appends `notice` when given. Tool calls still waiting for
     /// a result keep none.
     fn end_turn(&mut self, notice: Option<String>) {
+        self.claim = None;
         self.deny_permissions(false);
         let item = notice.and_then(|text| self.store_item(ItemKind::Notice { text }));
         self.update(|state| {
@@ -1320,6 +1348,9 @@ impl Controller {
             // Claude paused a takeover of the remaining steps to ask something.
             return self.continue_takeover(text);
         }
+        if !self.claim_turn(false) {
+            return;
+        }
         let (kind, policy) = chat_turn(&task);
         let prompt = match kind {
             TurnKind::Agent => prompts::agent(&task, &state.items, text, self.recap),
@@ -1455,8 +1486,13 @@ impl Controller {
         });
     }
 
-    /// Starts a turn; `false` when the helper refused it (the banner says why).
+    /// Starts a turn; `false` when the project's gate or the helper refused it (the banner
+    /// says why). The turn holds the task's claim on the gate, which it keeps when one is
+    /// held already, as a takeover's is.
     pub(crate) fn start_turn(&mut self, kind: TurnKind, text: String, policy: Policy) -> bool {
+        if !self.claim_turn(false) {
+            return false;
+        }
         let prefs = self.snapshot().prefs.clone();
         self.turn_mode = prefs.permission_mode;
         let turn = Turn {
@@ -1485,6 +1521,7 @@ impl Controller {
                 true
             }
             Err(error) => {
+                self.claim = None;
                 self.set_banner(error.message);
                 false
             }

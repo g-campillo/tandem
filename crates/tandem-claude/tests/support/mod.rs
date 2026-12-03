@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tandem_claude::companion::Companion;
 use tandem_claude::{
     BufferText, ChatState, Command, CompanionConfig, Connection, HelperClient, HostAnswer,
-    HostQuestion, Launch, Received, Signal,
+    HostQuestion, Launch, Received, Signal, TurnGate,
 };
 use tandem_core::Store;
 
@@ -62,9 +62,7 @@ pub struct Harness {
     pub store: Arc<Mutex<Store>>,
     /// Open editor buffers by project-relative path, as the host thread reports them.
     pub buffers: Arc<Mutex<BTreeMap<String, BufferText>>>,
-    companion: Option<Companion>,
-    host: Option<thread::JoinHandle<()>>,
-    run: Option<Run>,
+    running: Running,
     /// Runs whose companion was dropped without waiting (`abandon()`).
     abandoned: Vec<Run>,
     /// Passed to `CompanionConfig::name_tasks` by the next `start`; off by default.
@@ -74,6 +72,23 @@ pub struct Harness {
     pub task: Option<String>,
     /// Passed to `CompanionConfig::recover` by the next `start`; on by default.
     pub recover: bool,
+    /// Passed to `CompanionConfig::gate` by the next `start` and by `start_peer`, so the
+    /// harness's companion and its peers share the project's claims.
+    pub gate: TurnGate,
+}
+
+/// A second companion on the harness's project, store and gate, with its own recorded
+/// helper run (`Harness::start_peer`).
+pub struct Peer {
+    running: Running,
+}
+
+/// A started companion, the thread that answers its host questions, and the files of its
+/// recorded helper run. `Harness` and `Peer` both drive their companion through it.
+struct Running {
+    companion: Option<Companion>,
+    host: Option<thread::JoinHandle<()>>,
+    run: Option<Run>,
 }
 
 /// The files of one helper run.
@@ -97,13 +112,12 @@ impl Harness {
             project,
             store: Arc::new(Mutex::new(store)),
             buffers: Arc::new(Mutex::new(BTreeMap::new())),
-            companion: None,
-            host: None,
-            run: None,
+            running: Running::new(None),
             abandoned: Vec::new(),
             name_tasks: false,
             task: None,
             recover: true,
+            gate: TurnGate::default(),
         }
     }
 
@@ -124,114 +138,92 @@ impl Harness {
 
     /// Starts a companion (stopping any earlier one) whose helper runs `lines`.
     pub fn start(&mut self, lines: &[Value]) {
-        let script = write_script(self.temp.path(), lines);
-        let log = script.with_extension("sent");
-        let status = script.with_extension("status");
-        let launch = recorded_launch(&script, &log, &status);
-        self.run = Some(Run { log, status });
+        let (launch, run) = recorded_run(self.temp.path(), lines);
+        self.running.run = Some(run);
         self.start_with(Some(launch), false);
     }
 
     pub fn start_with(&mut self, launch: Option<Launch>, offline: bool) {
-        self.stop();
-        let (companion, signals) = Companion::start(CompanionConfig {
+        let config = self.config(launch, offline, self.task.clone(), self.recover);
+        self.running.launch(config, &self.buffers);
+    }
+
+    /// Starts a second companion on the project, store and gate that opens `task` and
+    /// whose helper runs `lines`. It leaves the takeovers that Tandem closed during to the
+    /// harness's companion.
+    pub fn start_peer(&self, task: &str, lines: &[Value]) -> Peer {
+        let (launch, run) = recorded_run(self.temp.path(), lines);
+        let mut running = Running::new(Some(run));
+        let config = self.config(Some(launch), false, Some(task.to_owned()), false);
+        running.launch(config, &self.buffers);
+        Peer { running }
+    }
+
+    fn config(
+        &self,
+        launch: Option<Launch>,
+        offline: bool,
+        task: Option<String>,
+        recover: bool,
+    ) -> CompanionConfig {
+        CompanionConfig {
             project: self.project.clone(),
             store: Arc::clone(&self.store),
             launch,
             offline,
             name_tasks: self.name_tasks,
-            task: self.task.clone(),
-            recover: self.recover,
-        });
-        let buffers = Arc::clone(&self.buffers);
-        self.host = Some(thread::spawn(move || answer_host(&signals, &buffers)));
-        self.companion = Some(companion);
+            task,
+            recover,
+            gate: self.gate.clone(),
+        }
     }
 
     pub fn companion(&self) -> &Companion {
-        self.companion.as_ref().expect("a started companion")
+        self.running.companion()
     }
 
     pub fn send(&self, command: Command) {
-        self.companion().send(command);
+        self.running.send(command);
     }
 
     pub fn state(&self) -> Arc<ChatState> {
-        self.companion().state()
+        self.running.state()
     }
 
     /// Polls the state until `done` holds, for up to 5 s; panics with the last state.
     pub fn wait_for(&self, what: &str, done: impl Fn(&ChatState) -> bool) -> Arc<ChatState> {
-        let deadline = Instant::now() + WAIT_LIMIT;
-        loop {
-            let state = self.state();
-            if done(&state) {
-                return state;
-            }
-            if Instant::now() >= deadline {
-                panic!("timed out waiting for {what}; last state: {state:#?}");
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        self.running.wait_for(what, done)
     }
 
     pub fn wait_ready(&self) -> Arc<ChatState> {
-        self.wait_for("a ready connection", |state| {
-            matches!(state.connection, Connection::Ready { .. })
-        })
+        self.running.wait_ready()
     }
 
     /// Every frame Tandem has written to the current helper so far, in order.
     pub fn sent(&self) -> Vec<Value> {
-        let Some(run) = &self.run else {
-            return Vec::new();
-        };
-        let text = std::fs::read_to_string(&run.log).unwrap_or_default();
-        text.split_inclusive('\n')
-            .filter(|line| line.ends_with('\n'))
-            .map(|line| serde_json::from_str(line).expect("a JSON frame"))
-            .collect()
+        self.running.sent()
     }
 
     /// The frames of one `type` Tandem has written so far.
     pub fn sent_of(&self, kind: &str) -> Vec<Value> {
-        self.sent()
-            .into_iter()
-            .filter(|frame| frame["type"] == kind)
-            .collect()
+        self.running.sent_of(kind)
     }
 
     /// Polls the recorded frames until `done` holds, for up to 5 s.
     pub fn wait_sent(&self, what: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-        let deadline = Instant::now() + WAIT_LIMIT;
-        loop {
-            let sent = self.sent();
-            if done(&sent) {
-                return sent;
-            }
-            if Instant::now() >= deadline {
-                panic!("timed out waiting for {what}; sent: {sent:#?}");
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        self.running.wait_sent(what, done)
     }
 
     /// Shuts the companion down and returns the fake helper's exit status, if it exited
     /// on its own.
     pub fn stop(&mut self) -> Option<i32> {
-        if let Some(companion) = self.companion.take() {
-            companion.shutdown();
-        }
-        if let Some(host) = self.host.take() {
-            let _ = host.join();
-        }
-        exit_status(&self.run.as_ref()?.status)
+        self.running.stop()
     }
 
     /// The fake helper's exit status in the current run, once it has exited. The companion
     /// keeps running.
     pub fn exit_status(&self) -> Option<i32> {
-        exit_status(&self.run.as_ref()?.status)
+        self.running.exit_status()
     }
 
     /// Drops the companion without waiting for it, as when Tandem quits: its thread and
@@ -239,10 +231,7 @@ impl Harness {
     /// helper ended by itself once its input closed, as the real helper does when Tandem
     /// quits; a helper that ignores that would outlive the test run.
     pub fn abandon(&mut self) {
-        drop(self.companion.take());
-        // The host thread ends with the old controller.
-        drop(self.host.take());
-        self.abandoned.extend(self.run.take());
+        self.abandoned.extend(self.running.abandon());
     }
 
     /// The folder that holds the snapshot of change set `id`.
@@ -252,20 +241,13 @@ impl Harness {
 
     /// Shuts down and checks that the fake helper ran its whole script without a mismatch.
     pub fn finish(mut self) {
-        assert_eq!(
-            self.stop(),
-            Some(0),
-            "the fake helper did not finish its script; sent: {:#?}",
-            self.sent()
-        );
+        self.running.finish();
     }
 }
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        if let Some(companion) = self.companion.take() {
-            companion.shutdown();
-        }
+        self.running.shutdown();
         if thread::panicking() {
             return;
         }
@@ -281,6 +263,186 @@ impl Drop for Harness {
             }
         }
     }
+}
+
+impl Peer {
+    pub fn send(&self, command: Command) {
+        self.running.send(command);
+    }
+
+    pub fn state(&self) -> Arc<ChatState> {
+        self.running.state()
+    }
+
+    /// Polls the state until `done` holds, for up to 5 s; panics with the last state.
+    pub fn wait_for(&self, what: &str, done: impl Fn(&ChatState) -> bool) -> Arc<ChatState> {
+        self.running.wait_for(what, done)
+    }
+
+    pub fn wait_ready(&self) -> Arc<ChatState> {
+        self.running.wait_ready()
+    }
+
+    /// Every frame Tandem has written to the peer's helper so far, in order.
+    pub fn sent(&self) -> Vec<Value> {
+        self.running.sent()
+    }
+
+    /// The frames of one `type` Tandem has written to the peer's helper so far.
+    pub fn sent_of(&self, kind: &str) -> Vec<Value> {
+        self.running.sent_of(kind)
+    }
+
+    /// Shuts the companion down and returns the fake helper's exit status, if it exited
+    /// on its own.
+    pub fn stop(&mut self) -> Option<i32> {
+        self.running.stop()
+    }
+
+    /// Shuts down and checks that the fake helper ran its whole script without a mismatch.
+    pub fn finish(mut self) {
+        self.running.finish();
+    }
+}
+
+impl Running {
+    fn new(run: Option<Run>) -> Running {
+        Running {
+            companion: None,
+            host: None,
+            run,
+        }
+    }
+
+    /// Starts a companion with `config` (stopping any earlier one) and a host thread that
+    /// answers it from `buffers`.
+    fn launch(
+        &mut self,
+        config: CompanionConfig,
+        buffers: &Arc<Mutex<BTreeMap<String, BufferText>>>,
+    ) {
+        self.stop();
+        let (companion, signals) = Companion::start(config);
+        let buffers = Arc::clone(buffers);
+        self.host = Some(thread::spawn(move || answer_host(&signals, &buffers)));
+        self.companion = Some(companion);
+    }
+
+    fn companion(&self) -> &Companion {
+        self.companion.as_ref().expect("a started companion")
+    }
+
+    fn send(&self, command: Command) {
+        self.companion().send(command);
+    }
+
+    fn state(&self) -> Arc<ChatState> {
+        self.companion().state()
+    }
+
+    fn wait_for(&self, what: &str, done: impl Fn(&ChatState) -> bool) -> Arc<ChatState> {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            let state = self.state();
+            if done(&state) {
+                return state;
+            }
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for {what}; last state: {state:#?}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_ready(&self) -> Arc<ChatState> {
+        self.wait_for("a ready connection", |state| {
+            matches!(state.connection, Connection::Ready { .. })
+        })
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        let Some(run) = &self.run else {
+            return Vec::new();
+        };
+        let text = std::fs::read_to_string(&run.log).unwrap_or_default();
+        text.split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .map(|line| serde_json::from_str(line).expect("a JSON frame"))
+            .collect()
+    }
+
+    fn sent_of(&self, kind: &str) -> Vec<Value> {
+        self.sent()
+            .into_iter()
+            .filter(|frame| frame["type"] == kind)
+            .collect()
+    }
+
+    fn wait_sent(&self, what: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            let sent = self.sent();
+            if done(&sent) {
+                return sent;
+            }
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for {what}; sent: {sent:#?}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn stop(&mut self) -> Option<i32> {
+        self.shutdown();
+        if let Some(host) = self.host.take() {
+            let _ = host.join();
+        }
+        self.exit_status()
+    }
+
+    /// Shuts the companion down without waiting for its host thread.
+    fn shutdown(&mut self) {
+        if let Some(companion) = self.companion.take() {
+            companion.shutdown();
+        }
+    }
+
+    fn exit_status(&self) -> Option<i32> {
+        exit_status(&self.run.as_ref()?.status)
+    }
+
+    /// Drops the companion without waiting for it; returns the files of its run.
+    fn abandon(&mut self) -> Option<Run> {
+        drop(self.companion.take());
+        // The host thread ends with the old controller.
+        drop(self.host.take());
+        self.run.take()
+    }
+
+    fn finish(&mut self) {
+        assert_eq!(
+            self.stop(),
+            Some(0),
+            "the fake helper did not finish its script; sent: {:#?}",
+            self.sent()
+        );
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Writes `lines` to a new script, and returns a launch that records its helper run with
+/// the files of that run.
+fn recorded_run(dir: &Path, lines: &[Value]) -> (Launch, Run) {
+    let script = write_script(dir, lines);
+    let log = script.with_extension("sent");
+    let status = script.with_extension("status");
+    let launch = recorded_launch(&script, &log, &status);
+    (launch, Run { log, status })
 }
 
 /// The fake helper's exit status, once the wrapper has recorded it.

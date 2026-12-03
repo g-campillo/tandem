@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
 use tandem_claude::{
     BufferText, ChatState, Companion, CompanionConfig, HostAnswer, HostAsk, HostQuestion, Signal,
-    TakeoverRequest,
+    TakeoverRequest, TurnGate,
 };
 use tandem_core::chat::{ChangeSet, Decision, Mode, Phase};
 
@@ -218,6 +218,7 @@ impl Workspace {
             name_tasks: true,
             task: None,
             recover: true,
+            gate: TurnGate::default(),
         });
         self.chat.companion = Some(companion);
         let weak = cx.entity().downgrade();

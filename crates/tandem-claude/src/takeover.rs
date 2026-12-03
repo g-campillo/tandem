@@ -299,6 +299,10 @@ impl Controller {
                 dirty.join(", ")
             ));
         }
+        // Before the task changes: a refused handover leaves it as it was.
+        if !self.claim_turn(true) {
+            return;
+        }
         if task.phase == Phase::Plan {
             task.phase = Phase::Build;
             task.current_step = 0;
@@ -358,6 +362,10 @@ impl Controller {
                 return self.set_banner(format!("Could not load Claude's changes: {error:#}"));
             }
         };
+        // A refused handover adds nothing to the transcript.
+        if !self.claim_turn(true) {
+            return;
+        }
         self.append_item(ItemKind::User {
             text: text.to_owned(),
         });
@@ -421,7 +429,10 @@ impl Controller {
             Some(set) => set,
             None => match self.capture(scope) {
                 Some(set) => set,
-                None => return self.update(|state| state.preparing_takeover = false),
+                None => {
+                    self.claim = None;
+                    return self.update(|state| state.preparing_takeover = false);
+                }
             },
         };
         let kind = TurnKind::Takeover {
@@ -430,6 +441,9 @@ impl Controller {
         };
         let started = self.start_turn(kind.clone(), text, Policy::Takeover);
         self.update(|state| state.preparing_takeover = false);
+        if !started {
+            self.claim = None;
+        }
         if !started && created {
             // Nothing ran; the new set resolves without files.
             self.settle_takeover(&kind, TurnStatus::Error);

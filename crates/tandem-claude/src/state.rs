@@ -1,5 +1,6 @@
 //! What the companion controller publishes for the UI, and what the UI sends it.
 
+use crate::gate::TurnGate;
 use crate::install::Launch;
 use crate::protocol::{ModelChoice, ProgressState, WireLimit};
 use std::path::PathBuf;
@@ -366,6 +367,8 @@ pub struct CompanionConfig {
     /// companion of a project in a process may do this: a second one would settle the
     /// takeover that the first one runs.
     pub recover: bool,
+    /// Shared by the project's companions.
+    pub gate: TurnGate,
 }
 
 #[cfg(test)]
