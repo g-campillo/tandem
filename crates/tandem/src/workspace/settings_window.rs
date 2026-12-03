@@ -13,8 +13,8 @@ pub(super) struct SettingsWindow {
     _workspace_changed: Subscription,
 }
 
-/// Opens the Settings window of `workspace`.
-pub(super) fn open(workspace: Entity<Workspace>, cx: &mut App) -> Result<AnyWindowHandle> {
+/// Opens the Settings window of `workspace`, and records it as the app's Settings window.
+pub(super) fn open(workspace: Entity<Workspace>, cx: &mut App) -> Result<()> {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Settings".into()),
@@ -28,21 +28,24 @@ pub(super) fn open(workspace: Entity<Workspace>, cx: &mut App) -> Result<AnyWind
         window_min_size: Some(size(px(560.), px(420.))),
         ..Default::default()
     };
-    let (handle, _) = gpui_kit::open_window(options, cx, move |_, cx| {
-        cx.new(|cx| SettingsWindow::new(workspace, cx))
+    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+        let handle = window.window_handle();
+        cx.new(|cx| SettingsWindow::new(workspace, handle, cx))
     })?;
-    Ok(handle)
+    routing::set_settings_window(Some(handle), cx);
+    Ok(())
 }
 
 impl SettingsWindow {
-    fn new(workspace: Entity<Workspace>, cx: &mut Context<Self>) -> Self {
+    fn new(workspace: Entity<Workspace>, handle: AnyWindowHandle, cx: &mut Context<Self>) -> Self {
         let changed = cx.observe(&workspace, |_, _, cx| cx.notify());
         let weak = workspace.downgrade();
         cx.on_release(move |_, cx| {
-            let _ = weak.update(cx, |view, cx| {
-                view.settings.window = None;
-                cx.notify();
-            });
+            if routing::settings_window(cx) == Some(handle) {
+                routing::set_settings_window(None, cx);
+            }
+            // The activity bar shows whether Settings is open.
+            let _ = weak.update(cx, |_, cx| cx.notify());
         })
         .detach();
         Self {

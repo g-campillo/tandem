@@ -600,106 +600,68 @@ pub fn extend_menus(mut menus: Vec<Menu>) -> Vec<Menu> {
 
 /// Routes the registry's own actions to the workspace, so they work from keys, menus and
 /// the palette.
-pub fn install(cx: &mut App, window: AnyWindowHandle, view: WeakEntity<Workspace>) {
-    route::<ShowCommandPalette>(cx, window, &view, |v, w, c| v.open_center(">", w, c));
-    route::<ShowKeyboardShortcuts>(cx, window, &view, |v, w, c| v.open_center(">", w, c));
-    route::<ToggleLineComment>(cx, window, &view, |v, w, c| {
+pub fn install(cx: &mut App) {
+    routing::on_workspace::<ShowCommandPalette>(cx, |v, w, c| v.open_center(">", w, c));
+    routing::on_workspace::<ShowKeyboardShortcuts>(cx, |v, w, c| v.open_center(">", w, c));
+    routing::on_workspace::<ToggleLineComment>(cx, |v, w, c| {
         v.comment_lines(LineComment::Toggle, w, c)
     });
-    route::<AddLineComment>(cx, window, &view, |v, w, c| {
-        v.comment_lines(LineComment::Add, w, c)
-    });
-    route::<RemoveLineComment>(cx, window, &view, |v, w, c| {
+    routing::on_workspace::<AddLineComment>(cx, |v, w, c| v.comment_lines(LineComment::Add, w, c));
+    routing::on_workspace::<RemoveLineComment>(cx, |v, w, c| {
         v.comment_lines(LineComment::Remove, w, c)
     });
-    route::<ToggleBlockComment>(cx, window, &view, |v, w, c| v.toggle_block_comment(w, c));
-    route::<CopyLineUp>(cx, window, &view, |v, w, c| {
-        v.duplicate_lines(Direction::Up, w, c)
-    });
-    route::<CopyLineDown>(cx, window, &view, |v, w, c| {
-        v.duplicate_lines(Direction::Down, w, c)
-    });
-    route::<MoveLineUp>(cx, window, &view, |v, w, c| {
-        v.move_lines(Direction::Up, w, c)
-    });
-    route::<MoveLineDown>(cx, window, &view, |v, w, c| {
-        v.move_lines(Direction::Down, w, c)
-    });
-    route::<DeleteLine>(cx, window, &view, |v, w, c| v.delete_line(w, c));
-    route::<InsertLineBelow>(cx, window, &view, |v, w, c| v.insert_line(false, w, c));
-    route::<InsertLineAbove>(cx, window, &view, |v, w, c| v.insert_line(true, w, c));
-    route::<JoinLines>(cx, window, &view, |v, w, c| v.join_lines(w, c));
-    route::<TrimTrailingWhitespace>(cx, window, &view, |v, w, c| {
-        v.trim_trailing_whitespace(w, c)
-    });
-    route::<SortLinesAscending>(cx, window, &view, |v, w, c| v.sort_lines(false, w, c));
-    route::<SortLinesDescending>(cx, window, &view, |v, w, c| v.sort_lines(true, w, c));
-    route::<TransformToUppercase>(cx, window, &view, |v, w, c| v.transform_case(true, w, c));
-    route::<TransformToLowercase>(cx, window, &view, |v, w, c| v.transform_case(false, w, c));
-    route::<ToggleExplorer>(cx, window, &view, |v, w, c| v.toggle_explorer(w, c));
-    route::<ShowExplorer>(cx, window, &view, |v, w, c| v.show_explorer(w, c));
-    route::<ToggleBottomPanel>(cx, window, &view, |v, w, c| v.toggle_bottom_panel(w, c));
-    route::<ToggleWordWrap>(cx, window, &view, |v, w, c| v.toggle_word_wrap(w, c));
-    route::<ToggleFullScreen>(cx, window, &view, |_, w, _| w.toggle_fullscreen());
-    route::<Unfold>(cx, window, &view, |v, w, c| v.unfold(w, c));
-    route::<UnfoldAll>(cx, window, &view, |v, w, c| v.unfold_all(w, c));
-    route::<ExpandSelection>(cx, window, &view, |v, w, c| v.expand_selection(w, c));
-    route::<ShrinkSelection>(cx, window, &view, |v, w, c| v.shrink_selection(w, c));
-    route::<SelectLine>(cx, window, &view, |v, w, c| v.select_line(w, c));
-    route::<AddCursorsToLineEnds>(cx, window, &view, |v, w, c| {
-        v.add_cursors_to_line_ends(w, c)
-    });
-    route::<AddNextOccurrence>(cx, window, &view, |v, w, c| v.add_next_occurrence(w, c));
-    route::<SelectAllOccurrences>(cx, window, &view, |v, w, c| v.select_all_occurrences(w, c));
-    route::<GoToBracket>(cx, window, &view, |v, w, c| v.go_to_bracket(w, c));
-    route::<FindNext>(cx, window, &view, |v, _, c| v.find_match(true, c));
-    route::<FindPrevious>(cx, window, &view, |v, _, c| v.find_match(false, c));
-    route::<NextTab>(cx, window, &view, |v, w, c| v.cycle_tab(true, w, c));
-    route::<PreviousTab>(cx, window, &view, |v, w, c| v.cycle_tab(false, w, c));
-    route::<SelectTab1>(cx, window, &view, |v, w, c| v.select_tab_number(1, w, c));
-    route::<SelectTab2>(cx, window, &view, |v, w, c| v.select_tab_number(2, w, c));
-    route::<SelectTab3>(cx, window, &view, |v, w, c| v.select_tab_number(3, w, c));
-    route::<SelectTab4>(cx, window, &view, |v, w, c| v.select_tab_number(4, w, c));
-    route::<SelectTab5>(cx, window, &view, |v, w, c| v.select_tab_number(5, w, c));
-    route::<SelectTab6>(cx, window, &view, |v, w, c| v.select_tab_number(6, w, c));
-    route::<SelectTab7>(cx, window, &view, |v, w, c| v.select_tab_number(7, w, c));
-    route::<SelectTab8>(cx, window, &view, |v, w, c| v.select_tab_number(8, w, c));
-    route::<SelectTab9>(cx, window, &view, |v, w, c| v.select_tab_number(9, w, c));
-    route::<NextProblem>(cx, window, &view, |v, w, c| v.go_to_problem(true, w, c));
-    route::<PreviousProblem>(cx, window, &view, |v, w, c| v.go_to_problem(false, w, c));
-    route::<GoBack>(cx, window, &view, |v, w, c| v.go_history(false, w, c));
-    route::<GoForward>(cx, window, &view, |v, w, c| v.go_history(true, w, c));
-    route::<GoToLine>(cx, window, &view, |v, w, c| v.open_go_to_line(w, c));
-    route::<CloseAllFiles>(cx, window, &view, |v, w, c| v.close_all_files(w, c));
-    route::<ReopenClosedFile>(cx, window, &view, |v, w, c| v.reopen_closed_file(w, c));
-    route::<CopyFilePath>(cx, window, &view, |v, _, c| v.copy_file_path(false, c));
-    route::<CopyRelativeFilePath>(cx, window, &view, |v, _, c| v.copy_file_path(true, c));
-    route::<RevealInFinder>(cx, window, &view, |v, _, c| v.reveal_in_finder(c));
-    language::install(cx, window, &view);
-}
-
-/// The pattern of `install_actions`: dispatch runs while GPUI has borrowed the window, so
-/// the handler is deferred until that borrow is released.
-fn route<A: Action>(
-    cx: &mut App,
-    window: AnyWindowHandle,
-    view: &WeakEntity<Workspace>,
-    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-) {
-    let view = view.clone();
-    cx.on_action(move |_: &A, cx| {
-        // A shortcut or menu command used while another window (Settings) is in front is
-        // not for the editor's window.
-        if cx.active_window().is_some_and(|active| active != window) {
-            return;
-        }
-        let view = view.clone();
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| handler(view, window, cx))
-            });
-        });
-    });
+    routing::on_workspace::<ToggleBlockComment>(cx, |v, w, c| v.toggle_block_comment(w, c));
+    routing::on_workspace::<CopyLineUp>(cx, |v, w, c| v.duplicate_lines(Direction::Up, w, c));
+    routing::on_workspace::<CopyLineDown>(cx, |v, w, c| v.duplicate_lines(Direction::Down, w, c));
+    routing::on_workspace::<MoveLineUp>(cx, |v, w, c| v.move_lines(Direction::Up, w, c));
+    routing::on_workspace::<MoveLineDown>(cx, |v, w, c| v.move_lines(Direction::Down, w, c));
+    routing::on_workspace::<DeleteLine>(cx, |v, w, c| v.delete_line(w, c));
+    routing::on_workspace::<InsertLineBelow>(cx, |v, w, c| v.insert_line(false, w, c));
+    routing::on_workspace::<InsertLineAbove>(cx, |v, w, c| v.insert_line(true, w, c));
+    routing::on_workspace::<JoinLines>(cx, |v, w, c| v.join_lines(w, c));
+    routing::on_workspace::<TrimTrailingWhitespace>(cx, |v, w, c| v.trim_trailing_whitespace(w, c));
+    routing::on_workspace::<SortLinesAscending>(cx, |v, w, c| v.sort_lines(false, w, c));
+    routing::on_workspace::<SortLinesDescending>(cx, |v, w, c| v.sort_lines(true, w, c));
+    routing::on_workspace::<TransformToUppercase>(cx, |v, w, c| v.transform_case(true, w, c));
+    routing::on_workspace::<TransformToLowercase>(cx, |v, w, c| v.transform_case(false, w, c));
+    routing::on_workspace::<ToggleExplorer>(cx, |v, w, c| v.toggle_explorer(w, c));
+    routing::on_workspace::<ShowExplorer>(cx, |v, w, c| v.show_explorer(w, c));
+    routing::on_workspace::<ToggleBottomPanel>(cx, |v, w, c| v.toggle_bottom_panel(w, c));
+    routing::on_workspace::<ToggleWordWrap>(cx, |v, w, c| v.toggle_word_wrap(w, c));
+    routing::on_workspace::<ToggleFullScreen>(cx, |_, w, _| w.toggle_fullscreen());
+    routing::on_workspace::<Unfold>(cx, |v, w, c| v.unfold(w, c));
+    routing::on_workspace::<UnfoldAll>(cx, |v, w, c| v.unfold_all(w, c));
+    routing::on_workspace::<ExpandSelection>(cx, |v, w, c| v.expand_selection(w, c));
+    routing::on_workspace::<ShrinkSelection>(cx, |v, w, c| v.shrink_selection(w, c));
+    routing::on_workspace::<SelectLine>(cx, |v, w, c| v.select_line(w, c));
+    routing::on_workspace::<AddCursorsToLineEnds>(cx, |v, w, c| v.add_cursors_to_line_ends(w, c));
+    routing::on_workspace::<AddNextOccurrence>(cx, |v, w, c| v.add_next_occurrence(w, c));
+    routing::on_workspace::<SelectAllOccurrences>(cx, |v, w, c| v.select_all_occurrences(w, c));
+    routing::on_workspace::<GoToBracket>(cx, |v, w, c| v.go_to_bracket(w, c));
+    routing::on_workspace::<FindNext>(cx, |v, _, c| v.find_match(true, c));
+    routing::on_workspace::<FindPrevious>(cx, |v, _, c| v.find_match(false, c));
+    routing::on_workspace::<NextTab>(cx, |v, w, c| v.cycle_tab(true, w, c));
+    routing::on_workspace::<PreviousTab>(cx, |v, w, c| v.cycle_tab(false, w, c));
+    routing::on_workspace::<SelectTab1>(cx, |v, w, c| v.select_tab_number(1, w, c));
+    routing::on_workspace::<SelectTab2>(cx, |v, w, c| v.select_tab_number(2, w, c));
+    routing::on_workspace::<SelectTab3>(cx, |v, w, c| v.select_tab_number(3, w, c));
+    routing::on_workspace::<SelectTab4>(cx, |v, w, c| v.select_tab_number(4, w, c));
+    routing::on_workspace::<SelectTab5>(cx, |v, w, c| v.select_tab_number(5, w, c));
+    routing::on_workspace::<SelectTab6>(cx, |v, w, c| v.select_tab_number(6, w, c));
+    routing::on_workspace::<SelectTab7>(cx, |v, w, c| v.select_tab_number(7, w, c));
+    routing::on_workspace::<SelectTab8>(cx, |v, w, c| v.select_tab_number(8, w, c));
+    routing::on_workspace::<SelectTab9>(cx, |v, w, c| v.select_tab_number(9, w, c));
+    routing::on_workspace::<NextProblem>(cx, |v, w, c| v.go_to_problem(true, w, c));
+    routing::on_workspace::<PreviousProblem>(cx, |v, w, c| v.go_to_problem(false, w, c));
+    routing::on_workspace::<GoBack>(cx, |v, w, c| v.go_history(false, w, c));
+    routing::on_workspace::<GoForward>(cx, |v, w, c| v.go_history(true, w, c));
+    routing::on_workspace::<GoToLine>(cx, |v, w, c| v.open_go_to_line(w, c));
+    routing::on_workspace::<CloseAllFiles>(cx, |v, w, c| v.close_all_files(w, c));
+    routing::on_workspace::<ReopenClosedFile>(cx, |v, w, c| v.reopen_closed_file(w, c));
+    routing::on_workspace::<CopyFilePath>(cx, |v, _, c| v.copy_file_path(false, c));
+    routing::on_workspace::<CopyRelativeFilePath>(cx, |v, _, c| v.copy_file_path(true, c));
+    routing::on_workspace::<RevealInFinder>(cx, |v, _, c| v.reveal_in_finder(c));
+    language::install(cx);
 }
 
 #[cfg(test)]

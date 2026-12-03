@@ -150,13 +150,13 @@ impl Workspace {
     }
 
     /// What the window shows, as far as the activity bar cares.
-    fn shown(&self) -> Shown {
+    fn shown(&self, cx: &App) -> Shown {
         Shown {
             explorer: self.commands.explorer_visible,
             searching: self.sidebar == Sidebar::Search,
             chat: self.chat.visible,
             bottom: self.bottom,
-            settings: self.settings.window.is_some(),
+            settings: routing::settings_window(cx).is_some(),
         }
     }
 
@@ -165,14 +165,14 @@ impl Workspace {
     fn activity_click(&mut self, activity: Activity, window: &mut Window, cx: &mut Context<Self>) {
         match activity {
             Activity::Explorer => {
-                if activity_selected(Activity::Explorer, self.shown()) {
+                if activity_selected(Activity::Explorer, self.shown(cx)) {
                     self.toggle_explorer(window, cx);
                 } else {
                     self.set_sidebar(Sidebar::Files, window, cx);
                 }
             }
             Activity::Search => {
-                if activity_selected(Activity::Search, self.shown()) {
+                if activity_selected(Activity::Search, self.shown(cx)) {
                     self.toggle_explorer(window, cx);
                 } else {
                     self.set_sidebar(Sidebar::Search, window, cx);
@@ -194,7 +194,7 @@ impl Workspace {
     /// The activity bar: Explorer, Search, Chat, Problems and Terminal at the top and
     /// Settings at the bottom, each drawn as active while what it opens is on screen.
     pub(super) fn activity_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.shown();
+        let shown = self.shown(cx);
         let mut button = |activity: Activity| {
             let (id, icon) = match activity {
                 Activity::Explorer => ("activity-explorer", Icon::new(Lucide::Files)),

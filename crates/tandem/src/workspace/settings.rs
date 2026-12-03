@@ -55,8 +55,6 @@ const ABOUT_KEYWORDS: &[&str] = &["about", "version", "release", "helper", "node
 
 #[derive(Default)]
 pub(super) struct SettingsUi {
-    /// The Settings window while it is open.
-    pub window: Option<AnyWindowHandle>,
     /// Set from asking for the window until it has opened, so it opens once.
     opening: bool,
     pub busy: bool,
@@ -535,7 +533,7 @@ impl Workspace {
     /// the status lines are checked again.
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.refresh_settings(cx);
-        if let Some(handle) = self.settings.window
+        if let Some(handle) = routing::settings_window(cx)
             && cx.windows().contains(&handle)
         {
             // Fails only while that window is busy handling the click that got here, and
@@ -553,22 +551,12 @@ impl Workspace {
             let opened = super::settings_window::open(workspace.clone(), cx);
             workspace.update(cx, |view, cx| {
                 view.settings.opening = false;
-                match opened {
-                    Ok(handle) => view.settings.window = Some(handle),
-                    Err(error) => {
-                        view.message(format!("Could not open Settings: {error:#}"), true, cx)
-                    }
+                if let Err(error) = opened {
+                    view.message(format!("Could not open Settings: {error:#}"), true, cx)
                 }
                 cx.notify();
             });
         });
-    }
-
-    /// Closes the Settings window when it is open.
-    pub fn close_settings(&mut self, cx: &mut App) {
-        if let Some(handle) = self.settings.window.take() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
     }
 
     pub(super) fn refresh_settings(&mut self, cx: &mut Context<Self>) {

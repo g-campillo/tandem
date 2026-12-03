@@ -1,6 +1,7 @@
 mod appearance;
 mod conversations;
 mod native_window;
+mod routing;
 mod scrolling;
 mod workspace;
 
@@ -159,6 +160,24 @@ fn main() -> Result<()> {
                 }
             })
             .detach();
+            // Each app-wide action has one listener, which finds its window when it runs.
+            install_actions(cx);
+            commands::install(cx);
+            cx.on_action(|_: &Quit, cx| {
+                // Every window flushes, so each one says why it cannot close.
+                let close = routing::roots(cx)
+                    .into_iter()
+                    .fold(true, |close, root| match root {
+                        routing::WindowRoot::Workspace(view) => {
+                            view.update(cx, |view, cx| view.flush_for_close(cx))
+                                .unwrap_or(true)
+                                && close
+                        }
+                    });
+                if close {
+                    cx.quit();
+                }
+            });
             let handle = gpui_kit::open_window(
                 WindowOptions {
                     // The workspace sets the blur behind this transparent window.
@@ -182,7 +201,7 @@ fn main() -> Result<()> {
                                 // Settings belongs to this window, and the app quits
                                 // once no window is left.
                                 if close {
-                                    view.close_settings(cx);
+                                    routing::close_settings(cx);
                                 }
                                 close
                             })
@@ -205,17 +224,14 @@ fn main() -> Result<()> {
                     });
                 })
                 .expect("set Tandem root material");
-            install_actions(cx, handle.0, handle.1.downgrade());
-            commands::install(cx, handle.0, handle.1.downgrade());
-            let quitting = handle.1.downgrade();
-            cx.on_action(move |_: &Quit, cx| {
-                if quitting
-                    .update(cx, |root, cx| root.flush_for_close(cx))
-                    .unwrap_or(true)
-                {
-                    cx.quit();
-                }
-            });
+            let window = handle.0;
+            routing::register(
+                window,
+                routing::WindowRoot::Workspace(handle.1.downgrade()),
+                cx,
+            );
+            cx.observe_release(&handle.1, move |_, cx| routing::unregister(window, cx))
+                .detach();
             cx.activate(true);
         });
     Ok(())

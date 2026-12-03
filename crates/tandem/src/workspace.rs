@@ -36,6 +36,7 @@ use settings::SettingsUi;
 pub use settings::runtime_status;
 use tools::Development;
 
+use crate::routing::{self, Target};
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::component::input::{
     EditorState, InputEditsEvent, InputEvent, InputState, Position, TabSize,
@@ -88,94 +89,52 @@ const TAKEOVER_SAVE_PAUSED: &str = "Claude is editing files; saving is paused.";
 
 /// Menu/shortcut commands must work even when the old editor focus handle is
 /// temporarily absent from the view tree (for example while showing a diff).
-pub fn install_actions(cx: &mut App, window: AnyWindowHandle, view: WeakEntity<Workspace>) {
-    fn route<A: Action>(
-        cx: &mut App,
-        window: AnyWindowHandle,
-        view: WeakEntity<Workspace>,
-        handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-    ) {
-        cx.on_action(move |_: &A, cx| {
-            // A shortcut or menu command used while another window (Settings) is in front is
-            // not for this one.
-            if cx.active_window().is_some_and(|active| active != window) {
-                return;
-            }
-            let view = view.clone();
-            // Dispatch runs while GPUI has borrowed the window. Defer the
-            // update until that borrow is released instead of losing the action.
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, cx| {
-                    view.update(cx, |view, cx| handler(view, window, cx))
-                });
-            });
-        });
-    }
-    route::<Settings>(cx, window, view.clone(), |v, _, cx| v.open_settings(cx));
-    route::<OpenProject>(cx, window, view.clone(), |v, w, c| v.choose_project(w, c));
-    route::<ShowRecent>(cx, window, view.clone(), |v, _, c| {
+pub fn install_actions(cx: &mut App) {
+    routing::on_workspace::<Settings>(cx, |v, _, cx| v.open_settings(cx));
+    routing::on_workspace::<OpenProject>(cx, |v, w, c| v.choose_project(w, c));
+    routing::on_workspace::<ShowRecent>(cx, |v, _, c| {
         v.show_recent = !v.show_recent;
         c.notify();
     });
-    route::<Save>(cx, window, view.clone(), |v, w, c| v.save_formatted(w, c));
-    route::<SaveAll>(cx, window, view.clone(), |v, _, c| v.save_all(c));
-    route::<SaveCopy>(cx, window, view.clone(), |v, w, c| v.save_copy(w, c));
-    route::<QuickOpen>(cx, window, view.clone(), |v, w, c| v.open_center("", w, c));
-    route::<ProjectSearch>(cx, window, view.clone(), |v, w, c| {
-        v.set_sidebar(Sidebar::Search, w, c)
-    });
-    route::<FindInFile>(cx, window, view.clone(), |v, w, c| {
-        v.find_in_file(false, w, c)
-    });
-    route::<ReplaceInFile>(cx, window, view.clone(), |v, w, c| {
-        v.find_in_file(true, w, c)
-    });
-    route::<NewFile>(cx, window, view.clone(), |v, w, c| {
-        v.set_sidebar(Sidebar::New, w, c)
-    });
-    route::<CloseFile>(cx, window, view.clone(), |v, w, c| {
-        v.close_file(false, w, c)
-    });
-    // ⌘W with the Settings window in front closes it. Otherwise the action goes on to
-    // the Close File handler above: GPUI runs the newest app-wide handler of an action
-    // first and stops there unless it propagates.
-    let settings_of = view.clone();
-    cx.on_action(move |_: &CloseFile, cx| {
-        let settings = settings_of
-            .upgrade()
-            .and_then(|view| view.read(cx).settings.window);
-        match settings {
-            Some(settings) if cx.active_window() == Some(settings) => cx.defer(move |cx| {
-                let _ = settings.update(cx, |_, window, _| window.remove_window());
-            }),
-            _ => cx.propagate(),
+    routing::on_workspace::<Save>(cx, |v, w, c| v.save_formatted(w, c));
+    routing::on_workspace::<SaveAll>(cx, |v, _, c| v.save_all(c));
+    routing::on_workspace::<SaveCopy>(cx, |v, w, c| v.save_copy(w, c));
+    routing::on_workspace::<QuickOpen>(cx, |v, w, c| v.open_center("", w, c));
+    routing::on_workspace::<ProjectSearch>(cx, |v, w, c| v.set_sidebar(Sidebar::Search, w, c));
+    routing::on_workspace::<FindInFile>(cx, |v, w, c| v.find_in_file(false, w, c));
+    routing::on_workspace::<ReplaceInFile>(cx, |v, w, c| v.find_in_file(true, w, c));
+    routing::on_workspace::<NewFile>(cx, |v, w, c| v.set_sidebar(Sidebar::New, w, c));
+    // ⌘W closes the Settings window when it is in front, and the active file otherwise.
+    cx.on_action(|_: &CloseFile, cx| match routing::action_target(cx) {
+        Target::Settings(settings) => cx.defer(move |cx| {
+            let _ = settings.update(cx, |_, window, _| window.remove_window());
+        }),
+        Target::Root(handle) => {
+            routing::defer_on_workspace(handle, |v, w, c| v.close_file(false, w, c), cx)
         }
+        Target::Nothing => {}
     });
-    route::<Changes>(cx, window, view.clone(), |v, w, c| v.show_diff(w, c));
-    route::<ToggleTerminal>(cx, window, view.clone(), |v, w, c| v.toggle_terminal(w, c));
-    route::<ZoomIn>(cx, window, view.clone(), |v, w, c| v.zoom(1.0, w, c));
-    route::<ZoomOut>(cx, window, view.clone(), |v, w, c| v.zoom(-1.0, w, c));
-    route::<ToggleChat>(cx, window, view.clone(), |v, _, c| {
+    routing::on_workspace::<Changes>(cx, |v, w, c| v.show_diff(w, c));
+    routing::on_workspace::<ToggleTerminal>(cx, |v, w, c| v.toggle_terminal(w, c));
+    routing::on_workspace::<ZoomIn>(cx, |v, w, c| v.zoom(1.0, w, c));
+    routing::on_workspace::<ZoomOut>(cx, |v, w, c| v.zoom(-1.0, w, c));
+    routing::on_workspace::<ToggleChat>(cx, |v, _, c| {
         v.chat.visible = !v.chat.visible;
         c.notify();
     });
-    route::<SwapPanes>(cx, window, view.clone(), |v, _, c| v.swap_panes(c));
-    route::<FocusChat>(cx, window, view.clone(), |v, w, c| v.focus_chat(w, c));
-    route::<FormatFile>(cx, window, view.clone(), |v, w, c| v.format_document(w, c));
-    route::<References>(cx, window, view.clone(), |v, w, c| {
+    routing::on_workspace::<SwapPanes>(cx, |v, _, c| v.swap_panes(c));
+    routing::on_workspace::<FocusChat>(cx, |v, w, c| v.focus_chat(w, c));
+    routing::on_workspace::<FormatFile>(cx, |v, w, c| v.format_document(w, c));
+    routing::on_workspace::<References>(cx, |v, w, c| {
         v.language_action("textDocument/references", w, c)
     });
-    route::<Symbols>(cx, window, view.clone(), |v, w, c| {
+    routing::on_workspace::<Symbols>(cx, |v, w, c| {
         v.language_action("textDocument/documentSymbol", w, c)
     });
-    route::<NewTask>(cx, window, view.clone(), |v, w, c| v.new_conversation(w, c));
-    route::<StopClaude>(cx, window, view.clone(), |v, _, c| {
-        v.chat_command(Command::Stop, c)
-    });
-    route::<CheckMyWork>(cx, window, view.clone(), |v, _, c| {
-        v.chat_command(Command::CheckMyWork, c)
-    });
-    route::<ShowProblems>(cx, window, view, |v, _, c| {
+    routing::on_workspace::<NewTask>(cx, |v, w, c| v.new_conversation(w, c));
+    routing::on_workspace::<StopClaude>(cx, |v, _, c| v.chat_command(Command::Stop, c));
+    routing::on_workspace::<CheckMyWork>(cx, |v, _, c| v.chat_command(Command::CheckMyWork, c));
+    routing::on_workspace::<ShowProblems>(cx, |v, _, c| {
         v.bottom = Some(BottomTab::Problems);
         c.notify();
     });
@@ -298,6 +257,13 @@ impl Workspace {
             }),
             cx.observe_global::<SharedPanes>(|this, cx| this.adopt_panes(cx)),
             cx.observe_global::<EditorPrefsVersion>(|this, _| this.forget_editor_prefs()),
+            // With no window in front, shortcuts and menu commands go to the window that was
+            // in front last.
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    routing::set_last_active(window.window_handle(), cx);
+                }
+            }),
         ];
         let mut view = Self {
             chat: ChatUi::new(window, cx),
