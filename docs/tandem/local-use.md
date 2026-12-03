@@ -208,3 +208,9 @@ It prints the path of `.tandem-local/m5/Tandem.app`, an app named **Tandem M5** 
 ```
 
 The folder argument is optional (by default the seed creates a new folder in the system's temporary folder) and must not exist yet. The seed prints the project and state paths and the launch command, `TANDEM_CLAUDE_OFFLINE=1 target/debug/tandem <project> --state-dir <state>`; run that from the repository root. Because of the folder argument, the seed project opens in a window of its own, in the Code view; ⌘E shows its Agents view, which lists only that project. ⇧⌘N opens the main window, which lists all three projects and marks the seed project as open in its own window. With `TANDEM_CLAUDE_OFFLINE=1`, Tandem never starts the helper: the chat says `Claude is unavailable`, the buttons that need Claude are disabled, and Keep and Undo still work. The development bundle's `.tandem-local/m5/Tandem.app/Contents/MacOS/tandem` takes the same arguments.
+
+`tool_calls_seed` writes the same small project with one conversation, `Every kind of tool call`. It holds a finished call of each tool the chat has an icon for, two MCP calls, a subagent (`Agent`) with three calls under it (click its line to show them), a tool Tandem does not know, a failed command and a call saved before calls had details. Run it like `chat_ui_seed` and launch Tandem with the command it prints:
+
+```sh
+~/.cargo/bin/cargo run -p tandem --example tool_calls_seed -- /tmp/tandem-tool-calls
+```
