@@ -1,17 +1,19 @@
-//! Offline seed for checking the chat panel by hand. It writes a small project and a state
-//! folder with seven tasks: one in Plan, whose transcript has a reply with fenced code; one
-//! in a guided Build with stored guidance for its first step at all three help levels
-//! (selected); one guided step whose Beginner guidance replaces a line; one guided command
-//! step; one whose first step Claude did in a takeover, with the three changed files waiting
-//! for Keep or Undo; one guided build with every step finished, waiting for its final check;
-//! and one finished task with its Task complete card. It starts no helper and uses no Claude
-//! subscription.
+//! Offline seed for checking the chat panel and the Agents view by hand. It writes a small
+//! project and a state folder with ten tasks: one in Plan, whose transcript has a reply with
+//! fenced code; one in a guided Build with stored guidance for its first step at all three
+//! help levels (selected); one guided step whose Beginner guidance replaces a line; one
+//! guided command step; one whose first step Claude did in a takeover, with the three changed
+//! files waiting for Keep or Undo; one guided build with every step finished, waiting for its
+//! final check; one finished task with its Task complete card; and three short conversations,
+//! so the sidebar lists more than eight. A second project, `project-b`, has one conversation
+//! where Claude builds, and a third, `missing`, has a conversation but no folder. It starts
+//! no helper and uses no Claude subscription.
 use anyhow::{Result, ensure};
 use std::{fs, path::PathBuf};
 use tandem_core::chat::{
-    ActivityKind, BreakdownItem, ChangeSet, ChangeSetStatus, ChatTask, Decision, EditAction,
-    EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode, Phase, Placement, Plan,
-    PlanStep, StepKind, TakeoverScope,
+    ActivityKind, BreakdownItem, Builder, ChangeSet, ChangeSetStatus, ChatTask, Decision,
+    EditAction, EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode, Phase, Placement,
+    Plan, PlanStep, StepKind, TakeoverScope,
 };
 use tandem_core::takeover::Snapshot;
 use tandem_core::{Project, Store, new_id, now_ms};
@@ -302,6 +304,60 @@ fn seed_takeover(store: &mut Store, project: &Project, task_id: &str) -> Result<
     Ok(set)
 }
 
+/// Creates a conversation titled `title` in the project `key`, with `messages` as the
+/// user's and Claude's turns, alternating.
+fn seed_conversation(
+    store: &mut Store,
+    key: &str,
+    title: &str,
+    builder: Builder,
+    messages: &[&str],
+) -> Result<ChatTask> {
+    let mut task = store.create_chat_task(key)?;
+    task.title = title.into();
+    task.builder = builder;
+    store.save_chat_task(&task)?;
+    for (index, text) in messages.iter().enumerate() {
+        let text = (*text).into();
+        let kind = if index % 2 == 0 {
+            ItemKind::User { text }
+        } else {
+            ItemKind::Assistant { text }
+        };
+        store.append_chat_item(&task.id, &kind)?;
+    }
+    Ok(task)
+}
+
+/// Writes the second project, `project-b`, with one conversation where Claude builds, and
+/// a conversation of the project `missing`, whose folder is never created.
+fn seed_other_projects(store: &mut Store, root: &std::path::Path) -> Result<()> {
+    let missing = root.canonicalize()?.join("missing");
+    seed_conversation(
+        store,
+        &missing.to_string_lossy(),
+        "Fix the build on Linux",
+        Builder::Me,
+        &["The build fails on Linux with a linker error."],
+    )?;
+    let project_b = root.join("project-b");
+    fs::create_dir_all(project_b.join("src"))?;
+    fs::write(project_b.join("Cargo.toml"), CARGO_TOML)?;
+    fs::write(project_b.join("src/main.rs"), MAIN_RS)?;
+    let project_b = Project::open(&project_b)?;
+    seed_conversation(
+        store,
+        project_b.key(),
+        "Add a README",
+        Builder::Claude,
+        &[
+            "Add a README that says how to run the CLI.",
+            "I added README.md with the build and run commands.",
+        ],
+    )?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let root = std::env::args_os()
         .nth(1)
@@ -322,6 +378,8 @@ fn main() -> Result<()> {
 
     let project = Project::open(&project_path)?;
     let mut store = Store::open(&state_path)?;
+    // First, so the seed project is the newest and the sidebar lists it at the top.
+    seed_other_projects(&mut store, &root)?;
     let mut task = store.create_chat_task(project.key())?;
     let plan = Plan {
         goal: "Print results as JSON when --json is set".into(),
@@ -453,6 +511,18 @@ fn main() -> Result<()> {
         ItemKind::Changes { change_set: set.id },
     ] {
         store.append_chat_item(&takeover.id, &kind)?;
+    }
+    // With these the project has ten conversations: the sidebar shows the newest eight, the
+    // selected guided build after them, and "Show all (10)".
+    for (title, question) in [
+        ("Rename the binary", "Rename the binary to greet."),
+        ("Add a --version flag", "Add a --version flag."),
+        (
+            "Explain the clap derive",
+            "How does the clap derive read Args?",
+        ),
+    ] {
+        seed_conversation(&mut store, project.key(), title, Builder::Me, &[question])?;
     }
     // Creating a task selects it; the guided build stays the one Tandem opens with.
     store.select_chat_task(project.key(), &build.id)?;

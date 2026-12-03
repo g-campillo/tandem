@@ -415,7 +415,9 @@ impl ConversationView {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .child(self.chat_header(state.as_deref(), cx));
+            .when(self.shows_header(), |panel| {
+                panel.child(self.chat_header(state.as_deref(), cx))
+            });
         match state {
             Some(state) => {
                 // The project's branch is how the view knows the project is in git.
@@ -442,6 +444,7 @@ impl ConversationView {
                     .children(tabs)
                     .children(notice)
                     .child(content)
+                    .children(self.builder_choice(&state, cx))
                     .child(self.chat_composer(&state, bar, window, cx))
             }
             None => panel.child(

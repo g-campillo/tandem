@@ -3,7 +3,7 @@
 //! the same conversation in its chat pane). It owns the window's one conversation view and
 //! creates a project's Workspace only when its Code view first shows.
 
-use crate::appearance::{PANEL_INSET, glass_panel, palette, ui_fonts};
+use crate::appearance::ui_fonts;
 use crate::conversations::conversations;
 use crate::routing;
 use crate::workspace::commands::shortcut;
@@ -19,12 +19,18 @@ use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tandem_claude::Command;
+use tandem_core::sidebar::SidebarProject;
 use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
 use tandem_core::{Project, Store};
+
+// The Agents view's render helpers and pure logic, in a file of their own beside this one.
+// As a module of the Shell, they reach its fields.
+#[path = "agents_view.rs"]
+mod agents_view;
 
 actions!(tandem, [ShowAgents, ShowCode, ToggleView]);
 
@@ -61,6 +67,16 @@ pub(crate) struct Shell {
     workspaces: HashMap<String, Entity<Workspace>>,
     /// The Code view with no project selected.
     welcome: Option<Entity<Workspace>>,
+    /// The Agents view's sidebar: the projects and their conversations, newest first.
+    sidebar: Vec<SidebarProject>,
+    /// The projects, by key, whose sidebar list shows every conversation. Kept in memory
+    /// only.
+    expanded: HashSet<String>,
+    /// The dot of each conversation at its last state change, so the sidebar is drawn
+    /// again only when one changes.
+    dots: HashMap<String, Option<agents_view::Dot>>,
+    /// The projects opened last, for the Agents view with no conversation selected.
+    recent: Vec<String>,
     /// The window background last set, so it is set only when it changes.
     look_background: Option<WindowBackgroundAppearance>,
     _subscriptions: Vec<Subscription>,
@@ -83,6 +99,7 @@ impl Shell {
         let subscriptions = vec![
             crate::appearance::install(window, cx),
             cx.subscribe_in(&conversation, window, Self::on_conversation_request),
+            cx.subscribe(&conversations(cx), Self::on_conversation_event),
             cx.observe_global_in::<SharedLook>(window, |this, window, cx| {
                 this.apply_look(window, cx)
             }),
@@ -106,9 +123,14 @@ impl Shell {
             conversation,
             workspaces: HashMap::new(),
             welcome: None,
+            sidebar: Vec::new(),
+            expanded: HashSet::new(),
+            dots: HashMap::new(),
+            recent: Vec::new(),
             look_background: None,
             _subscriptions: subscriptions,
         };
+        shell.load_sidebar(cx);
         shell.apply_look(window, cx);
         // The saved fonts, before a Workspace exists to set them.
         let fonts = Fonts::resolve(
@@ -302,30 +324,34 @@ impl Shell {
     }
 
     /// The Workspace the Code view shows: the editor of the selected project, made the first
-    /// time it is asked for, or the welcome view with no project selected.
+    /// time it is asked for, or the welcome view with no project selected. A project whose
+    /// folder is gone gets none: the Code view says so instead.
     pub fn current_workspace(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<Workspace> {
+    ) -> Option<Entity<Workspace>> {
         let Some(project) = self
             .selected
             .as_ref()
             .map(|selected| selected.project.clone())
         else {
             if let Some(welcome) = &self.welcome {
-                return welcome.clone();
+                return Some(welcome.clone());
             }
             let welcome = self.new_workspace(None, window, cx);
             self.welcome = Some(welcome.clone());
-            return welcome;
+            return Some(welcome);
         };
         if let Some(workspace) = self.workspaces.get(&project) {
-            return workspace.clone();
+            return Some(workspace.clone());
+        }
+        if agents_view::folder_missing(&project) {
+            return None;
         }
         let workspace = self.new_workspace(Some(PathBuf::from(&project)), window, cx);
         self.workspaces.insert(project, workspace.clone());
-        workspace
+        Some(workspace)
     }
 
     /// The Workspace that the Code view shows, while the window shows the Code view. The
@@ -335,7 +361,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Workspace>> {
-        (self.view == ViewKind::Code).then(|| self.current_workspace(window, cx))
+        if self.view != ViewKind::Code {
+            return None;
+        }
+        self.current_workspace(window, cx)
     }
 
     /// A Workspace for the project at `root`, or the welcome view, showing the window's
@@ -437,8 +466,9 @@ impl Shell {
     fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.view {
             ViewKind::Code => {
-                let workspace = self.current_workspace(window, cx);
-                workspace.update(cx, |workspace, cx| workspace.focus_chat(window, cx));
+                if let Some(workspace) = self.current_workspace(window, cx) {
+                    workspace.update(cx, |workspace, cx| workspace.focus_chat(window, cx));
+                }
             }
             ViewKind::Agents => self.conversation.update(cx, |conversation, cx| {
                 conversation.focus_composer(window, cx)
@@ -606,42 +636,10 @@ impl Shell {
         if self.view != ViewKind::Code {
             self.set_view(ViewKind::Code, window, cx);
         }
-        let workspace = self.current_workspace(window, cx);
-        workspace.update(cx, |workspace, cx| workspace.when_loaded(then, window, cx));
-    }
-
-    /// The Agents view: the title bar with the view switch, and the conversation centred
-    /// under it.
-    fn agents_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx.theme().mode);
-        let title_bar = TitleBar::new()
-            .bg(Hsla::transparent_black())
-            .border_color(Hsla::transparent_black())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_flex()
-                    .items_center()
-                    .child(view_switch(ViewKind::Agents)),
-            );
-        div()
-            .v_flex()
-            .size_full()
-            .bg(p.chrome())
-            .text_color(p.foreground)
-            .child(title_bar)
-            .child(
-                div()
-                    .v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .px(px(PANEL_INSET))
-                    .pb(px(PANEL_INSET))
-                    .child(glass_panel(cx).flex_1().child(self.conversation.clone())),
-            )
-            .into_any_element()
+        // A project whose folder is gone has no editor; the Code view says so.
+        if let Some(workspace) = self.current_workspace(window, cx) {
+            workspace.update(cx, |workspace, cx| workspace.when_loaded(then, window, cx));
+        }
     }
 }
 
@@ -651,10 +649,14 @@ impl Render for Shell {
             ViewKind::Code => self.shown_workspace(),
             ViewKind::Agents => None,
         };
-        let content = match workspace {
+        let content = match (workspace, self.view, &self.selected) {
             // The Workspace draws its own title bar, panes and status bar.
-            Some(workspace) => workspace.into_any_element(),
-            None => self.agents_view(cx),
+            (Some(workspace), _, _) => workspace.into_any_element(),
+            // Only a project whose folder is gone has no editor in the Code view.
+            (None, ViewKind::Code, Some(selected)) => {
+                self.missing_folder_view(&selected.project, cx)
+            }
+            (None, _, _) => self.agents_view(cx),
         };
         div()
             .id("shell")
@@ -732,16 +734,18 @@ fn toggled(view: ViewKind) -> ViewKind {
     }
 }
 
+/// The name of the project at `root`: its folder's name, or the root itself.
+fn project_name(root: &str) -> String {
+    Path::new(root).file_name().map_or_else(
+        || root.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 /// The window's title: "<project name> — Tandem", or "Tandem" with no project.
 fn window_title(project: Option<&str>) -> String {
     match project {
-        Some(root) => {
-            let name = Path::new(root).file_name().map_or_else(
-                || root.to_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            format!("{name} — Tandem")
-        }
+        Some(root) => format!("{} — Tandem", project_name(root)),
         None => "Tandem".to_owned(),
     }
 }

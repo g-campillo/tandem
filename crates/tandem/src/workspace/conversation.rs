@@ -3,19 +3,24 @@
 use super::chat_logic::{ChatTab, CodeHover, TabMemory, host_branch_replaces, tab_memory_after};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
+use super::fonts::FaceStyle as _;
 use super::usage_rings::UsageRings;
 use super::*;
+use crate::appearance::{interface_text, navigation_button, palette, solid_section, ui_fonts};
 use crate::conversations::{
     ConversationActivity, ConversationEvent, ConversationLink, conversations,
 };
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use std::cell::RefCell;
 use std::path::Path;
 use tandem_claude::gate::HANDOVER_RUNNING;
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
 use tandem_claude::{ChatState, TakeoverRequest};
-use tandem_core::chat::{Mode, Phase};
+use tandem_core::chat::{Builder, Mode, Phase};
 
 /// The message box starts one line tall and grows with its text, wrapped lines included,
 /// up to this many lines; a longer message scrolls inside the box.
@@ -24,6 +29,22 @@ const COMPOSER_MAX_LINES: usize = 8;
 /// The message column of the Agents view is at most this wide, so lines stay readable in a
 /// wide window.
 const CENTERED_WIDTH: f32 = 760.;
+
+/// The choices of the Who builds card: the builder, its icon, its name and what it means.
+const BUILDER_CHOICES: [(Builder, Lucide, &str, &str); 2] = [
+    (
+        Builder::Claude,
+        Lucide::Bot,
+        "Claude builds",
+        "Claude does the work and edits the files directly.",
+    ),
+    (
+        Builder::Me,
+        Lucide::Hammer,
+        "I build",
+        "Claude guides you step by step; you write the code.",
+    ),
+];
 
 /// One conversation's transcript, cards and composer. The Agents view shows it centred;
 /// the Code view shows it in its chat pane. Anything that needs the editor is asked of the
@@ -249,6 +270,96 @@ impl ConversationView {
         }
     }
 
+    /// Whether the view shows its header, with the task menu and Settings: only in the Code
+    /// view's chat pane. In the Agents view the sidebar lists the conversations.
+    pub(super) fn shows_header(&self) -> bool {
+        self.layout == ConversationLayout::Pane
+    }
+
+    /// The card above the composer of a new conversation: who builds, Claude or the user.
+    /// The conversation's builder is selected; a click chooses one.
+    pub(super) fn builder_choice(
+        &self,
+        state: &ChatState,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !shows_builder_choice(state) {
+            return None;
+        }
+        let builder = state
+            .task
+            .as_ref()
+            .map_or(state.prefs.last_builder, |task| task.builder);
+        let p = palette(cx.theme().mode);
+        let choices = BUILDER_CHOICES.map(|(choice, icon, title, description)| {
+            let selected = choice == builder;
+            let id = match choice {
+                Builder::Claude => "builder-claude",
+                Builder::Me => "builder-me",
+            };
+            navigation_button(Button::new(id), selected, cx)
+                .h_auto()
+                .flex_1()
+                .min_w(px(180.))
+                .p_3()
+                .border_1()
+                .border_color(if selected { p.accent } else { p.border })
+                .accessibility_label(title)
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .font_semibold()
+                                .child(Icon::new(icon).small())
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(p.secondary_foreground)
+                                .child(description),
+                        ),
+                )
+                // The toolkit centres a button's content, so the rest of it goes after.
+                .child(div().flex_1())
+                .on_click(cx.listener(move |this, _, _, _| this.send(Command::SetBuilder(choice))))
+        });
+        let card = solid_section(div(), cx)
+            // Controls, so in the interface font rather than the chat's.
+            .face(&ui_fonts(cx).interface)
+            .v_flex()
+            .gap_2()
+            .min_w_0()
+            .p_3()
+            .border_1()
+            .child(interface_text(1., cx).font_semibold().child("Who builds?"))
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .min_w_0()
+                    .children(choices),
+            );
+        Some(
+            div()
+                .flex_shrink_0()
+                .min_w_0()
+                .px_2()
+                .pb_2()
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
     /// Puts the keyboard focus in the composer.
     pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
@@ -421,6 +532,12 @@ impl ConversationView {
     }
 }
 
+/// Whether a conversation asks who builds in it: it is new, with no message yet and no turn
+/// running.
+fn shows_builder_choice(state: &ChatState) -> bool {
+    state.task.is_some() && state.items.is_empty() && state.turn.is_none()
+}
+
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.chat_panel(window, cx);
@@ -444,5 +561,45 @@ impl Render for ConversationView {
                 )
                 .into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shows_builder_choice;
+    use tandem_claude::{ChatState, TurnKind};
+    use tandem_core::chat::{ChatItem, ChatTask, ItemKind};
+
+    /// A conversation that has just started: a task with no messages.
+    fn new_conversation() -> ChatState {
+        let mut state = ChatState::starting();
+        state.task = Some(ChatTask::new("/project"));
+        state
+    }
+
+    #[test]
+    fn a_new_conversation_asks_who_builds() {
+        assert!(shows_builder_choice(&new_conversation()));
+    }
+
+    #[test]
+    fn a_conversation_with_a_message_or_a_running_turn_does_not_ask_who_builds() {
+        let mut state = new_conversation();
+        state.items.push(ChatItem {
+            id: 1,
+            created_at_ms: 1,
+            kind: ItemKind::User {
+                text: "Add a README".into(),
+            },
+        });
+        assert!(!shows_builder_choice(&state));
+        let mut state = new_conversation();
+        state.turn = Some(TurnKind::Agent);
+        assert!(!shows_builder_choice(&state));
+    }
+
+    #[test]
+    fn no_question_shows_before_the_conversation_has_loaded() {
+        assert!(!shows_builder_choice(&ChatState::starting()));
     }
 }
