@@ -17,7 +17,7 @@ use tandem_claude::{
     ChatState, Command, Companion, CompanionConfig, CompanionLink, Connection, Signal, TurnGate,
 };
 use tandem_core::Store;
-use tandem_core::chat::{ChangeSet, ChatPrefs, Decision, TaskSummary};
+use tandem_core::chat::{ChangeSet, ChatPrefs, Decision, NEW_TASK_TITLE, TaskSummary};
 
 /// How long a conversation that no view shows stays idle before its helper closes.
 pub const IDLE_CLOSE: Duration = Duration::from_secs(60);
@@ -44,6 +44,9 @@ pub struct Conversations {
     hosts: HashMap<String, WeakEntity<Workspace>>,
     /// The preferences last seen, so a change in one conversation reaches the others.
     prefs: Option<ChatPrefs>,
+    /// The tasks of each project, by project key, newest first, as the task menu lists
+    /// them.
+    summaries: HashMap<String, Vec<TaskSummary>>,
     _sweep: Task<()>,
 }
 
@@ -64,6 +67,9 @@ struct Live {
     /// The decided files of each change set at the last state change, so a Keep or Undo
     /// (which can restore or remove files) is noticed.
     decided: Vec<(String, usize)>,
+    /// The project's tasks as this conversation listed them at the last state change, so a
+    /// new task, a new title or a new phase is noticed.
+    tasks: Vec<TaskSummary>,
 }
 
 /// What the registry tells the views.
@@ -72,14 +78,26 @@ pub enum ConversationEvent {
     Changed { task: String, project: String },
     /// Claude, or a Keep or Undo, may have changed files of `project`.
     FilesChanged { project: String },
+    /// The tasks of `project` changed: one was added, or its title or phase changed.
+    TasksChanged { project: String },
 }
 
 impl EventEmitter<ConversationEvent> for Conversations {}
 
+/// What Claude does in a conversation now, as the task menu shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConversationActivity {
+    /// A turn runs.
+    pub running: bool,
+    /// A permission card waits for the user.
+    pub waiting: bool,
+}
+
 /// A view's hold on a conversation: while one exists, the conversation is not suspended.
 pub struct ConversationLink {
-    /// The task the view asked for. The task menu can switch the companion to another task;
-    /// the registry's events then go on naming this task until the next `show`.
+    /// The task the view asked for. `Command::SelectTask` or `Command::NewTask` can switch
+    /// the companion to another task; the registry's events then go on naming this task
+    /// until the next `show`.
     pub task: String,
     /// The project key.
     pub project: String,
@@ -137,6 +155,7 @@ impl Conversations {
             recovered: HashSet::new(),
             hosts: HashMap::new(),
             prefs: None,
+            summaries: HashMap::new(),
             _sweep: sweep,
         }
     }
@@ -147,6 +166,9 @@ impl Conversations {
     pub fn show(&mut self, project: &Path, task: &str, cx: &mut Context<Self>) -> ConversationLink {
         let key = project_key(project);
         settle_keys(&mut self.live, &key);
+        if !self.summaries.contains_key(&key) {
+            self.refresh_summaries(&key, cx);
+        }
         if !self.live.contains_key(task) {
             let (companion, signals) = Companion::start(CompanionConfig {
                 project: project.to_path_buf(),
@@ -208,11 +230,75 @@ impl Conversations {
         if let Some(id) = pick_initial(selected.as_deref(), &tasks) {
             return Ok(id);
         }
-        let builder = store.chat_prefs()?.last_builder;
-        let mut task = store.create_chat_task(&key)?;
-        task.builder = builder;
-        store.save_chat_task(&task)?;
-        Ok(task.id)
+        new_task(&mut store, &key)
+    }
+
+    /// Starts a new conversation in the project at `project` and returns its task: the
+    /// newest task that has no items, runs nothing and no view shows
+    /// (`reusable_new_task`), else a new task that starts with the last builder chosen.
+    pub fn create(&mut self, project: &Path, cx: &mut Context<Self>) -> Result<String> {
+        let key = project_key(project);
+        settle_keys(&mut self.live, &key);
+        let id = {
+            let mut store = self
+                .store
+                .lock()
+                .map_err(|_| anyhow!("Recovery store unavailable"))?;
+            let mut candidates = Vec::new();
+            for summary in store.chat_tasks(&key)? {
+                // The first message names a task, so only a task that still has the new
+                // task's title can be empty. This reads the items of no other task.
+                if summary.title != NEW_TASK_TITLE {
+                    continue;
+                }
+                let items = store.chat_items(&summary.id)?.len();
+                let in_use = self.live.get(&summary.id).is_some_and(|live| {
+                    let facts = live.facts();
+                    facts.viewers > 0 || facts.busy()
+                });
+                candidates.push((summary, items, in_use));
+            }
+            match reusable_new_task(&candidates) {
+                Some(id) => id,
+                None => new_task(&mut store, &key)?,
+            }
+        };
+        self.refresh_summaries(&key, cx);
+        Ok(id)
+    }
+
+    /// The tasks of `project`, newest first, as the task menu lists them.
+    pub fn summaries(&self, project: &str) -> Vec<TaskSummary> {
+        self.summaries.get(project).cloned().unwrap_or_default()
+    }
+
+    /// Reads the tasks of `project` again and tells the views. After a failure the task
+    /// menu keeps the tasks it lists.
+    fn refresh_summaries(&mut self, project: &str, cx: &mut Context<Self>) {
+        let tasks = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.chat_tasks(project).ok());
+        if let Some(tasks) = tasks {
+            self.summaries.insert(project.to_owned(), tasks);
+            cx.emit(ConversationEvent::TasksChanged {
+                project: project.to_owned(),
+            });
+        }
+    }
+
+    /// What Claude does in conversation `task` now; nothing when it is not live.
+    pub fn activity(&self, task: &str) -> ConversationActivity {
+        self.live
+            .get(task)
+            .map_or_else(ConversationActivity::default, |live| {
+                let state = live.companion.state();
+                ConversationActivity {
+                    running: state.turn.is_some(),
+                    waiting: state.pending_permission.is_some(),
+                }
+            })
     }
 
     /// Makes `host` the editor that answers the questions of `project`'s conversations.
@@ -249,6 +335,14 @@ impl Conversations {
             .count()
     }
 
+    /// The number of conversations of every project that run a turn.
+    pub fn running_count(&self) -> usize {
+        self.live
+            .values()
+            .filter(|live| live.companion.state().turn.is_some())
+            .count()
+    }
+
     fn on_signal(&mut self, serial: u64, signal: Signal, cx: &mut Context<Self>) {
         let Some((task, live)) = self.live.iter_mut().find(|(_, live)| live.serial == serial)
         else {
@@ -262,13 +356,22 @@ impl Conversations {
                 let running = state.turn.is_some();
                 let decided = decided_files(&state.change_sets);
                 let files = files_changed(live.was_running, running, &live.decided, &decided);
+                let tasks = live.tasks != state.tasks;
                 live.was_running = running;
                 live.decided = decided;
+                if tasks {
+                    live.tasks = state.tasks.clone();
+                }
                 let project = live.project.clone();
                 if files {
                     cx.emit(ConversationEvent::FilesChanged {
                         project: project.clone(),
                     });
+                }
+                if tasks {
+                    // The lists of the project's other conversations can be older: read
+                    // the store.
+                    self.refresh_summaries(&project, cx);
                 }
                 if self.prefs.as_ref() != Some(&state.prefs) {
                     self.prefs = Some(state.prefs.clone());
@@ -320,6 +423,7 @@ impl Live {
             idle_since: None,
             was_running: false,
             decided: Vec::new(),
+            tasks: Vec::new(),
         }
     }
 
@@ -340,10 +444,9 @@ impl Live {
     }
 }
 
-/// Files each live conversation of `project` under the task its companion serves now. The
-/// task menu can switch a companion to another task (`Command::SelectTask`,
-/// `Command::NewTask`), and the registry then still has it under the task it was shown
-/// with. When two companions serve one task, the one that `holds_more` stays and the other
+/// Files each live conversation of `project` under the task its companion serves now. A
+/// `Command::SelectTask` or `Command::NewTask` can switch a companion to another task,
+/// and the registry then still has it under the task it was shown with. When two companions serve one task, the one that `holds_more` stays and the other
 /// is dropped, which shuts it down.
 fn settle_keys(live: &mut HashMap<String, Live>, project: &str) {
     let moved: Vec<(String, String)> = live
@@ -400,6 +503,26 @@ impl IdleFacts {
     pub fn busy(self) -> bool {
         self.running || self.waiting || self.preparing
     }
+}
+
+/// Creates a task in `project` that starts with the last builder chosen, and returns its id.
+fn new_task(store: &mut Store, project: &str) -> Result<String> {
+    let builder = store.chat_prefs()?.last_builder;
+    let mut task = store.create_chat_task(project)?;
+    task.builder = builder;
+    store.save_chat_task(&task)?;
+    Ok(task.id)
+}
+
+/// The task that a new conversation reuses: the newest of `tasks` (newest first, each with
+/// its number of items and whether it is in use) that has no items and is not in use. In
+/// use means that a view shows it, a turn runs, a permission card waits or a takeover is
+/// being prepared.
+pub fn reusable_new_task(tasks: &[(TaskSummary, usize, bool)]) -> Option<String> {
+    tasks
+        .iter()
+        .find(|(_, items, in_use)| *items == 0 && !in_use)
+        .map(|(task, ..)| task.id.clone())
 }
 
 /// The task to open first: `selected` when `tasks` lists it, else the newest (`tasks` is
@@ -487,6 +610,30 @@ mod tests {
     fn pick_initial_gives_nothing_for_a_project_without_tasks() {
         assert_eq!(pick_initial(Some("gone"), &[]), None);
         assert_eq!(pick_initial(None, &[]), None);
+    }
+
+    /// A task for `reusable_new_task`: its number of items, and whether it is in use.
+    fn candidate(id: &str, items: usize, in_use: bool) -> (TaskSummary, usize, bool) {
+        (summary(id), items, in_use)
+    }
+
+    #[test]
+    fn a_new_conversation_reuses_the_newest_empty_task_that_nothing_uses() {
+        let tasks = [
+            candidate("full", 3, false),
+            candidate("in use", 0, true),
+            candidate("newer", 0, false),
+            candidate("older", 0, false),
+        ];
+        assert_eq!(reusable_new_task(&tasks).as_deref(), Some("newer"));
+    }
+
+    #[test]
+    fn a_new_conversation_reuses_no_task_when_every_empty_one_is_in_use_or_none_is_empty() {
+        let in_use = [candidate("in use", 0, true), candidate("full", 2, false)];
+        assert_eq!(reusable_new_task(&in_use), None);
+        assert_eq!(reusable_new_task(&[candidate("full", 1, false)]), None);
+        assert_eq!(reusable_new_task(&[]), None);
     }
 
     #[test]

@@ -140,7 +140,7 @@ fn main() -> Result<()> {
                 ]),
                 Menu::new("Chat").items([
                     MenuItem::action("Focus Chat", FocusChat),
-                    MenuItem::action("New Task", NewTask),
+                    MenuItem::action("New Conversation", NewTask),
                     MenuItem::action("Stop Claude", StopClaude),
                     MenuItem::action("Check My Work", CheckMyWork),
                 ]),

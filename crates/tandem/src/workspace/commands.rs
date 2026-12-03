@@ -508,7 +508,7 @@ fn chat() -> Vec<CommandSpec> {
     use MenuId::Chat;
     vec![
         spec::<FocusChat>("Focus Chat", Chat, "⌘L", &[], Global).existing(),
-        spec::<NewTask>("New Task", Chat, "", &[], Global).existing(),
+        spec::<NewTask>("New Conversation", Chat, "", &[], Global).existing(),
         spec::<StopClaude>("Stop Claude", Chat, "⌘.", &[], Global).existing(),
         spec::<CheckMyWork>("Check My Work", Chat, "⌥⌘C", &[], Global).existing(),
     ]
@@ -1201,7 +1201,7 @@ mod tests {
     fn shortcut_finds_a_command_by_its_title() {
         assert_eq!(shortcut("Quick Open"), "⌘P");
         assert_eq!(shortcut("Toggle Panel"), "⌘J");
-        assert_eq!(shortcut("New Task"), "");
+        assert_eq!(shortcut("New Conversation"), "");
         assert_eq!(shortcut("No Such Command"), "");
     }
 

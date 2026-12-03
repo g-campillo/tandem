@@ -7,9 +7,12 @@ use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
 use super::usage_rings::UsageRings;
 use super::*;
-use crate::conversations::{ConversationEvent, ConversationLink, conversations};
+use crate::conversations::{
+    ConversationActivity, ConversationEvent, ConversationLink, conversations,
+};
 use gpui_kit::component::input::TextareaState;
 use std::cell::RefCell;
+use tandem_claude::gate::{HANDOVER_RUNNING, HANDOVER_WAITS};
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
 use tandem_claude::{BufferText, ChatState, HostAnswer, HostAsk, HostQuestion, TakeoverRequest};
 use tandem_core::chat::{Mode, Phase};
@@ -41,6 +44,10 @@ pub(super) struct ChatUi {
     pub takeover_here: bool,
     /// A turn runs in a conversation of the open project.
     pub running_here: bool,
+    /// What Claude did in each conversation of the open project at its last state change,
+    /// so the task menu is drawn again when that changes in a conversation the pane does
+    /// not show.
+    pub listed_activity: HashMap<String, ConversationActivity>,
     pub composer: Entity<TextareaState>,
     pub scroll: ScrollHandle,
     /// The task shown at the last state change, so another task opens at its latest
@@ -114,6 +121,7 @@ impl ChatUi {
             link: None,
             takeover_here: false,
             running_here: false,
+            listed_activity: HashMap::new(),
             composer,
             scroll: ScrollHandle::default(),
             shown_task: None,
@@ -139,10 +147,6 @@ impl ChatUi {
 impl Workspace {
     pub(super) fn chat_state(&self) -> Option<Arc<ChatState>> {
         self.chat.link.as_ref().map(ConversationLink::state)
-    }
-
-    pub(super) fn chat_turn_running(&self) -> bool {
-        self.chat_state().is_some_and(|state| state.turn.is_some())
     }
 
     /// Whether Claude is editing the project's files in any of its conversations, so the
@@ -245,6 +249,22 @@ impl Workspace {
         self.shown_conversation_changed(cx);
     }
 
+    /// "New conversation": shows the open project's newest empty conversation that nothing
+    /// else uses, else a new one.
+    pub(super) fn new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return;
+        };
+        match conversations(cx).update(cx, |registry, cx| registry.create(&root, cx)) {
+            Ok(task) => self.show_conversation(task, window, cx),
+            Err(error) => self.message(
+                format!("Could not start a conversation: {error:#}"),
+                true,
+                cx,
+            ),
+        }
+    }
+
     /// Lets go of the shown conversation and forgets what the pane noted about it.
     fn reset_chat(&mut self, cx: &mut Context<Self>) {
         // Dropping the link lets the registry close the conversation once it is idle.
@@ -286,14 +306,20 @@ impl Workspace {
                     .link
                     .as_ref()
                     .is_some_and(|link| link.task == *task && link.project == *project);
+                let activity = conversations(cx).read(cx).activity(task);
+                let listed = self.chat.listed_activity.insert(task.clone(), activity);
                 if shown {
                     self.shown_conversation_changed(cx);
+                } else if listed.unwrap_or_default() != activity {
+                    cx.notify();
                 }
             }
             ConversationEvent::FilesChanged { project } if *project == key => {
                 // Reload open buffers and rescan the tree.
                 self.disk_events.store(true, Ordering::Relaxed);
             }
+            // The task menu lists them.
+            ConversationEvent::TasksChanged { project } if *project == key => cx.notify(),
             _ => {}
         }
     }
@@ -404,6 +430,12 @@ impl Workspace {
         if view::composer_mode(&state, text.trim().is_empty()) != ComposerMode::Send {
             return;
         }
+        if self.chat.takeover_here && !view::takeover_running(&state) {
+            // Another conversation of the project takes over. The controller refuses too;
+            // here the message stays in the composer.
+            self.message(HANDOVER_RUNNING, true, cx);
+            return;
+        }
         let building_the_rest = state
             .task
             .as_ref()
@@ -444,6 +476,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.chat.pending.is_some() {
+            return;
+        }
+        let others_run = self.chat.link.as_ref().is_some_and(|link| {
+            conversations(cx)
+                .read(cx)
+                .running_in(&link.project, Some(&link.task))
+                > 0
+        });
+        if others_run {
+            // The controller refuses too; here no file is saved for nothing.
+            self.message(HANDOVER_WAITS, true, cx);
             return;
         }
         let Some(saved) = self.save_for_takeover(window, cx) else {

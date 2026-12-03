@@ -15,6 +15,7 @@ use crate::appearance::{
     Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, navigation_button,
     palette, panel_error, path_button, solid_section, truncating_button,
 };
+use crate::conversations::conversations;
 use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
@@ -33,12 +34,13 @@ use tandem_claude::view::{
 };
 use tandem_claude::{ChatState, TakeoverRequest};
 use tandem_core::chat::{
-    ChangeKind, ChatItem, CheckResult, DEFAULT_MODEL, Decision, Finding, Guidance, HelpLevel,
-    ItemKind, Plan, StepKind,
+    Builder, ChangeKind, ChatItem, CheckResult, DEFAULT_MODEL, Decision, Finding, Guidance,
+    HelpLevel, ItemKind, Plan, StepKind,
 };
 
 const NO_PROJECT: &str = "Open a folder to start a task with Claude.";
 const IGNORED_NOT_TRACKED: &str = "Files in ignored folders (like target/ or node_modules/) aren't tracked, so Undo can't restore them.";
+const WHO_BUILDS: &str = "Claude builds: Claude edits the project's files directly. Me: you write the code with Claude's guidance.";
 
 /// A menu item handler that sends `command` to the companion.
 fn on_command(
@@ -48,6 +50,17 @@ fn on_command(
     let weak = weak.clone();
     move |_, _, cx| {
         let _ = weak.update(cx, |view, _| view.chat_command(command.clone()));
+    }
+}
+
+/// A menu item handler that calls `action` on the workspace.
+fn on_workspace(
+    weak: &WeakEntity<Workspace>,
+    action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let weak = weak.clone();
+    move |_, window, cx| {
+        let _ = weak.update(cx, |view, cx| action(view, window, cx));
     }
 }
 
@@ -514,9 +527,9 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The active task's title, with a menu to start a task or switch to another.
+    /// The shown conversation's title, with a menu to start a conversation or show another
+    /// of the project's. Each row says whether Claude works or waits for you there.
     fn task_menu(&self, state: &ChatState, cx: &mut Context<Self>) -> AnyElement {
-        let busy = state.turn.is_some();
         let active = state.task.as_ref().map(|task| task.id.clone());
         let title = state
             .task
@@ -528,17 +541,29 @@ impl Workspace {
                 .as_ref()
                 .map(|task| (task.title.as_str(), task.phase, task.closed)),
         );
-        let tasks: Vec<(String, String, bool)> = state
-            .tasks
-            .iter()
-            .map(|task| {
-                (
-                    task.id.clone(),
-                    task_menu_label(&task.title, task.phase, task.closed),
-                    active.as_deref() == Some(task.id.as_str()),
-                )
-            })
-            .collect();
+        let can_create = self.project.is_some();
+        let tasks: Vec<(String, String, bool)> = {
+            let registry = conversations(cx);
+            let registry = registry.read(cx);
+            self.project
+                .as_ref()
+                .map(|project| registry.summaries(project.key()))
+                .unwrap_or_default()
+                .iter()
+                .map(|task| {
+                    (
+                        task.id.clone(),
+                        task_menu_label(
+                            &task.title,
+                            task.phase,
+                            task.closed,
+                            registry.activity(&task.id),
+                        ),
+                        active.as_deref() == Some(task.id.as_str()),
+                    )
+                })
+                .collect()
+        };
         let weak = cx.entity().downgrade();
         // The default variant's border and fill and the caret make it read as a button
         // that opens a menu, not as text.
@@ -548,18 +573,25 @@ impl Workspace {
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu
                     .item(
-                        PopupMenuItem::new("New task")
-                            .disabled(busy)
-                            .on_click(on_command(&weak, Command::NewTask)),
+                        PopupMenuItem::new("New conversation")
+                            .disabled(!can_create)
+                            .on_click(on_workspace(&weak, |view, window, cx| {
+                                view.new_conversation(window, cx)
+                            })),
                     )
                     .separator();
                 tasks.iter().fold(menu, |menu, (id, label, active)| {
-                    menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(*active)
-                            .disabled(busy)
-                            .on_click(on_command(&weak, Command::SelectTask(id.clone()))),
-                    )
+                    let row = PopupMenuItem::new(label.clone()).checked(*active);
+                    // The shown conversation stays as it is.
+                    let row = if *active {
+                        row
+                    } else {
+                        let id = id.clone();
+                        row.on_click(on_workspace(&weak, move |view, window, cx| {
+                            view.show_conversation(id.clone(), window, cx)
+                        }))
+                    };
+                    menu.item(row)
                 })
             });
         // The menu puts the button in a box as wide as the whole title. This box may
@@ -1792,6 +1824,7 @@ impl Workspace {
                         state,
                         &weak,
                     ))
+                    .child(builder_menu(state, &weak, cx))
                     .child(
                         // Pushed to the right, and onto a row of its own when narrow.
                         div()
@@ -1866,6 +1899,38 @@ fn model_menu(state: &ChatState, weak: &WeakEntity<Workspace>, cx: &App) -> AnyE
             })
         })
         .into_any_element()
+}
+
+/// The Who builds picker: Claude, who edits the project's files directly, or Me, the guided
+/// flow.
+fn builder_menu(state: &ChatState, weak: &WeakEntity<Workspace>, cx: &App) -> AnyElement {
+    let builder = state
+        .task
+        .as_ref()
+        .map_or(state.prefs.last_builder, |task| task.builder);
+    let icon = match builder {
+        Builder::Claude => Lucide::Bot,
+        Builder::Me => Lucide::Hammer,
+    };
+    let weak = weak.clone();
+    compact_button(
+        Button::new("chat-builder").icon(icon),
+        format!("Who builds: {}", builder.label()),
+        cx,
+    )
+    .ghost()
+    .accessibility_label("Who builds")
+    .tooltip(WHO_BUILDS)
+    .dropdown_menu(move |menu, _, _| {
+        Builder::ALL.iter().fold(menu, |menu, choice| {
+            menu.item(
+                PopupMenuItem::new(choice.label())
+                    .checked(*choice == builder)
+                    .on_click(on_command(&weak, Command::SetBuilder(*choice))),
+            )
+        })
+    })
+    .into_any_element()
 }
 
 /// The effort picker for the selected model: Default plus each effort level it offers.

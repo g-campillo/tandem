@@ -24,7 +24,7 @@ mod tools;
 mod usage_rings;
 mod view;
 use chat::ChatUi;
-use chat_logic::{BottomTab, PanelFocus, next_bottom, panel_focus};
+use chat_logic::{BottomTab, PanelFocus, next_bottom, panel_focus, still_working_on_close};
 use look::LookUi;
 use panes::PaneUi;
 pub use panes::SwapPanes;
@@ -164,9 +164,7 @@ pub fn install_actions(cx: &mut App, window: AnyWindowHandle, view: WeakEntity<W
     route::<Symbols>(cx, window, view.clone(), |v, w, c| {
         v.language_action("textDocument/documentSymbol", w, c)
     });
-    route::<NewTask>(cx, window, view.clone(), |v, _, _| {
-        v.chat_command(Command::NewTask)
-    });
+    route::<NewTask>(cx, window, view.clone(), |v, w, c| v.new_conversation(w, c));
     route::<StopClaude>(cx, window, view.clone(), |v, _, _| {
         v.chat_command(Command::Stop)
     });
@@ -428,12 +426,11 @@ impl Workspace {
         Ok(())
     }
     pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.chat_turn_running() {
-            self.message(
-                "Claude is still working. Stop it (⌘.) before closing.",
-                true,
-                cx,
-            );
+        let running = crate::conversations::conversations(cx)
+            .read(cx)
+            .running_count();
+        if running > 0 {
+            self.message(still_working_on_close(running), true, cx);
             return false;
         }
         if self.tabs.iter().any(|t| t.saving) || self.loading || self.copy_inflight {
@@ -521,7 +518,7 @@ impl Workspace {
     fn open_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.running_here {
             self.message(
-                "Claude is still working. Stop it (⌘.) before switching projects.",
+                "Claude is still working in this project. Stop it (⌘.) before switching projects.",
                 true,
                 cx,
             );

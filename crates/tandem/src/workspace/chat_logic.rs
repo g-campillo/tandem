@@ -1,6 +1,7 @@
 //! Pure decisions behind the workspace's chat and bottom panels, kept free of GPUI so they
 //! are tested directly.
 
+use crate::conversations::ConversationActivity;
 use std::ops::Range;
 use tandem_claude::view::{BlockKind, ChatTabFacts, OpenJump};
 use tandem_core::chat::{
@@ -192,14 +193,36 @@ pub fn ellipsize(text: &str, max: usize) -> String {
 }
 
 /// One task in the task menu: its title, cut to 40 characters with "…", then where it
-/// is, so a long title never pushes the status out of the menu. The task button's
-/// accessible name keeps the whole title (`task_menu_name`).
-pub fn task_menu_label(title: &str, phase: Phase, closed: bool) -> String {
+/// is, so a long title never pushes the status out of the menu, then "working" while a
+/// turn runs or "waiting for you" while a permission card waits (which wins). The task
+/// button's accessible name keeps the whole title (`task_menu_name`).
+pub fn task_menu_label(
+    title: &str,
+    phase: Phase,
+    closed: bool,
+    activity: ConversationActivity,
+) -> String {
+    let doing = if activity.waiting {
+        " · waiting for you"
+    } else if activity.running {
+        " · working"
+    } else {
+        ""
+    };
     format!(
-        "{} · {}",
+        "{} · {}{doing}",
         ellipsize(title, TASK_MENU_TITLE_CHARS),
         task_status(phase, closed)
     )
+}
+
+/// Why the window stays open while Claude works in `running` conversations.
+pub fn still_working_on_close(running: usize) -> String {
+    if running == 1 {
+        "Claude is still working in 1 conversation. Stop it before closing.".to_owned()
+    } else {
+        format!("Claude is still working in {running} conversations. Stop them before closing.")
+    }
 }
 
 /// The accessible name of the task button in the chat header, given the active task's
@@ -518,13 +541,14 @@ mod tests {
 
     #[test]
     fn task_menu_label_shows_a_short_title_whole_and_its_status() {
+        let idle = ConversationActivity::default();
         assert_eq!(
-            task_menu_label("Fix the parser", Phase::Build, false),
+            task_menu_label("Fix the parser", Phase::Build, false, idle),
             "Fix the parser · Build"
         );
         let forty = "a".repeat(40);
         assert_eq!(
-            task_menu_label(&forty, Phase::Discuss, false),
+            task_menu_label(&forty, Phase::Discuss, false, idle),
             format!("{forty} · Discuss")
         );
     }
@@ -533,14 +557,77 @@ mod tests {
     fn task_menu_label_cuts_a_long_title_to_40_characters_before_the_status() {
         let title = "Add a --json flag to the CLI (Claude did step 1)";
         assert_eq!(title.chars().count(), 48);
+        let idle = ConversationActivity::default();
         assert_eq!(
-            task_menu_label(title, Phase::Build, false),
+            task_menu_label(title, Phase::Build, false, idle),
             "Add a --json flag to the CLI (Claude did… · Build"
         );
         let sixty = "b".repeat(60);
         assert_eq!(
-            task_menu_label(&sixty, Phase::Done, true),
+            task_menu_label(&sixty, Phase::Done, true, idle),
             format!("{}… · Closed", "b".repeat(40))
+        );
+    }
+
+    const WORKING: ConversationActivity = ConversationActivity {
+        running: true,
+        waiting: false,
+    };
+    const WAITING: ConversationActivity = ConversationActivity {
+        running: false,
+        waiting: true,
+    };
+
+    #[test]
+    fn task_menu_label_says_whether_claude_works_or_waits_for_you() {
+        let cases = [
+            (ConversationActivity::default(), "Fix the parser · Build"),
+            (WORKING, "Fix the parser · Build · working"),
+            (WAITING, "Fix the parser · Build · waiting for you"),
+        ];
+        for (activity, expected) in cases {
+            assert_eq!(
+                task_menu_label("Fix the parser", Phase::Build, false, activity),
+                expected,
+                "{activity:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_menu_label_says_waiting_for_you_when_claude_also_works() {
+        let both = ConversationActivity {
+            running: true,
+            waiting: true,
+        };
+        assert_eq!(
+            task_menu_label("Fix the parser", Phase::Build, false, both),
+            "Fix the parser · Build · waiting for you"
+        );
+    }
+
+    #[test]
+    fn task_menu_label_cuts_a_long_title_to_40_characters_before_the_activity() {
+        let sixty = "b".repeat(60);
+        assert_eq!(
+            task_menu_label(&sixty, Phase::Discuss, false, WORKING),
+            format!("{}… · Discuss · working", "b".repeat(40))
+        );
+        assert_eq!(
+            task_menu_label(&sixty, Phase::Plan, false, WAITING),
+            format!("{}… · Plan · waiting for you", "b".repeat(40))
+        );
+    }
+
+    #[test]
+    fn closing_names_how_many_conversations_claude_still_works_in() {
+        assert_eq!(
+            still_working_on_close(1),
+            "Claude is still working in 1 conversation. Stop it before closing."
+        );
+        assert_eq!(
+            still_working_on_close(3),
+            "Claude is still working in 3 conversations. Stop them before closing."
         );
     }
 
