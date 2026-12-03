@@ -733,7 +733,7 @@ impl Render for Workspace {
             self.pane_frame(Pane::Files, geometry.sidebar, files, cx)
         });
         let chat = shown.chat.then(|| {
-            let chat = self.chat_panel(window, cx);
+            let chat = self.chat.view.clone().into_any_element();
             self.pane_frame(Pane::Chat, geometry.utility, chat, cx)
         });
         // The activity bar sits on the window's edge beside the file tree.

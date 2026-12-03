@@ -8,6 +8,7 @@ mod chrome;
 mod chrome_logic;
 mod code_view;
 pub mod commands;
+mod conversation;
 pub(crate) mod fonts;
 mod hover;
 mod ide;
@@ -168,11 +169,11 @@ pub fn install_actions(cx: &mut App, window: AnyWindowHandle, view: WeakEntity<W
         v.language_action("textDocument/documentSymbol", w, c)
     });
     route::<NewTask>(cx, window, view.clone(), |v, w, c| v.new_conversation(w, c));
-    route::<StopClaude>(cx, window, view.clone(), |v, _, _| {
-        v.chat_command(Command::Stop)
+    route::<StopClaude>(cx, window, view.clone(), |v, _, c| {
+        v.chat_command(Command::Stop, c)
     });
-    route::<CheckMyWork>(cx, window, view.clone(), |v, _, _| {
-        v.chat_command(Command::CheckMyWork)
+    route::<CheckMyWork>(cx, window, view.clone(), |v, _, c| {
+        v.chat_command(Command::CheckMyWork, c)
     });
     route::<ShowProblems>(cx, window, view, |v, _, c| {
         v.bottom = Some(BottomTab::Problems);

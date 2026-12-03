@@ -629,7 +629,7 @@ impl Workspace {
         let help = SettingGroup::new()
             .title("Help level")
             .description(HELP_LEVEL_NOTE);
-        let Some(state) = self.chat_state() else {
+        let Some(state) = self.chat_state(cx) else {
             return page.groups([
                 account.item(
                     SettingItem::new("Connection", no_field())
@@ -650,7 +650,7 @@ impl Workspace {
                     Some(Lucide::RefreshCw),
                     &weak,
                     |view, _, cx| {
-                        view.chat_command(Command::Reconnect);
+                        view.chat_command(Command::Reconnect, cx);
                         view.refresh_settings(cx);
                     },
                 ),
@@ -691,8 +691,9 @@ impl Workspace {
             SettingItem::new(
                 USE_MY_SETUP,
                 switch_field(USE_MY_SETUP, state.prefs.use_my_setup, move |on, _, cx| {
-                    let _ = setup_weak
-                        .update(cx, |view, _| view.chat_command(Command::SetUseMySetup(on)));
+                    let _ = setup_weak.update(cx, |view, cx| {
+                        view.chat_command(Command::SetUseMySetup(on), cx)
+                    });
                 }),
             )
             .description(USE_MY_SETUP_NOTE)
@@ -705,8 +706,8 @@ impl Workspace {
                     permissions,
                     state.prefs.permission_mode,
                     move |mode, _, cx| {
-                        let _ = permissions_weak.update(cx, |view, _| {
-                            view.chat_command(Command::SetPermissionMode(mode))
+                        let _ = permissions_weak.update(cx, |view, cx| {
+                            view.chat_command(Command::SetPermissionMode(mode), cx)
                         });
                     },
                 ),
@@ -732,8 +733,8 @@ impl Workspace {
                         level,
                         move |level, _, cx| {
                             let language = language.clone();
-                            let _ = weak.update(cx, |view, _| {
-                                view.chat_command(Command::SetHelpLevel { language, level })
+                            let _ = weak.update(cx, |view, cx| {
+                                view.chat_command(Command::SetHelpLevel { language, level }, cx)
                             });
                         },
                     ),

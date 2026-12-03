@@ -9,9 +9,10 @@ use super::chat_timeline::{
 };
 use super::chat_view::CopiedSide;
 use super::code_view::syntax_runs;
+use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::*;
-use crate::appearance::{Palette, RADIUS_CONTROL, palette};
+use crate::appearance::{Palette, RADIUS_CONTROL, palette, ui_fonts};
 use crate::scrolling::{ScrollBlock, scroll_block};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Size as ControlSize;
@@ -257,7 +258,7 @@ pub(super) fn claude_header(p: Palette, small: Pixels) -> Div {
         .child(div().text_size(small).font_semibold().child("Claude"))
 }
 
-impl Workspace {
+impl ConversationView {
     /// The tool call `item` of `state`'s task worked out for drawing, from the cache when
     /// it is current.
     fn prepared_tool(
@@ -268,7 +269,7 @@ impl Workspace {
     ) -> Option<Rc<PreparedTool>> {
         let theme = cx.theme().highlight_theme.clone();
         let result = result_key(&item.kind);
-        let mut cache = self.chat.tools.borrow_mut();
+        let mut cache = self.tools.borrow_mut();
         cache.show_task(state.task.as_ref().map(|task| task.id.as_str()));
         if let Some(hit) = cache
             .get(item.id)
@@ -279,7 +280,7 @@ impl Workspace {
         let root = self
             .project
             .as_ref()
-            .map(|project| project.root.to_string_lossy().into_owned())
+            .map(|project| project.to_string_lossy().into_owned())
             .unwrap_or_default();
         let prepared = Rc::new(prepare(&item.kind, &root, theme)?);
         cache.insert(item.id, prepared.clone(), &state.items);
@@ -288,8 +289,8 @@ impl Workspace {
 
     /// Opens or folds the search hits or subagent calls of the tool call `item_id`.
     fn toggle_tool(&mut self, item_id: i64, cx: &mut Context<Self>) {
-        if !self.chat.expanded.remove(&item_id) {
-            self.chat.expanded.insert(item_id);
+        if !self.expanded.remove(&item_id) {
+            self.expanded.insert(item_id);
         }
         cx.notify();
     }
@@ -309,7 +310,7 @@ impl Workspace {
         };
         let p = palette(cx.theme().mode);
         let id = item.id;
-        let expanded = self.chat.expanded.contains(&id);
+        let expanded = self.expanded.contains(&id);
         let legacy = matches!(&item.kind, ItemKind::Activity { detail: None, .. });
         // Search hits and subagent calls open with the summary line; the rest show and
         // scroll in their cards.
@@ -330,9 +331,10 @@ impl Workspace {
                 &tool.output,
                 false,
                 p,
+                cx,
             )),
             ToolBody::Command { failed, .. } => {
-                column.child(self.command_card(id, &tool, *failed, p))
+                column.child(self.command_card(id, &tool, *failed, p, cx))
             }
             _ => column
                 .when(!tool.code.is_empty(), |d| {
@@ -341,6 +343,7 @@ impl Workspace {
                         &tool.code,
                         matches!(tool.view.body, ToolBody::Diff { .. }),
                         p,
+                        cx,
                     ))
                 })
                 .when(!hits && !tool.output.is_empty(), |d| {
@@ -349,6 +352,7 @@ impl Workspace {
                         &tool.output,
                         true,
                         p,
+                        cx,
                     ))
                 }),
         };
@@ -383,7 +387,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let code = &self.look.fonts.chat_code;
+        let code = &ui_fonts(cx).chat_code;
         let summary = &tool.view.summary;
         let line = div()
             .flex()
@@ -494,8 +498,9 @@ impl Workspace {
         lines: &[CodeLine],
         diff: bool,
         p: Palette,
+        cx: &App,
     ) -> AnyElement {
-        let code = &self.look.fonts.chat_code;
+        let code = &ui_fonts(cx).chat_code;
         let rows = lines.iter().map(|line| {
             let (background, sign, colour) = match line.sign {
                 DiffSign::Removed => (Some(p.error_surface), "-", p.error),
@@ -520,7 +525,7 @@ impl Workspace {
                 })
                 .child(StyledText::new(line.text.clone()).with_highlights(line.runs.clone()))
         });
-        self.card_frame(id, p)
+        self.card_frame(id, p, cx)
             .child(
                 div()
                     .v_flex()
@@ -539,8 +544,9 @@ impl Workspace {
         lines: &[SharedString],
         error: bool,
         p: Palette,
+        cx: &App,
     ) -> AnyElement {
-        let frame = self.card_frame(id, p).when(error, |d| {
+        let frame = self.card_frame(id, p, cx).when(error, |d| {
             d.bg(p.error_surface)
                 .border_color(p.error.alpha(0.4))
                 .text_color(p.error)
@@ -566,8 +572,9 @@ impl Workspace {
         tool: &PreparedTool,
         failed: bool,
         p: Palette,
+        cx: &App,
     ) -> AnyElement {
-        let code = &self.look.fonts.chat_code;
+        let code = &ui_fonts(cx).chat_code;
         let commands = tool.code.iter().enumerate().map(|(at, line)| {
             div()
                 .flex()
@@ -602,7 +609,7 @@ impl Workspace {
         // kept for the scroll bars beside and under the output share it; the command
         // keeps the content colour.
         let tinted = failed && output.is_some();
-        self.card_frame(("chat-tool-command", item_id as usize), p)
+        self.card_frame(("chat-tool-command", item_id as usize), p, cx)
             .when(failed, |d| d.border_color(p.error.alpha(0.4)))
             .when(tinted, |d| d.bg(p.error_surface))
             .child(
@@ -625,8 +632,8 @@ impl Workspace {
 
     /// The box around a tool call's code or output: the chat code font on the content
     /// colour, scrolling inside itself past `BLOCK_LINES` lines or the box's width.
-    fn card_frame(&self, id: impl Into<ElementId>, p: Palette) -> ScrollBlock {
-        let code = &self.look.fonts.chat_code;
+    fn card_frame(&self, id: impl Into<ElementId>, p: Palette, cx: &App) -> ScrollBlock {
+        let code = &ui_fonts(cx).chat_code;
         scroll_block(id, px(block_max_height(code.line_height())))
             .min_w_0()
             .bg(p.content)

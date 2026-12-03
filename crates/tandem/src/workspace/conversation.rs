@@ -1,0 +1,381 @@
+//! The conversation view: one conversation's transcript, cards and composer, in an entity
+//! of its own, apart from the editor.
+use super::chat_logic::{ChatTab, CodeHover, TabMemory, tab_memory_after};
+use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
+use super::chat_tools::ToolCache;
+use super::usage_rings::UsageRings;
+use super::*;
+use crate::conversations::{
+    ConversationActivity, ConversationEvent, ConversationLink, conversations,
+};
+use gpui_kit::component::input::TextareaState;
+use std::cell::RefCell;
+use std::path::Path;
+use tandem_claude::gate::HANDOVER_RUNNING;
+use tandem_claude::view::{self, ComposerMode, OpenTarget};
+use tandem_claude::{ChatState, TakeoverRequest};
+use tandem_core::chat::{Mode, Phase};
+
+/// The message box starts one line tall and grows with its text, wrapped lines included,
+/// up to this many lines; a longer message scrolls inside the box.
+const COMPOSER_MAX_LINES: usize = 8;
+
+/// One conversation's transcript, cards and composer. The editor shows it in its chat pane.
+/// Anything that needs the editor is asked of the host with a `ConversationRequest`.
+pub(crate) struct ConversationView {
+    /// The conversation shown.
+    link: Option<ConversationLink>,
+    /// The root of the shown conversation's project.
+    pub(super) project: Option<PathBuf>,
+    /// The git branch the project was on when the conversation was shown.
+    pub(super) branch: Option<String>,
+    /// What Claude did in each conversation of the project at its last state change, so
+    /// the task menu is drawn again when that changes in a conversation the view does not
+    /// show.
+    listed_activity: HashMap<String, ConversationActivity>,
+    pub(super) composer: Entity<TextareaState>,
+    pub(super) scroll: ScrollHandle,
+    /// The task shown at the last state change, so another task opens at its latest
+    /// message.
+    shown_task: Option<String>,
+    /// The chat's tab and what it noted at the last state change to pick it.
+    pub(super) tab_memory: TabMemory,
+    /// The explained part of the step card's code under the pointer.
+    pub(super) hover: Option<CodeHover>,
+    /// Where the step card's guidance is scrolled, kept while the Step tab is hidden.
+    pub(super) step_scroll: ScrollHandle,
+    /// The step `step_scroll` belongs to; another step's guidance starts at its top.
+    step_scroll_for: Option<usize>,
+    /// The tool calls (by item id) whose folded lines, search hits or subagent calls the
+    /// user opened.
+    pub(super) expanded: HashSet<i64>,
+    /// The shown task's tool calls ready to draw, by item id.
+    pub(super) tools: RefCell<ToolCache>,
+    /// Re-renders the chat once a second while a turn runs, so its time counts up.
+    ticker: Option<Task<()>>,
+    /// The usage rings under the composer's message box.
+    pub(super) rings: Entity<UsageRings>,
+    /// Asks for the plan's usage again each time the window becomes active: Claude Code used
+    /// elsewhere on the same plan, such as in the `claude` CLI, moves the limits meanwhile.
+    _activation: Subscription,
+    /// The Copy button that shows it just copied, and the timer that ends it.
+    pub(super) copied: CopyConfirmation,
+    copied_timer: Option<Task<()>>,
+    _composer_events: Subscription,
+    /// The registry's news about the conversations of every project.
+    _conversation_events: Subscription,
+}
+
+/// What the conversation asks of its host, which has the editor.
+pub(crate) enum ConversationRequest {
+    /// Open the project file at `path`, at `line` when given.
+    OpenFile {
+        path: String,
+        line: Option<usize>,
+    },
+    /// "Open file" on the step card.
+    OpenStepFile(OpenTarget),
+    /// "Open Terminal" on the step card.
+    ShowTerminal,
+    OpenSettings,
+    BeginTakeover(TakeoverRequest),
+    /// A message while Claude builds the rest: the open buffers are saved first.
+    SendWhileBuilding(String),
+    NewConversation,
+    SelectConversation(String),
+    /// The conversation did not do what the user asked; the host shows why as an error.
+    Refused(String),
+}
+
+impl EventEmitter<ConversationRequest> for ConversationView {}
+
+impl ConversationView {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        super::code_view::register_fence_aliases();
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, COMPOSER_MAX_LINES)
+                .placeholder("Message Claude…")
+                .submit_on_enter(true)
+        });
+        let events = cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                // Shift+Enter inserts a newline; submit_on_enter handles that.
+                InputEvent::PressEnter { shift: false, .. } => this.chat_send(window, cx),
+                // The Send button depends on whether the draft is empty.
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        let activation = cx.observe_window_activation(window, |this, window, _| {
+            if window.is_window_active() {
+                this.send(Command::RefreshUsage);
+            }
+        });
+        let conversation_events = cx.subscribe_in(
+            &conversations(cx),
+            window,
+            |this, _, event: &ConversationEvent, window, cx| {
+                this.on_conversation_event(event, window, cx)
+            },
+        );
+        Self {
+            link: None,
+            project: None,
+            branch: None,
+            listed_activity: HashMap::new(),
+            composer,
+            scroll: ScrollHandle::default(),
+            shown_task: None,
+            tab_memory: TabMemory::default(),
+            hover: None,
+            step_scroll: ScrollHandle::default(),
+            step_scroll_for: None,
+            expanded: HashSet::new(),
+            tools: RefCell::default(),
+            ticker: None,
+            rings: cx.new(|_| UsageRings::new()),
+            _activation: activation,
+            copied: CopyConfirmation::default(),
+            copied_timer: None,
+            _composer_events: events,
+            _conversation_events: conversation_events,
+        }
+    }
+
+    /// Shows conversation `task` of the project at `project` (its root), in place of the
+    /// one shown.
+    pub(crate) fn show(
+        &mut self,
+        project: &Path,
+        task: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset(cx);
+        let link = conversations(cx).update(cx, |registry, cx| registry.show(project, task, cx));
+        self.link = Some(link);
+        self.project = Some(project.to_path_buf());
+        self.branch = tandem_core::git::head_branch(project);
+        self.shown_conversation_changed(cx);
+    }
+
+    /// Lets go of the shown conversation and forgets what the view noted about it.
+    pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
+        // Dropping the link lets the registry close the conversation once it is idle.
+        self.link = None;
+        self.shown_task = None;
+        self.tab_memory = TabMemory::default();
+        self.hover = None;
+        self.step_scroll = ScrollHandle::default();
+        self.step_scroll_for = None;
+        self.expanded.clear();
+        self.tools.borrow_mut().clear();
+        self.ticker = None;
+        self.copied.clear();
+        self.copied_timer = None;
+        self.rings.update(cx, |rings, cx| rings.clear(cx));
+        cx.notify();
+    }
+
+    /// The shown conversation's latest state.
+    pub(crate) fn state(&self) -> Option<Arc<ChatState>> {
+        self.link.as_ref().map(ConversationLink::state)
+    }
+
+    /// Sends `command` to the shown conversation's companion.
+    pub(crate) fn send(&self, command: Command) {
+        if let Some(link) = &self.link {
+            link.send(command);
+        }
+    }
+
+    /// The task of the shown conversation.
+    pub(crate) fn task(&self) -> Option<&str> {
+        self.link.as_ref().map(|link| link.task.as_str())
+    }
+
+    /// The root of the shown conversation's project.
+    pub(crate) fn project(&self) -> Option<&Path> {
+        self.project.as_deref()
+    }
+
+    /// Puts the keyboard focus in the composer.
+    pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    /// Puts the unsent message `text` back in the composer, unless the composer has
+    /// another message.
+    pub(crate) fn restore_draft(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.read(cx).value().is_empty() {
+            self.composer
+                .update(cx, |composer, cx| composer.set_value(text, window, cx));
+        }
+    }
+
+    /// Shows on the Copy button `key` that it copied, for `COPY_CONFIRMATION`, in place of
+    /// any other button's confirmation.
+    pub(super) fn show_copied(&mut self, key: CopyKey, cx: &mut Context<Self>) {
+        let ticket = self.copied.copied(key);
+        self.copied_timer = Some(cx.spawn(async move |view, cx| {
+            smol::Timer::after(COPY_CONFIRMATION).await;
+            let _ = view.update(cx, |view, cx| {
+                if view.copied.expire(ticket) {
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Shows `tab` of the chat panel. The explanation of a part of the step's code goes, so
+    /// it does not come back with the Step tab while the pointer is elsewhere.
+    pub(super) fn show_chat_tab(&mut self, tab: ChatTab, cx: &mut Context<Self>) {
+        if self.tab_memory.tab != tab {
+            self.tab_memory.tab = tab;
+            self.hover = None;
+            cx.notify();
+        }
+    }
+
+    fn on_conversation_event(
+        &mut self,
+        event: &ConversationEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self
+            .project
+            .as_ref()
+            .map(|project| project.to_string_lossy().into_owned())
+        else {
+            return;
+        };
+        match event {
+            ConversationEvent::Changed { task, project } if *project == key => {
+                let shown = self
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| link.task == *task && link.project == *project);
+                let activity = conversations(cx).read(cx).activity(task);
+                let listed = self.listed_activity.insert(task.clone(), activity);
+                if shown {
+                    self.shown_conversation_changed(cx);
+                } else if listed.unwrap_or_default() != activity {
+                    cx.notify();
+                }
+            }
+            // The task menu lists them.
+            ConversationEvent::TasksChanged { project } if *project == key => cx.notify(),
+            _ => {}
+        }
+    }
+
+    /// Follows a new state of the shown conversation: its tab, scroll positions, usage rings
+    /// and the timer of a running turn.
+    fn shown_conversation_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.state() else {
+            return;
+        };
+        // Opening or switching a task starts at its latest message. Otherwise the
+        // transcript follows new content only while it is at its bottom (`chat_body`).
+        let task = state.task.as_ref().map(|task| task.id.clone());
+        let task_changed = task != self.shown_task;
+        if task_changed {
+            self.scroll.scroll_to_bottom();
+            self.shown_task = task;
+        }
+        let before = self.tab_memory.tab;
+        self.tab_memory =
+            tab_memory_after(self.tab_memory, task_changed, view::chat_tab_facts(&state));
+        if self.tab_memory.tab != before {
+            // The explanation of a part of the step's code belongs to the Step tab.
+            self.hover = None;
+            if self.tab_memory.tab == ChatTab::Chat {
+                // Claude's answer, or its question, arrives at the end of the transcript.
+                self.scroll.scroll_to_bottom();
+            }
+        }
+        let step = view::step_card(&state).map(|card| card.index);
+        if task_changed || step != self.step_scroll_for {
+            self.step_scroll = ScrollHandle::default();
+            self.step_scroll_for = step;
+        }
+        let running = state.turn.is_some();
+        self.rings
+            .update(cx, |rings, cx| rings.set_state(&state, cx));
+        if !running {
+            self.ticker = None;
+        } else if self.ticker.is_none() {
+            self.ticker = Some(cx.spawn(async move |view, cx| {
+                loop {
+                    smol::Timer::after(Duration::from_secs(1)).await;
+                    if view.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn chat_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.state() else {
+            return;
+        };
+        let text = self.composer.read(cx).value().to_string();
+        if view::composer_mode(&state, text.trim().is_empty()) != ComposerMode::Send {
+            return;
+        }
+        let takeover_here = self
+            .link
+            .as_ref()
+            .is_some_and(|link| conversations(cx).read(cx).takeover_running(&link.project));
+        if takeover_here && !view::takeover_running(&state) {
+            // Another conversation of the project takes over. The controller refuses too;
+            // here the message stays in the composer.
+            cx.emit(ConversationRequest::Refused(HANDOVER_RUNNING.to_owned()));
+            return;
+        }
+        let building_the_rest = state
+            .task
+            .as_ref()
+            .is_some_and(|task| task.phase == Phase::Build && task.mode == Mode::Takeover);
+        if building_the_rest {
+            // The answer lets Claude go on editing files on disk, and the controller refuses
+            // while buffers are unsaved: the host saves them first.
+            cx.emit(ConversationRequest::SendWhileBuilding(text));
+        } else {
+            self.send(Command::Send(text));
+        }
+        self.composer
+            .update(cx, |composer, cx| composer.set_value("", window, cx));
+        // Sending goes to the latest message, so the reply shows as it arrives.
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// "Open file" on the step card: asks the host to open the step's file.
+    pub(super) fn open_step_file(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self
+            .state()
+            .as_deref()
+            .and_then(view::step_card)
+            .as_ref()
+            .and_then(view::open_target)
+        else {
+            return;
+        };
+        cx.emit(ConversationRequest::OpenStepFile(target));
+    }
+}
+
+impl Render for ConversationView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.chat_panel(window, cx)
+    }
+}
