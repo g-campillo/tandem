@@ -1,0 +1,853 @@
+//! The root view of a window. The Shell switches between the Agents view (the conversation
+//! in the centre) and the Code view (the editor of the selected conversation's project, with
+//! the same conversation in its chat pane). It owns the window's one conversation view and
+//! creates a project's Workspace only when its Code view first shows.
+
+use crate::appearance::{PANEL_INSET, glass_panel, palette, ui_fonts};
+use crate::conversations::conversations;
+use crate::routing;
+use crate::workspace::commands::shortcut;
+use crate::workspace::fonts::{FaceStyle as _, Fonts};
+use crate::workspace::settings_window::open_or_retarget;
+use crate::workspace::{
+    CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, FocusChat, NewTask,
+    OpenProject, Settings, SharedLook, StopClaude, Workspace, WorkspaceEvent, apply_look_to_window,
+    still_working_on_close, tooltip,
+};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::*;
+use gpui_kit::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tandem_claude::Command;
+use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
+use tandem_core::{Project, Store};
+
+actions!(tandem, [ShowAgents, ShowCode, ToggleView]);
+
+/// The title of the command that switches the view, as the registry lists it.
+const SWITCH_VIEW: &str = "Switch Agents and Code";
+
+/// The commands that work in both views. Each has one app-wide listener, which finds the
+/// window when it runs (see `routing`).
+pub(crate) fn install_actions(cx: &mut App) {
+    routing::on_shell::<ShowAgents>(cx, |s, w, c| s.set_view(ViewKind::Agents, w, c));
+    routing::on_shell::<ShowCode>(cx, |s, w, c| s.set_view(ViewKind::Code, w, c));
+    routing::on_shell::<ToggleView>(cx, |s, w, c| s.toggle_view(w, c));
+    routing::on_shell::<OpenProject>(cx, |s, w, c| s.choose_folder(w, c));
+    routing::on_shell::<NewTask>(cx, |s, w, c| s.new_task(w, c));
+    routing::on_shell::<StopClaude>(cx, |s, _, c| s.send(Command::Stop, c));
+    routing::on_shell::<CheckMyWork>(cx, |s, _, c| s.send(Command::CheckMyWork, c));
+    routing::on_shell::<FocusChat>(cx, |s, w, c| s.focus_chat(w, c));
+    routing::on_shell::<Settings>(cx, |s, w, c| s.open_settings(w, c));
+}
+
+/// The root view of a window: its view, its selected conversation and the editors of the
+/// projects whose Code view it has shown.
+pub(crate) struct Shell {
+    store: Arc<Mutex<Store>>,
+    /// The window this Shell is the root of.
+    window: AnyWindowHandle,
+    view: ViewKind,
+    /// The conversation shown, and its project.
+    selected: Option<Selected>,
+    /// The window's one conversation view: centred in the Agents view, in the chat pane of
+    /// the Code view.
+    conversation: Entity<ConversationView>,
+    /// The editor of each project, by project key, made when the Code view first shows it.
+    workspaces: HashMap<String, Entity<Workspace>>,
+    /// The Code view with no project selected.
+    welcome: Option<Entity<Workspace>>,
+    /// The window background last set, so it is set only when it changes.
+    look_background: Option<WindowBackgroundAppearance>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Shell {
+    /// The Shell of a new window. A folder argument (`open`) selects that project in the
+    /// Code view; else the saved main window (`restore`) comes back, or the last project of
+    /// an older release opens in the Agents view. `no_restore` keeps only the folder.
+    pub fn new(
+        store: Arc<Mutex<Store>>,
+        restore: Option<OpenWindow>,
+        open: Option<PathBuf>,
+        no_restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        window.set_window_title(&window_title(None));
+        let conversation = cx.new(|cx| ConversationView::new(window, cx));
+        let subscriptions = vec![
+            crate::appearance::install(window, cx),
+            cx.subscribe_in(&conversation, window, Self::on_conversation_request),
+            cx.observe_global_in::<SharedLook>(window, |this, window, cx| {
+                this.apply_look(window, cx)
+            }),
+            // With no window in front, shortcuts and menu commands go to the window that was
+            // in front last.
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    routing::set_last_active(window.window_handle(), cx);
+                }
+            }),
+        ];
+        let last_project = store
+            .lock()
+            .ok()
+            .and_then(|store| store.last_project().ok().flatten());
+        let mut shell = Self {
+            store,
+            window: window.window_handle(),
+            view: ViewKind::Agents,
+            selected: None,
+            conversation,
+            workspaces: HashMap::new(),
+            welcome: None,
+            look_background: None,
+            _subscriptions: subscriptions,
+        };
+        shell.apply_look(window, cx);
+        // The saved fonts, before a Workspace exists to set them.
+        let fonts = Fonts::resolve(
+            &cx.global::<SharedLook>().0.fonts,
+            &cx.text_system().all_font_names(),
+        );
+        crate::appearance::set_fonts(cx, &fonts);
+        let wanted = restore.as_ref().and_then(|window| window.selected.clone());
+        let folder = open
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
+        let (view, project) = initial_window(restore, folder, last_project, no_restore);
+        shell.view = view;
+        match (open, project) {
+            (Some(folder), _) => shell.open_folder(folder, window, cx),
+            (None, Some(project)) => {
+                let task = wanted
+                    .filter(|selected| selected.project == project)
+                    .map(|selected| selected.task);
+                shell.open_saved(project, task, window, cx);
+            }
+            (None, None) => {}
+        }
+        shell.show_view(view, window, cx);
+        shell
+    }
+
+    /// Shows `view`, and remembers it for the next launch.
+    pub fn set_view(&mut self, view: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_view(view, window, cx);
+        self.save_windows();
+        self.retarget_settings(window, cx);
+        cx.notify();
+    }
+
+    /// Shows the other view (⌘E).
+    pub fn toggle_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_view(toggled(self.view), window, cx);
+    }
+
+    /// Lays out the window for `view`: the conversation centred and the composer focused in
+    /// the Agents view; the editor of the selected project, made when first shown, in the
+    /// Code view.
+    fn show_view(&mut self, view: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = view;
+        let layout = match view {
+            ViewKind::Agents => ConversationLayout::Centered,
+            ViewKind::Code => ConversationLayout::Pane,
+        };
+        self.conversation
+            .update(cx, |conversation, cx| conversation.set_layout(layout, cx));
+        match view {
+            ViewKind::Agents => self.conversation.update(cx, |conversation, cx| {
+                conversation.focus_composer(window, cx)
+            }),
+            ViewKind::Code => {
+                self.current_workspace(window, cx);
+            }
+        }
+    }
+
+    /// Shows conversation `task` of the project `project` (its key), and remembers it for
+    /// the next launch. The Code view shows that project's editor.
+    pub fn select(
+        &mut self,
+        project: String,
+        task: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = PathBuf::from(&project);
+        self.conversation.update(cx, |conversation, cx| {
+            conversation.show(&root, &task, window, cx)
+        });
+        // What waited for the conversation shown before must not go to this one.
+        for workspace in self.all_workspaces() {
+            workspace.update(cx, |workspace, _| workspace.forget_chat_requests());
+        }
+        window.set_window_title(&window_title(Some(&project)));
+        self.selected = Some(Selected { project, task });
+        if self.view == ViewKind::Code {
+            self.current_workspace(window, cx);
+        }
+        self.save_windows();
+        self.retarget_settings(window, cx);
+        cx.notify();
+    }
+
+    /// Starts a new conversation in `project` and shows it: the project's newest empty
+    /// conversation that nothing else uses, else a new one.
+    pub fn new_conversation(
+        &mut self,
+        project: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match conversations(cx).update(cx, |registry, cx| registry.create(Path::new(&project), cx))
+        {
+            Ok(task) => self.select(project, task, window, cx),
+            Err(error) => self.notice(format!("Could not start a conversation: {error:#}"), cx),
+        }
+    }
+
+    /// New Conversation: in the selected project, or in a folder the user picks when none
+    /// is selected.
+    fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self
+            .selected
+            .as_ref()
+            .map(|selected| selected.project.clone())
+        {
+            Some(project) => self.new_conversation(project, window, cx),
+            None => self.choose_folder(window, cx),
+        }
+    }
+
+    /// Opens the project folder at `path` on its selected conversation (else its newest,
+    /// else a new one), in the view shown now.
+    pub fn open_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let project = match Project::open(&path) {
+            Ok(project) => project,
+            Err(error) => {
+                self.notice(format!("Cannot open project: {error:#}"), cx);
+                return;
+            }
+        };
+        match conversations(cx).read(cx).initial_task(&project.root) {
+            Ok(task) => self.select(project.key().to_owned(), task, window, cx),
+            Err(error) => self.notice(
+                format!("Could not open the project's conversation: {error:#}"),
+                cx,
+            ),
+        }
+    }
+
+    /// Opens the saved project `project` (its key) on `task` when it is still one of the
+    /// project's conversations, else as `open_folder` does. The folder may be gone; its
+    /// conversations still show.
+    fn open_saved(
+        &mut self,
+        project: String,
+        task: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = match task.filter(|task| self.has_task(&project, task)) {
+            Some(task) => Ok(task),
+            None => conversations(cx).read(cx).initial_task(Path::new(&project)),
+        };
+        match task {
+            Ok(task) => self.select(project, task, window, cx),
+            Err(error) => self.notice(
+                format!("Could not open the project's conversation: {error:#}"),
+                cx,
+            ),
+        }
+    }
+
+    /// Whether the store has conversation `task` in `project`.
+    fn has_task(&self, project: &str, task: &str) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.chat_tasks(project).ok())
+            .is_some_and(|tasks| tasks.iter().any(|summary| summary.id == task))
+    }
+
+    /// Asks for a project folder with the system's folder picker, then opens it.
+    pub fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open project folder".into()),
+        });
+        let weak = cx.entity().downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let result = selected.await;
+                let _ = weak.update_in(cx, |shell, window, cx| match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            shell.open_folder(path, window, cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => shell.notice("Could not open the folder picker.", cx),
+                });
+            })
+            .detach();
+    }
+
+    /// The Workspace the Code view shows: the editor of the selected project, made the first
+    /// time it is asked for, or the welcome view with no project selected.
+    pub fn current_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Workspace> {
+        let Some(project) = self
+            .selected
+            .as_ref()
+            .map(|selected| selected.project.clone())
+        else {
+            if let Some(welcome) = &self.welcome {
+                return welcome.clone();
+            }
+            let welcome = self.new_workspace(None, window, cx);
+            self.welcome = Some(welcome.clone());
+            return welcome;
+        };
+        if let Some(workspace) = self.workspaces.get(&project) {
+            return workspace.clone();
+        }
+        let workspace = self.new_workspace(Some(PathBuf::from(&project)), window, cx);
+        self.workspaces.insert(project, workspace.clone());
+        workspace
+    }
+
+    /// The Workspace that the Code view shows, while the window shows the Code view. The
+    /// editor's commands act on it (`routing::on_workspace`).
+    pub(crate) fn code_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Workspace>> {
+        (self.view == ViewKind::Code).then(|| self.current_workspace(window, cx))
+    }
+
+    /// A Workspace for the project at `root`, or the welcome view, showing the window's
+    /// conversation in its chat pane.
+    fn new_workspace(
+        &mut self,
+        root: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Workspace> {
+        let store = self.store.clone();
+        let workspace = cx.new(|cx| Workspace::new(store, root, window, cx));
+        let conversation = self.conversation.clone();
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_conversation(conversation, cx)
+        });
+        self._subscriptions.push(cx.subscribe_in(
+            &workspace,
+            window,
+            |this, _, event: &WorkspaceEvent, window, cx| match event {
+                WorkspaceEvent::OpenFolder(path) => this.open_folder(path.clone(), window, cx),
+                WorkspaceEvent::OpenSettings => this.open_settings(window, cx),
+            },
+        ));
+        workspace
+    }
+
+    /// The Workspace the Code view shows now, without making one.
+    fn shown_workspace(&self) -> Option<Entity<Workspace>> {
+        match &self.selected {
+            Some(selected) => self.workspaces.get(&selected.project).cloned(),
+            None => self.welcome.clone(),
+        }
+    }
+
+    /// Every Workspace of the window.
+    fn all_workspaces(&self) -> Vec<Entity<Workspace>> {
+        self.workspaces
+            .values()
+            .cloned()
+            .chain(self.welcome.clone())
+            .collect()
+    }
+
+    /// The Workspace whose settings the Settings window shows: the Code-view editor of the
+    /// selected project when it exists, else the welcome view, which shows the window's
+    /// conversation too. So Settings' Claude page always shows the selected conversation.
+    pub fn settings_source(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Workspace> {
+        if let Some(workspace) = self
+            .selected
+            .as_ref()
+            .and_then(|selected| self.workspaces.get(&selected.project))
+        {
+            return workspace.clone();
+        }
+        if let Some(welcome) = &self.welcome {
+            return welcome.clone();
+        }
+        let welcome = self.new_workspace(None, window, cx);
+        self.welcome = Some(welcome.clone());
+        welcome
+    }
+
+    /// Opens the app's Settings window on this window's settings source, or brings it to
+    /// the front and shows that source. Either way the status lines are checked again.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.settings_source(window, cx);
+        source.update(cx, |workspace, cx| workspace.refresh_settings(cx));
+        if let Some(handle) = routing::settings_window(cx) {
+            // Fails only while that window handles the click that got here, and then it is
+            // in front already.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+        open_or_retarget(source, cx);
+    }
+
+    /// Makes an open Settings window show this window's settings source again, after the
+    /// selection or the view changed.
+    fn retarget_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if routing::settings_window(cx).is_some() {
+            let source = self.settings_source(window, cx);
+            open_or_retarget(source, cx);
+        }
+    }
+
+    /// Sends `command` to the shown conversation.
+    fn send(&self, command: Command, cx: &App) {
+        self.conversation.read(cx).send(command);
+    }
+
+    /// ⌘L: shows the chat pane and focuses its composer in the Code view, and focuses the
+    /// composer in the Agents view.
+    fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.view {
+            ViewKind::Code => {
+                let workspace = self.current_workspace(window, cx);
+                workspace.update(cx, |workspace, cx| workspace.focus_chat(window, cx));
+            }
+            ViewKind::Agents => self.conversation.update(cx, |conversation, cx| {
+                conversation.focus_composer(window, cx)
+            }),
+        }
+    }
+
+    /// Saves the window's drafts and layout before it closes. Refuses, and says why, while
+    /// Claude works or a Workspace cannot close.
+    pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let running = conversations(cx).read(cx).running_count();
+        if running > 0 {
+            self.notice(still_working_on_close(running), cx);
+            return false;
+        }
+        // Every Workspace flushes, so each one says why it cannot close.
+        let mut close = true;
+        for workspace in self.all_workspaces() {
+            close &= workspace.update(cx, |workspace, cx| workspace.flush_for_close(cx));
+        }
+        close
+    }
+
+    /// The window as the next launch restores it.
+    pub fn snapshot(&self) -> OpenWindow {
+        OpenWindow {
+            kind: WindowKind::Main,
+            view: self.view,
+            selected: self.selected.clone(),
+        }
+    }
+
+    /// Saves the window for the next launch.
+    fn save_windows(&self) {
+        if let Ok(mut store) = self.store.lock() {
+            // Only the next launch reads it: a failure changes nothing now.
+            let _ = store.save_open_windows(&[self.snapshot()]);
+        }
+    }
+
+    /// Applies the shared look's opacity and blur to the window.
+    fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = cx.global::<SharedLook>().0.clone();
+        apply_look_to_window(&prefs, window, &mut self.look_background);
+        cx.notify();
+    }
+
+    /// Shows `text` as an error: in the status bar of the Code view, else in a notification.
+    fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if self.view == ViewKind::Code
+            && let Some(workspace) = self.shown_workspace()
+        {
+            workspace.update(cx, |workspace, cx| workspace.message(text, true, cx));
+            return;
+        }
+        let handle = self.window;
+        // The window may be busy with what got here.
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.push_notification(Notification::error(text), cx)
+            });
+        });
+    }
+
+    /// Carries out what the conversation view asks: what needs the editor shows the Code
+    /// view first.
+    fn on_conversation_request(
+        &mut self,
+        _: &Entity<ConversationView>,
+        request: &ConversationRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            ConversationRequest::OpenFile { path, line } => {
+                let (path, line) = (path.clone(), *line);
+                self.in_code_view(
+                    move |workspace, window, cx| workspace.open_file(path, false, line, window, cx),
+                    window,
+                    cx,
+                );
+            }
+            ConversationRequest::OpenStepFile(target) => {
+                let target = target.clone();
+                self.in_code_view(
+                    move |workspace, window, cx| workspace.open_step_file(target, window, cx),
+                    window,
+                    cx,
+                );
+            }
+            ConversationRequest::ShowTerminal => self.in_code_view(
+                |workspace, window, cx| workspace.show_terminal(window, cx),
+                window,
+                cx,
+            ),
+            ConversationRequest::OpenSettings => self.open_settings(window, cx),
+            ConversationRequest::BeginTakeover(request) => {
+                let request = *request;
+                match self.project_workspace() {
+                    Some(workspace) => workspace.update(cx, |workspace, cx| {
+                        workspace.when_loaded(
+                            move |workspace, window, cx| {
+                                workspace.begin_takeover(request, window, cx)
+                            },
+                            window,
+                            cx,
+                        )
+                    }),
+                    // No editor is open, so no buffer needs saving first.
+                    None => self.send(
+                        Command::Takeover {
+                            request,
+                            saved: Vec::new(),
+                        },
+                        cx,
+                    ),
+                }
+            }
+            ConversationRequest::SendWhileBuilding(text) => {
+                let text = text.clone();
+                match self.project_workspace() {
+                    Some(workspace) => workspace.update(cx, |workspace, cx| {
+                        workspace.when_loaded(
+                            move |workspace, window, cx| {
+                                workspace.send_while_building(text, window, cx)
+                            },
+                            window,
+                            cx,
+                        )
+                    }),
+                    // No editor is open, so no buffer needs saving first.
+                    None => self.send(Command::Send(text), cx),
+                }
+            }
+            ConversationRequest::NewConversation => {
+                if let Some(project) = self.selected.as_ref().map(|s| s.project.clone()) {
+                    self.new_conversation(project, window, cx);
+                }
+            }
+            ConversationRequest::SelectConversation(task) => {
+                if let Some(project) = self.selected.as_ref().map(|s| s.project.clone()) {
+                    self.select(project, task.clone(), window, cx);
+                }
+            }
+            ConversationRequest::Refused(reason) => self.notice(reason.clone(), cx),
+        }
+    }
+
+    /// The editor of the selected project, when its Code view was shown.
+    fn project_workspace(&self) -> Option<Entity<Workspace>> {
+        self.selected
+            .as_ref()
+            .and_then(|selected| self.workspaces.get(&selected.project))
+            .cloned()
+    }
+
+    /// Shows the Code view, then runs `then` on its Workspace once its project has opened.
+    fn in_code_view(
+        &mut self,
+        then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.view != ViewKind::Code {
+            self.set_view(ViewKind::Code, window, cx);
+        }
+        let workspace = self.current_workspace(window, cx);
+        workspace.update(cx, |workspace, cx| workspace.when_loaded(then, window, cx));
+    }
+
+    /// The Agents view: the title bar with the view switch, and the conversation centred
+    /// under it.
+    fn agents_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx.theme().mode);
+        let title_bar = TitleBar::new()
+            .bg(Hsla::transparent_black())
+            .border_color(Hsla::transparent_black())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_flex()
+                    .items_center()
+                    .child(view_switch(ViewKind::Agents)),
+            );
+        div()
+            .v_flex()
+            .size_full()
+            .bg(p.chrome())
+            .text_color(p.foreground)
+            .child(title_bar)
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .px(px(PANEL_INSET))
+                    .pb(px(PANEL_INSET))
+                    .child(glass_panel(cx).flex_1().child(self.conversation.clone())),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = match self.view {
+            ViewKind::Code => self.shown_workspace(),
+            ViewKind::Agents => None,
+        };
+        let content = match workspace {
+            // The Workspace draws its own title bar, panes and status bar.
+            Some(workspace) => workspace.into_any_element(),
+            None => self.agents_view(cx),
+        };
+        div()
+            .id("shell")
+            .key_context("Shell")
+            .v_flex()
+            .size_full()
+            .face(&ui_fonts(cx).interface)
+            .child(content)
+    }
+}
+
+/// The Agents | Code switch of the title bar, with `view` selected. A press on it does not
+/// move the window.
+pub(crate) fn view_switch(view: ViewKind) -> impl IntoElement {
+    let hint = tooltip(SWITCH_VIEW, shortcut(SWITCH_VIEW));
+    let button = |id: &'static str, label: &'static str, icon: Lucide, shows: ViewKind| {
+        Button::new(id)
+            .label(label)
+            .icon(icon)
+            .xsmall()
+            .selected(view == shows)
+            .tooltip(hint.clone())
+            .on_click(move |_, window, cx| {
+                let action: Box<dyn Action> = match shows {
+                    ViewKind::Agents => Box::new(ShowAgents),
+                    ViewKind::Code => Box::new(ShowCode),
+                };
+                window.dispatch_action(action, cx);
+            })
+    };
+    div()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            ButtonGroup::new("view-switch")
+                .child(button(
+                    "view-agents",
+                    "Agents",
+                    Lucide::MessagesSquare,
+                    ViewKind::Agents,
+                ))
+                .child(button("view-code", "Code", Lucide::CodeXml, ViewKind::Code)),
+        )
+}
+
+/// What a window shows when it opens: its view and the project it selects. A folder
+/// argument opens that project in the Code view; a saved main window comes back as it was;
+/// a last project from an older release opens in the Agents view; else nothing is
+/// selected. `no_restore` keeps only the folder argument.
+fn initial_window(
+    restore: Option<OpenWindow>,
+    open: Option<String>,
+    last_project: Option<String>,
+    no_restore: bool,
+) -> (ViewKind, Option<String>) {
+    if let Some(folder) = open {
+        return (ViewKind::Code, Some(folder));
+    }
+    if no_restore {
+        return (ViewKind::Agents, None);
+    }
+    match restore.filter(|window| window.kind == WindowKind::Main) {
+        Some(window) => (
+            window.view,
+            window.selected.map(|selected| selected.project),
+        ),
+        None => (ViewKind::Agents, last_project),
+    }
+}
+
+/// The other view.
+fn toggled(view: ViewKind) -> ViewKind {
+    match view {
+        ViewKind::Agents => ViewKind::Code,
+        ViewKind::Code => ViewKind::Agents,
+    }
+}
+
+/// The window's title: "<project name> — Tandem", or "Tandem" with no project.
+fn window_title(project: Option<&str>) -> String {
+    match project {
+        Some(root) => {
+            let name = Path::new(root).file_name().map_or_else(
+                || root.to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            format!("{name} — Tandem")
+        }
+        None => "Tandem".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{initial_window, toggled, window_title};
+    use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
+
+    fn saved(view: ViewKind, project: Option<&str>) -> OpenWindow {
+        OpenWindow {
+            kind: WindowKind::Main,
+            view,
+            selected: project.map(|project| Selected {
+                project: project.to_owned(),
+                task: "task".to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_folder_argument_opens_its_project_in_the_code_view() {
+        assert_eq!(
+            initial_window(
+                Some(saved(ViewKind::Agents, Some("/saved"))),
+                Some("/folder".to_owned()),
+                Some("/last".to_owned()),
+                false,
+            ),
+            (ViewKind::Code, Some("/folder".to_owned()))
+        );
+        assert_eq!(
+            initial_window(None, Some("/folder".to_owned()), None, true),
+            (ViewKind::Code, Some("/folder".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_saved_main_window_comes_back_in_its_view_with_its_project() {
+        assert_eq!(
+            initial_window(
+                Some(saved(ViewKind::Code, Some("/saved"))),
+                None,
+                Some("/last".to_owned()),
+                false,
+            ),
+            (ViewKind::Code, Some("/saved".to_owned()))
+        );
+        assert_eq!(
+            initial_window(Some(saved(ViewKind::Agents, None)), None, None, false),
+            (ViewKind::Agents, None)
+        );
+    }
+
+    #[test]
+    fn a_last_project_alone_opens_in_the_agents_view() {
+        assert_eq!(
+            initial_window(None, None, Some("/last".to_owned()), false),
+            (ViewKind::Agents, Some("/last".to_owned()))
+        );
+    }
+
+    #[test]
+    fn nothing_or_no_restore_opens_the_agents_view_with_no_project() {
+        assert_eq!(
+            initial_window(None, None, None, false),
+            (ViewKind::Agents, None)
+        );
+        assert_eq!(
+            initial_window(
+                Some(saved(ViewKind::Code, Some("/saved"))),
+                None,
+                Some("/last".to_owned()),
+                true,
+            ),
+            (ViewKind::Agents, None)
+        );
+    }
+
+    #[test]
+    fn a_saved_project_window_is_not_the_main_window() {
+        let project = OpenWindow {
+            kind: WindowKind::Project {
+                root: "/saved".to_owned(),
+            },
+            ..saved(ViewKind::Code, Some("/saved"))
+        };
+        assert_eq!(
+            initial_window(Some(project), None, Some("/last".to_owned()), false),
+            (ViewKind::Agents, Some("/last".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_view_switch_goes_to_the_other_view() {
+        assert_eq!(toggled(ViewKind::Agents), ViewKind::Code);
+        assert_eq!(toggled(ViewKind::Code), ViewKind::Agents);
+    }
+
+    #[test]
+    fn the_title_names_the_project_folder() {
+        assert_eq!(
+            window_title(Some("/Users/me/code/tandem")),
+            "tandem — Tandem"
+        );
+        assert_eq!(window_title(Some("/")), "/ — Tandem");
+        assert_eq!(window_title(None), "Tandem");
+    }
+}

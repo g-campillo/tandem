@@ -9,6 +9,7 @@ mod navigation;
 mod selection;
 
 use super::*;
+use crate::shell::{ShowAgents, ShowCode, ToggleView};
 use gpui_kit::component::command::CommandState;
 use tandem_core::edit::comment::LineComment;
 use tandem_core::edit::lines::Direction;
@@ -432,6 +433,9 @@ fn view() -> Vec<CommandSpec> {
             &["cmd-k cmd-s"],
             Global,
         ),
+        spec::<ToggleView>("Switch Agents and Code", View, "⌘E", &["cmd-e"], Global).separated(),
+        spec::<ShowAgents>("Agents View", View, "", &[], Global),
+        spec::<ShowCode>("Code View", View, "", &[], Global),
         spec::<ToggleChat>("Toggle Chat", View, "⌥⌘B", &[], Global).existing(),
         spec::<QuickOpen>("Quick Open", View, "⌘P", &[], Global).existing(),
         spec::<ProjectSearch>("Search Project", View, "⇧⌘F", &[], Global).existing(),
@@ -1157,6 +1161,27 @@ mod tests {
         assert_eq!(spec.shortcut, "F2");
         assert_eq!(spec.keys, ["f2"]);
         assert_eq!(spec.scope, KeyScope::Editor);
+    }
+
+    #[test]
+    fn the_view_switch_is_cmd_e_everywhere_and_each_view_has_a_command() {
+        let spec = commands()
+            .into_iter()
+            .find(|spec| spec.title == "Switch Agents and Code")
+            .expect("Switch Agents and Code is a registry command");
+        assert_eq!(spec.menu, MenuId::View);
+        assert!(spec.in_menu);
+        assert_eq!(spec.shortcut, "⌘E");
+        assert_eq!(spec.keys, ["cmd-e"]);
+        assert_eq!(spec.scope, KeyScope::Global);
+        for title in ["Agents View", "Code View"] {
+            let spec = commands()
+                .into_iter()
+                .find(|spec| spec.title == title)
+                .unwrap_or_else(|| panic!("{title} is not a registry command"));
+            assert_eq!(spec.menu, MenuId::View);
+            assert!(spec.keys.is_empty());
+        }
     }
 
     #[test]

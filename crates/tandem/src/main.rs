@@ -3,6 +3,7 @@ mod conversations;
 mod native_window;
 mod routing;
 mod scrolling;
+mod shell;
 mod workspace;
 
 use anyhow::{Context as _, Result};
@@ -10,6 +11,7 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tandem_core::Store;
+use tandem_core::windows::WindowKind;
 use workspace::*;
 
 fn main() -> Result<()> {
@@ -51,9 +53,19 @@ fn main() -> Result<()> {
         }
     }
     let store = Arc::new(Mutex::new(Store::open(&state_dir)?));
-    if project.is_none() && restore {
-        project = store.lock().unwrap().last_project()?.map(PathBuf::from);
-    }
+    // The main window as it was at the last quit. Damaged saved windows count as none.
+    let saved = if restore {
+        store
+            .lock()
+            .unwrap()
+            .open_windows()
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .filter(|window| window.kind == WindowKind::Main)
+    } else {
+        None
+    };
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
@@ -162,14 +174,16 @@ fn main() -> Result<()> {
             .detach();
             // Each app-wide action has one listener, which finds its window when it runs.
             install_actions(cx);
+            shell::install_actions(cx);
             commands::install(cx);
             cx.on_action(|_: &Quit, cx| {
                 // Every window flushes, so each one says why it cannot close.
                 let close = routing::roots(cx)
                     .into_iter()
                     .fold(true, |close, root| match root {
-                        routing::WindowRoot::Workspace(view) => {
-                            view.update(cx, |view, cx| view.flush_for_close(cx))
+                        routing::WindowRoot::Shell(shell) => {
+                            shell
+                                .update(cx, |shell, cx| shell.flush_for_close(cx))
                                 .unwrap_or(true)
                                 && close
                         }
@@ -192,12 +206,14 @@ fn main() -> Result<()> {
                 },
                 cx,
                 move |window, cx| {
-                    let view = cx.new(|cx| Workspace::new(store.clone(), project, window, cx));
-                    let closing = view.downgrade();
+                    let shell = cx.new(|cx| {
+                        shell::Shell::new(store.clone(), saved, project, !restore, window, cx)
+                    });
+                    let closing = shell.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         closing
-                            .update(cx, |view, cx| {
-                                let close = view.flush_for_close(cx);
+                            .update(cx, |shell, cx| {
+                                let close = shell.flush_for_close(cx);
                                 // Settings belongs to this window, and the app quits
                                 // once no window is left.
                                 if close {
@@ -207,7 +223,7 @@ fn main() -> Result<()> {
                             })
                             .unwrap_or(true)
                     });
-                    view
+                    shell
                 },
             )
             .expect("open Tandem window");
@@ -225,11 +241,7 @@ fn main() -> Result<()> {
                 })
                 .expect("set Tandem root material");
             let window = handle.0;
-            routing::register(
-                window,
-                routing::WindowRoot::Workspace(handle.1.downgrade()),
-                cx,
-            );
+            routing::register(window, routing::WindowRoot::Shell(handle.1.downgrade()), cx);
             cx.observe_release(&handle.1, move |_, cx| routing::unregister(window, cx))
                 .detach();
             cx.activate(true);

@@ -12,11 +12,12 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_core::layout::{Pane, PaneSide};
+use tandem_core::windows::ViewKind;
 
 impl Workspace {
-    /// The title bar: the traffic lights' space, the command center in the middle and, on
-    /// the right, the takeover notice and the switches for the explorer, the panel below
-    /// the editor and the chat.
+    /// The title bar: the traffic lights' space and the Agents | Code switch, the command
+    /// center in the middle and, on the right, the takeover notice and the switches for the
+    /// explorer, the panel below the editor and the chat.
     pub(super) fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx.theme().mode);
         let face = self.look.fonts.interface.clone();
@@ -121,7 +122,14 @@ impl Workspace {
         TitleBar::new()
             .bg(Hsla::transparent_black())
             .border_color(Hsla::transparent_black())
-            .child(div().flex_1().min_w_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_flex()
+                    .items_center()
+                    .child(crate::shell::view_switch(ViewKind::Code)),
+            )
             .child(center)
             .child(
                 div()

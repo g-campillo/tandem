@@ -2,6 +2,7 @@
 //! listener of an action, so each action has one listener, installed once, and it picks the
 //! target window when the action runs.
 
+use crate::shell::Shell;
 use crate::workspace::Workspace;
 use gpui_kit::{Action, AnyWindowHandle, App, Context, Global, WeakEntity, Window};
 
@@ -21,7 +22,7 @@ impl Global for Windows {}
 /// The root view of a window.
 #[derive(Clone)]
 pub(crate) enum WindowRoot {
-    Workspace(WeakEntity<Workspace>),
+    Shell(WeakEntity<Shell>),
 }
 
 /// Where a shortcut or menu command goes.
@@ -121,32 +122,73 @@ pub(crate) fn action_target(cx: &App) -> Target<AnyWindowHandle> {
     )
 }
 
-/// Runs `handler` on the Workspace of the window `handle`. Dispatch runs while GPUI has
-/// borrowed the window, so the update is deferred until that borrow is released instead of
-/// losing the action.
-pub(crate) fn defer_on_workspace(
-    handle: AnyWindowHandle,
-    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-    cx: &mut App,
-) {
-    let root = cx.try_global::<Windows>().and_then(|windows| {
+/// The root view of the window `handle`, when it is registered.
+fn root_of(handle: AnyWindowHandle, cx: &App) -> Option<WindowRoot> {
+    cx.try_global::<Windows>().and_then(|windows| {
         windows
             .entries
             .iter()
             .find(|(entry, _)| *entry == handle)
             .map(|(_, root)| root.clone())
-    });
-    let Some(WindowRoot::Workspace(view)) = root else {
+    })
+}
+
+/// Runs `handler` on the Shell of the window `handle`. Dispatch runs while GPUI has
+/// borrowed the window, so the update is deferred until that borrow is released instead of
+/// losing the action.
+pub(crate) fn defer_on_shell(
+    handle: AnyWindowHandle,
+    handler: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+    cx: &mut App,
+) {
+    let Some(WindowRoot::Shell(shell)) = root_of(handle, cx) else {
         return;
     };
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, cx| {
-            view.update(cx, |view, cx| handler(view, window, cx))
+            shell.update(cx, |shell, cx| handler(shell, window, cx))
         });
     });
 }
 
-/// Runs `handler` on the target window's Workspace, deferred until GPUI releases the window.
+/// Runs `handler` on the Workspace that the window `handle` shows, deferred as
+/// `defer_on_shell` is. Only the Code view shows a Workspace: in the Agents view the
+/// editor's commands do nothing.
+pub(crate) fn defer_on_workspace(
+    handle: AnyWindowHandle,
+    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    cx: &mut App,
+) {
+    let Some(WindowRoot::Shell(shell)) = root_of(handle, cx) else {
+        return;
+    };
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            let workspace = shell
+                .update(cx, |shell, cx| shell.code_workspace(window, cx))
+                .ok()
+                .flatten();
+            if let Some(workspace) = workspace {
+                workspace.update(cx, |view, cx| handler(view, window, cx));
+            }
+        });
+    });
+}
+
+/// Runs `handler` on the target window's Shell, deferred until GPUI releases the window.
+pub(crate) fn on_shell<A: Action>(
+    cx: &mut App,
+    handler: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+) {
+    cx.on_action(move |_: &A, cx| {
+        if let Target::Root(handle) = action_target(cx) {
+            defer_on_shell(handle, handler, cx);
+        }
+    });
+}
+
+/// Runs `handler` on the Workspace that the target window shows in its Code view, deferred
+/// until GPUI releases the window.
 pub(crate) fn on_workspace<A: Action>(
     cx: &mut App,
     handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),

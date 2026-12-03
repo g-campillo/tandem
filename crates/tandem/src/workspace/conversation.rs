@@ -8,6 +8,7 @@ use super::*;
 use crate::conversations::{
     ConversationActivity, ConversationEvent, ConversationLink, conversations,
 };
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::input::TextareaState;
 use std::cell::RefCell;
 use std::path::Path;
@@ -20,11 +21,18 @@ use tandem_core::chat::{Mode, Phase};
 /// up to this many lines; a longer message scrolls inside the box.
 const COMPOSER_MAX_LINES: usize = 8;
 
-/// One conversation's transcript, cards and composer. The editor shows it in its chat pane.
-/// Anything that needs the editor is asked of the host with a `ConversationRequest`.
+/// The message column of the Agents view is at most this wide, so lines stay readable in a
+/// wide window.
+const CENTERED_WIDTH: f32 = 760.;
+
+/// One conversation's transcript, cards and composer. The Agents view shows it centred;
+/// the Code view shows it in its chat pane. Anything that needs the editor is asked of the
+/// host with a `ConversationRequest`.
 pub(crate) struct ConversationView {
     /// The conversation shown.
     link: Option<ConversationLink>,
+    /// How the view is laid out in the view that shows it.
+    layout: ConversationLayout,
     /// The root of the shown conversation's project.
     pub(super) project: Option<PathBuf>,
     /// The project's git branch: read when the conversation is shown, then kept current by
@@ -65,6 +73,16 @@ pub(crate) struct ConversationView {
     _composer_events: Subscription,
     /// The registry's news about the conversations of every project.
     _conversation_events: Subscription,
+}
+
+/// How a conversation view is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ConversationLayout {
+    /// In the Code view's chat pane: the conversation fills the pane.
+    #[default]
+    Pane,
+    /// In the Agents view: the conversation is a column in the middle of the window.
+    Centered,
 }
 
 /// What the conversation asks of its host, which has the editor.
@@ -124,6 +142,7 @@ impl ConversationView {
         );
         Self {
             link: None,
+            layout: ConversationLayout::default(),
             project: None,
             branch: None,
             listed_activity: HashMap::new(),
@@ -218,6 +237,14 @@ impl ConversationView {
             branch.as_deref(),
         ) {
             self.branch = branch;
+            cx.notify();
+        }
+    }
+
+    /// Lays the view out for the view that shows it.
+    pub(crate) fn set_layout(&mut self, layout: ConversationLayout, cx: &mut Context<Self>) {
+        if self.layout != layout {
+            self.layout = layout;
             cx.notify();
         }
     }
@@ -396,6 +423,26 @@ impl ConversationView {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.chat_panel(window, cx)
+        let panel = self.chat_panel(window, cx);
+        match self.layout {
+            ConversationLayout::Pane => panel,
+            ConversationLayout::Centered => div()
+                .h_flex()
+                .justify_center()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(
+                    div()
+                        .v_flex()
+                        .h_full()
+                        .w_full()
+                        .max_w(px(CENTERED_WIDTH))
+                        .min_w_0()
+                        .min_h_0()
+                        .child(panel),
+                )
+                .into_any_element(),
+        }
     }
 }

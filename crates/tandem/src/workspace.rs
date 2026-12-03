@@ -20,15 +20,18 @@ mod provider;
 mod settings;
 mod settings_languages;
 mod settings_look;
-mod settings_window;
+pub(crate) mod settings_window;
 mod tools;
 mod usage_rings;
 mod view;
 use chat::ChatUi;
-use chat_logic::{BottomTab, PanelFocus, next_bottom, panel_focus, still_working_on_close};
+pub(crate) use chat_logic::still_working_on_close;
+use chat_logic::{BottomTab, PanelFocus, next_bottom, panel_focus};
+pub(crate) use chrome_logic::tooltip;
+pub(crate) use conversation::{ConversationLayout, ConversationRequest, ConversationView};
 pub(crate) use ide::EditorPrefsVersion;
 use look::LookUi;
-pub(crate) use look::SharedLook;
+pub(crate) use look::{SharedLook, apply_look_to_window};
 use panes::PaneUi;
 pub(crate) use panes::SharedPanes;
 pub use panes::SwapPanes;
@@ -87,11 +90,20 @@ actions!(
 /// Claude edits the files on disk during a takeover, so the editor writes none of them.
 const TAKEOVER_SAVE_PAUSED: &str = "Claude is editing files; saving is paused.";
 
+/// What a Workspace asks of the Shell that shows it.
+pub(crate) enum WorkspaceEvent {
+    /// Open the project folder at this path: a recent project was picked.
+    OpenFolder(PathBuf),
+    /// Open the Settings window.
+    OpenSettings,
+}
+
+impl EventEmitter<WorkspaceEvent> for Workspace {}
+
 /// Menu/shortcut commands must work even when the old editor focus handle is
-/// temporarily absent from the view tree (for example while showing a diff).
+/// temporarily absent from the view tree (for example while showing a diff). The Shell
+/// installs the commands that also work in the Agents view (`shell::install_actions`).
 pub fn install_actions(cx: &mut App) {
-    routing::on_workspace::<Settings>(cx, |v, _, cx| v.open_settings(cx));
-    routing::on_workspace::<OpenProject>(cx, |v, w, c| v.choose_project(w, c));
     routing::on_workspace::<ShowRecent>(cx, |v, _, c| {
         v.show_recent = !v.show_recent;
         c.notify();
@@ -123,7 +135,6 @@ pub fn install_actions(cx: &mut App) {
         c.notify();
     });
     routing::on_workspace::<SwapPanes>(cx, |v, _, c| v.swap_panes(c));
-    routing::on_workspace::<FocusChat>(cx, |v, w, c| v.focus_chat(w, c));
     routing::on_workspace::<FormatFile>(cx, |v, w, c| v.format_document(w, c));
     routing::on_workspace::<References>(cx, |v, w, c| {
         v.language_action("textDocument/references", w, c)
@@ -131,9 +142,6 @@ pub fn install_actions(cx: &mut App) {
     routing::on_workspace::<Symbols>(cx, |v, w, c| {
         v.language_action("textDocument/documentSymbol", w, c)
     });
-    routing::on_workspace::<NewTask>(cx, |v, w, c| v.new_conversation(w, c));
-    routing::on_workspace::<StopClaude>(cx, |v, _, c| v.chat_command(Command::Stop, c));
-    routing::on_workspace::<CheckMyWork>(cx, |v, _, c| v.chat_command(Command::CheckMyWork, c));
     routing::on_workspace::<ShowProblems>(cx, |v, _, c| {
         v.bottom = Some(BottomTab::Problems);
         c.notify();
@@ -192,6 +200,8 @@ pub struct Workspace {
     last_index: Instant,
     epoch: u64,
     loading: bool,
+    /// What waits for the project to finish opening (`when_loaded`).
+    after_load: Vec<AfterLoad>,
     copy_inflight: bool,
     disk_events: Arc<AtomicBool>,
     source_generation: Arc<AtomicU64>,
@@ -210,7 +220,13 @@ pub struct Workspace {
     commands: commands::CommandsUi,
 }
 
+/// Something the Shell asked of a Workspace whose project is still opening.
+type AfterLoad = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
 impl Workspace {
+    /// The editor of the project at `initial`, or the welcome view without one. The Shell
+    /// that owns the window sets its theme, title and look, and gives the Workspace its
+    /// conversation view (`set_conversation`).
     pub fn new(
         store: Arc<Mutex<Store>>,
         initial: Option<PathBuf>,
@@ -218,8 +234,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         ide::register_language_rules(cx);
-        let appearance = crate::appearance::install(window, cx);
-        window.set_window_title("Tandem");
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files · ⇧⌘E"));
         let subscription = cx.subscribe_in(
             &query,
@@ -257,13 +271,6 @@ impl Workspace {
             }),
             cx.observe_global::<SharedPanes>(|this, cx| this.adopt_panes(cx)),
             cx.observe_global::<EditorPrefsVersion>(|this, _| this.forget_editor_prefs()),
-            // With no window in front, shortcuts and menu commands go to the window that was
-            // in front last.
-            cx.observe_window_activation(window, |_, window, cx| {
-                if window.is_window_active() {
-                    routing::set_last_active(window.window_handle(), cx);
-                }
-            }),
         ];
         let mut view = Self {
             chat: ChatUi::new(window, cx),
@@ -297,14 +304,12 @@ impl Workspace {
             last_index: Instant::now(),
             epoch: 0,
             loading: false,
+            after_load: Vec::new(),
             copy_inflight: false,
             disk_events: Arc::new(AtomicBool::new(false)),
             source_generation: Arc::new(AtomicU64::new(0)),
             _watcher: None,
-            _subscriptions: [appearance, subscription]
-                .into_iter()
-                .chain(shared)
-                .collect(),
+            _subscriptions: [subscription].into_iter().chain(shared).collect(),
             terminal: None,
             bottom: None,
             diff: None,
@@ -349,7 +354,32 @@ impl Workspace {
         view
     }
 
-    fn message(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+    /// Runs `then` once the project has opened, or now when it is not opening. What the
+    /// Shell asks of a Workspace it has just created waits for the project's files and tabs.
+    pub(crate) fn when_loaded(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loading {
+            self.after_load.push(Box::new(then));
+        } else {
+            then(self, window, cx);
+        }
+    }
+
+    /// Runs what waited for the project to open (`when_loaded`).
+    fn run_after_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        for then in std::mem::take(&mut self.after_load) {
+            then(self, window, cx);
+        }
+    }
+
+    pub(crate) fn message(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         self.status = text.into();
         self.error = error;
         cx.notify();
@@ -407,14 +437,10 @@ impl Workspace {
         }
         Ok(())
     }
+    /// Saves the drafts and the layout before the window closes. Refuses, with the reason in
+    /// the status bar, while a file operation runs. The Shell refuses first while Claude
+    /// works.
     pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let running = crate::conversations::conversations(cx)
-            .read(cx)
-            .running_count();
-        if running > 0 {
-            self.message(still_working_on_close(running), true, cx);
-            return false;
-        }
         if self.tabs.iter().any(|t| t.saving) || self.loading || self.copy_inflight {
             self.message(
                 "Wait for the current file operation before closing.",
@@ -469,34 +495,8 @@ impl Workspace {
         .detach();
     }
 
-    fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_inflight {
-            self.message("Finish the file-copy operation first.", false, cx);
-            return;
-        }
-        let selected = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open project folder".into()),
-        });
-        let weak = cx.entity().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let result = selected.await;
-                let _ = weak.update_in(cx, |view, window, cx| match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            view.open_project(path, window, cx);
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    _ => view.message("Could not open the folder picker.", true, cx),
-                });
-            })
-            .detach();
-    }
-
+    /// Opens the project at `path`, once, when the Workspace is created: the Shell shows
+    /// another project in a Workspace of its own.
     fn open_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.running_here {
             self.message(
@@ -570,9 +570,7 @@ impl Workspace {
                         view.terminal = None; view.bottom = None; view._watcher = None;
                         view.project = Some(loaded.project.clone()); view.index = loaded.index; view.show_recent = false;
                         view.dev.reset(loaded.tools, window, cx);
-                        view.start_chat(window, cx);
-                        let name = loaded.project.root.file_name().map(|name| name.to_string_lossy()).unwrap_or_else(|| "Project".into());
-                        window.set_window_title(&format!("{name} — Tandem"));
+                        view.host_conversations(cx);
                         view.expanded.clear(); view.search_hits.clear();
                         view.set_sidebar(Sidebar::Files, window, cx);
                         for document in loaded.documents { view.add_tab(document, window, cx); }
@@ -589,6 +587,7 @@ impl Workspace {
                     }
                 }
             });
+            let _ = weak.update_in(cx, |view, window, cx| view.run_after_load(window, cx));
         }).detach();
     }
 
@@ -645,7 +644,7 @@ impl Workspace {
         self.changed(cx);
         self.sync_language(cx);
     }
-    fn open_file(
+    pub(crate) fn open_file(
         &mut self,
         path: String,
         new: bool,
