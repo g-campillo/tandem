@@ -11,8 +11,9 @@ use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
 use crate::protocol::{
     Event, HelloData, HostRequest, Incoming, NameData, OpenSession, Outgoing, PROTOCOL_VERSION,
-    Policy, ResponseBody, SessionData, Turn, TurnStatus, WireError,
+    Policy, ResponseBody, SessionData, Steer, Turn, TurnStatus, WireError,
 };
+use crate::queue::{SendAction, send_action};
 use crate::state::{
     BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
     HostAnswer, HostAsk, HostQuestion, InstallInfo, LimitWindow, Progress, QueuedMessage, Signal,
@@ -1378,7 +1379,7 @@ impl Controller {
     fn send_message(&mut self, message: &UserMessage) {
         // The message tells Claude what the permission mode allows, so it follows the
         // saved mode, as the turn does.
-        self.refresh_prefs();
+        let prefs = self.refresh_prefs();
         let state = self.snapshot();
         let text = message.text.trim();
         let problem = if !matches!(state.connection, Connection::Ready { .. }) {
@@ -1398,10 +1399,14 @@ impl Controller {
             return self.set_banner(problem);
         }
         if state.turn.is_some() || state.preparing_takeover {
-            return self.enqueue(UserMessage {
+            let message = UserMessage {
                 text: text.to_owned(),
                 attachments: message.attachments.clone(),
-            });
+            };
+            return match send_action(&state, prefs.while_working, text) {
+                SendAction::Steer => self.steer(message),
+                _ => self.enqueue(message),
+            };
         }
         self.start_message(message);
     }
@@ -1451,6 +1456,30 @@ impl Controller {
         self.start_turn_with(kind, prompt, policy, message.paths());
         if let Some(pending) = naming {
             self.request_name(pending, text);
+        }
+    }
+
+    /// Gives a message sent while Claude works to the running turn; Claude reads it at its
+    /// next step. A message the turn can no longer take waits in the queue.
+    fn steer(&mut self, message: UserMessage) {
+        let steer = Steer {
+            text: message.text.clone(),
+            attachments: message.paths(),
+        };
+        match self.request(|id| Outgoing::Steer { id, steer }, COMMAND_TIMEOUT) {
+            // The message shows at once; Claude reads it at its next step.
+            Ok(_) => self.append_item(ItemKind::User {
+                text: message.text,
+                attachments: message.attachments,
+            }),
+            // The file cannot be read or the frame is wrong: sending it later fails the same
+            // way.
+            Err(error) if matches!(error.code.as_deref(), Some("attachment" | "bad_request")) => {
+                self.set_banner(error.message)
+            }
+            // The turn ended meanwhile, or the helper could not take it: it waits for the
+            // next turn.
+            Err(_) => self.enqueue(message),
         }
     }
 

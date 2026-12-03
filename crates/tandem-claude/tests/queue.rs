@@ -1,13 +1,16 @@
-//! Messages sent while Claude works, against the scripted fake helper: the queue waits for
-//! the running turn, Stop and a failed turn pause it, and Send now resumes it.
+//! Messages sent while Claude works, against the scripted fake helper: Steer gives the
+//! message to the running turn, the queue waits for the running turn, Stop and a failed turn
+//! pause it, and Send now resumes it.
 
 mod support;
 
 use serde_json::{Value, json};
 use std::sync::Arc;
-use support::{Harness, event, expect, open_ok, preamble, reply_ok, turn_finished, turn_ok_with};
-use tandem_claude::{ChatState, Command, Connection};
-use tandem_core::chat::{ChatPrefs, ItemKind, WhileWorking};
+use support::{
+    Harness, event, expect, open_ok, preamble, reply_error, reply_ok, turn_finished, turn_ok_with,
+};
+use tandem_claude::{ChatState, Command, Connection, UserMessage};
+use tandem_core::chat::{Attachment, AttachmentKind, ChatPrefs, ItemKind, WhileWorking};
 
 /// The last thing Claude says in a script's final turn.
 const DONE: &str = "Done.";
@@ -71,12 +74,17 @@ fn finished(harness: &Harness) -> Arc<ChatState> {
     })
 }
 
-/// Sends `first` and waits for its turn, then sends `second` and waits until it is queued.
-fn queue_behind_first(harness: &Harness) {
+/// Sends `first` and waits for its turn, then sends `message` while Claude works.
+fn send_during_first(harness: &Harness, message: impl Into<UserMessage>) {
     harness.wait_ready();
     harness.send(Command::Send("first".into()));
     harness.wait_for("the first turn", |state| state.turn.is_some());
-    harness.send(Command::Send("second".into()));
+    harness.send(Command::Send(message.into()));
+}
+
+/// Sends `first` and waits for its turn, then sends `second` and waits until it is queued.
+fn queue_behind_first(harness: &Harness) {
+    send_during_first(harness, "second");
     harness.wait_for("a queued message", |state| state.queued.len() == 1);
 }
 
@@ -346,5 +354,201 @@ fn set_while_working_saves_the_preference() {
     });
     let saved = harness.with_store(|store| store.chat_prefs().unwrap());
     assert_eq!(saved.while_working, WhileWorking::Queue);
+    harness.finish();
+}
+
+#[test]
+fn a_message_sent_while_claude_works_steers_the_turn() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "first"})),
+            vec![
+                expect(json!({"type": "steer", "text": "also tests"})),
+                reply_ok(json!({})),
+                assistant(DONE),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    send_during_first(&harness, "also tests");
+
+    let state = finished(&harness);
+    let kinds: Vec<&ItemKind> = state.items.iter().map(|item| &item.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &ItemKind::user("first"),
+            &ItemKind::user("also tests"),
+            &ItemKind::Assistant { text: DONE.into() },
+        ]
+    );
+    assert_eq!(turn_texts(&harness), ["first"]);
+    assert!(state.queued.is_empty());
+    assert_eq!(state.banner, None);
+    harness.finish();
+}
+
+#[test]
+fn a_steer_carries_its_attachments() {
+    let mut harness = Harness::new();
+    let path = harness.temp.path().join("notes.txt");
+    std::fs::write(&path, "Run the tests first.").unwrap();
+    let path = path.to_str().expect("UTF-8 path").to_owned();
+    harness.start(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "first"})),
+            vec![
+                expect(json!({"type": "steer", "text": "Read this", "attachments": [path]})),
+                reply_ok(json!({})),
+                assistant(DONE),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    let attachments = vec![Attachment {
+        path: path.clone(),
+        kind: AttachmentKind::Text,
+    }];
+    send_during_first(
+        &harness,
+        UserMessage {
+            text: "Read this".into(),
+            attachments: attachments.clone(),
+        },
+    );
+
+    let state = finished(&harness);
+    assert_eq!(
+        state.items[1].kind,
+        ItemKind::User {
+            text: "Read this".into(),
+            attachments,
+        }
+    );
+    assert_eq!(harness.sent_of("steer")[0]["attachments"], json!([path]));
+    assert_eq!(turn_texts(&harness), ["first"]);
+    harness.finish();
+}
+
+#[test]
+fn a_steer_the_turn_can_no_longer_take_is_queued() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "first"})),
+            vec![
+                expect(json!({"type": "steer", "text": "also tests"})),
+                reply_error(
+                    "no_turn",
+                    "Claude is not working on a turn that can take a message.",
+                ),
+                turn_finished(3, "completed"),
+            ],
+            turn_ok_with(json!({"text": "also tests"})),
+            vec![assistant(DONE), turn_finished(5, "completed")],
+        ]
+        .concat(),
+    );
+    send_during_first(&harness, "also tests");
+
+    let state = finished(&harness);
+    assert_eq!(user_texts(&state), ["first", "also tests"]);
+    assert_eq!(turn_texts(&harness), ["first", "also tests"]);
+    assert_eq!(harness.sent_of("steer").len(), 1);
+    assert!(state.queued.is_empty());
+    assert_eq!(state.banner, None);
+    harness.finish();
+}
+
+#[test]
+fn a_slash_command_sent_while_claude_works_is_queued() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "first"})),
+            vec![json!({"sleep_ms": 800}), turn_finished(3, "completed")],
+            turn_ok_with(json!({"text": "/compact"})),
+            vec![assistant(DONE), turn_finished(4, "completed")],
+        ]
+        .concat(),
+    );
+    send_during_first(&harness, "/compact");
+    let waiting = harness.wait_for("a queued message", |state| state.queued.len() == 1);
+    assert_eq!(queued_texts(&waiting), ["/compact"]);
+
+    let state = finished(&harness);
+    assert_eq!(user_texts(&state), ["first", "/compact"]);
+    assert_eq!(turn_texts(&harness), ["first", "/compact"]);
+    assert!(harness.sent_of("steer").is_empty());
+    harness.finish();
+}
+
+#[test]
+fn a_steer_with_an_unreadable_file_shows_the_banner() {
+    const UNREADABLE: &str = "Could not attach a.txt: it cannot be read.";
+    let mut harness = Harness::new();
+    let path = harness.temp.path().join("a.txt");
+    let path = path.to_str().expect("UTF-8 path").to_owned();
+    harness.start(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "first"})),
+            vec![
+                expect(json!({"type": "steer", "text": "Read this", "attachments": [path]})),
+                reply_error("attachment", UNREADABLE),
+                json!({"sleep_ms": 800}),
+                assistant(DONE),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    send_during_first(
+        &harness,
+        UserMessage {
+            text: "Read this".into(),
+            attachments: vec![Attachment {
+                path,
+                kind: AttachmentKind::Text,
+            }],
+        },
+    );
+
+    let refused = harness.wait_for("the attachment banner", |state| {
+        state.banner.as_deref() == Some(UNREADABLE)
+    });
+    assert!(refused.turn.is_some());
+    assert_eq!(user_texts(&refused), ["first"]);
+    assert!(refused.queued.is_empty());
+
+    let state = finished(&harness);
+    assert_eq!(user_texts(&state), ["first"]);
+    assert!(state.queued.is_empty());
+    assert_eq!(turn_texts(&harness), ["first"]);
+    harness.finish();
+}
+
+#[test]
+fn the_queue_choice_never_steers() {
+    let mut harness = queueing();
+    harness.start(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "first"})),
+            vec![json!({"sleep_ms": 800}), turn_finished(3, "completed")],
+            turn_ok_with(json!({"text": "second"})),
+            vec![assistant(DONE), turn_finished(4, "completed")],
+        ]
+        .concat(),
+    );
+    queue_behind_first(&harness);
+
+    let state = finished(&harness);
+    assert_eq!(user_texts(&state), ["first", "second"]);
+    assert!(harness.sent_of("steer").is_empty());
     harness.finish();
 }
