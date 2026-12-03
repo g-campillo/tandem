@@ -10,11 +10,13 @@ use crate::appearance::{interface_text, navigation_button, palette, solid_sectio
 use crate::conversations::{
     ConversationActivity, ConversationEvent, ConversationLink, conversations,
 };
+use crate::shell::ChatWidthGlobal;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use std::cell::RefCell;
 use std::path::Path;
 use tandem_claude::gate::HANDOVER_RUNNING;
@@ -25,10 +27,6 @@ use tandem_core::chat::{Builder, Mode, Phase};
 /// The message box starts one line tall and grows with its text, wrapped lines included,
 /// up to this many lines; a longer message scrolls inside the box.
 const COMPOSER_MAX_LINES: usize = 8;
-
-/// The message column of the Agents view is at most this wide, so lines stay readable in a
-/// wide window.
-const CENTERED_WIDTH: f32 = 760.;
 
 /// The choices of the Who builds card: the builder, its icon, its name and what it means.
 const BUILDER_CHOICES: [(Builder, Lucide, &str, &str); 2] = [
@@ -102,7 +100,8 @@ pub(crate) enum ConversationLayout {
     /// In the Code view's chat pane: the conversation fills the pane.
     #[default]
     Pane,
-    /// In the Agents view: the conversation is a column in the middle of the window.
+    /// In the Agents view: the conversation is a column in the middle of the window, as wide
+    /// as the Chat width setting allows.
     Centered,
 }
 
@@ -274,6 +273,16 @@ impl ConversationView {
     /// view's chat pane. In the Agents view the sidebar lists the conversations.
     pub(super) fn shows_header(&self) -> bool {
         self.layout == ConversationLayout::Pane
+    }
+
+    /// How wide the conversation's column is at most: in the Agents view the Chat width
+    /// setting's width, or none at Full; in the Code view's chat pane none, as the
+    /// conversation fills the pane.
+    pub(super) fn column_width(&self, cx: &App) -> Option<Pixels> {
+        match self.layout {
+            ConversationLayout::Pane => None,
+            ConversationLayout::Centered => cx.global::<ChatWidthGlobal>().0.max_width().map(px),
+        }
     }
 
     /// The card above the composer of a new conversation: who builds, Claude or the user.
@@ -554,7 +563,7 @@ impl Render for ConversationView {
                         .v_flex()
                         .h_full()
                         .w_full()
-                        .max_w(px(CENTERED_WIDTH))
+                        .when_some(self.column_width(cx), |column, width| column.max_w(width))
                         .min_w_0()
                         .min_h_0()
                         .child(panel),
