@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use tandem_core::Store;
 use tandem_core::chat::{
     Attachment, Builder, ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel,
-    PermissionMode, TakeoverScope, TaskSummary,
+    PermissionMode, TakeoverScope, TaskSummary, WhileWorking,
 };
 
 /// How far Tandem got in reaching Claude.
@@ -232,6 +232,11 @@ pub struct ChatState {
     /// When the running turn started (epoch ms).
     pub turn_started_ms: Option<i64>,
     pub usage: UsageState,
+    /// Messages sent while Claude worked, oldest first; not saved.
+    pub queued: Vec<QueuedMessage>,
+    /// Stop or a failed turn paused the queue: nothing goes until Send now or a new queued
+    /// message.
+    pub queue_paused: bool,
 }
 
 impl ChatState {
@@ -257,6 +262,8 @@ impl ChatState {
             progress: None,
             turn_started_ms: None,
             usage: UsageState::default(),
+            queued: Vec::new(),
+            queue_paused: false,
         }
     }
 }
@@ -291,6 +298,13 @@ impl From<String> for UserMessage {
             attachments: Vec::new(),
         }
     }
+}
+
+/// A message waiting for the running turn to end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub id: u64,
+    pub message: UserMessage,
 }
 
 /// What the UI asks the controller to do.
@@ -348,6 +362,12 @@ pub enum Command {
     RefreshUsage,
     /// Another conversation saved preferences: read them again.
     RefreshPrefs,
+    /// What Send does while Claude works.
+    SetWhileWorking(WhileWorking),
+    /// Take a queued message out of the queue.
+    UnqueueMessage(u64),
+    /// "Send now": resume the queue and send its next message when Claude is idle.
+    ResumeQueue,
     Shutdown,
 }
 

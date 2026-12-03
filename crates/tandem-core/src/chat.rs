@@ -129,6 +129,17 @@ impl PermissionMode {
     }
 }
 
+/// What Send does while Claude works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhileWorking {
+    /// Claude gets the message in the running turn, at its next step.
+    #[default]
+    Steer,
+    /// The message goes as the next turn once the running one ends.
+    Queue,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatPrefs {
@@ -139,6 +150,7 @@ pub struct ChatPrefs {
     pub help_levels: BTreeMap<String, HelpLevel>,
     /// The builder that a new conversation starts with: the last one chosen.
     pub last_builder: Builder,
+    pub while_working: WhileWorking,
 }
 
 impl Default for ChatPrefs {
@@ -150,6 +162,7 @@ impl Default for ChatPrefs {
             permission_mode: PermissionMode::Ask,
             help_levels: BTreeMap::new(),
             last_builder: Builder::Me,
+            while_working: WhileWorking::Steer,
         }
     }
 }
@@ -1213,8 +1226,27 @@ mod tests {
                 permission_mode: PermissionMode::Ask,
                 help_levels: BTreeMap::new(),
                 last_builder: Builder::Me,
+                while_working: WhileWorking::Steer,
             }
         );
+    }
+
+    #[test]
+    fn prefs_saved_without_while_working_steer_and_queue_round_trips() {
+        let saved_before = serde_json::from_str::<ChatPrefs>(
+            r#"{"model":"opus","effort":null,"use_my_setup":false,"help_levels":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(saved_before.while_working, WhileWorking::Steer);
+        assert_eq!(ChatPrefs::default().while_working, WhileWorking::Steer);
+
+        let prefs = ChatPrefs {
+            while_working: WhileWorking::Queue,
+            ..ChatPrefs::default()
+        };
+        let json = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(json["while_working"], "queue");
+        assert_eq!(serde_json::from_value::<ChatPrefs>(json).unwrap(), prefs);
     }
 
     #[test]

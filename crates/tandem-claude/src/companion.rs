@@ -15,8 +15,8 @@ use crate::protocol::{
 };
 use crate::state::{
     BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
-    HostAnswer, HostAsk, HostQuestion, InstallInfo, LimitWindow, Progress, Signal, TurnKind,
-    UserMessage,
+    HostAnswer, HostAsk, HostQuestion, InstallInfo, LimitWindow, Progress, QueuedMessage, Signal,
+    TurnKind, UserMessage,
 };
 use crate::takeover;
 use anyhow::{Context, Result, anyhow};
@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use tandem_core::attachment::{MAX_ATTACHMENTS, TOO_MANY};
 use tandem_core::chat::{
     ActivityKind, Builder, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode,
-    NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult,
+    NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult, WhileWorking,
 };
 use tandem_core::{Project, Store, new_id, normalized_relative, now_ms};
 
@@ -262,6 +262,7 @@ fn run(
                 naming: HashMap::new(),
                 claim: None,
                 opened_with: None,
+                next_queued: 1,
             };
             controller.connect();
             controller.serve();
@@ -429,6 +430,8 @@ pub(crate) struct Controller {
     pub(crate) claim: Option<GateTicket>,
     /// What the open session was launched with (`session_launch`); `None` without a helper.
     opened_with: Option<(bool, bool)>,
+    /// The id of the next message queued while Claude works.
+    next_queued: u64,
 }
 
 impl Controller {
@@ -539,6 +542,9 @@ impl Controller {
             Command::RefreshPrefs => {
                 self.refresh_prefs();
             }
+            Command::SetWhileWorking(choice) => self.set_while_working(choice),
+            Command::UnqueueMessage(id) => self.unqueue(id),
+            Command::ResumeQueue => self.resume_queue(),
             Command::Reconnect => {
                 if self.snapshot().turn.is_none() {
                     self.connect();
@@ -1055,6 +1061,7 @@ impl Controller {
                 if let Some(kind) = turn {
                     self.after_turn(kind, TurnStatus::Error);
                 }
+                self.pause_queue();
                 self.drop_client();
                 self.update(|state| state.connection = Connection::Refused { reason: detail });
             }
@@ -1070,6 +1077,10 @@ impl Controller {
                     TurnStatus::Error => self.end_turn_with_error(error),
                 }
                 self.after_turn(kind, status);
+                if status == TurnStatus::Error {
+                    self.pause_queue();
+                }
+                self.drain_queue();
             }
             Event::SessionClosed { reason } => {
                 let tail = self
@@ -1156,6 +1167,7 @@ impl Controller {
             self.settle_takeover(&kind, TurnStatus::Error);
             self.end_turn_with_error(None);
             self.after_turn(kind, TurnStatus::Error);
+            self.pause_queue();
         }
         let detail = stderr_tail
             .lines()
@@ -1371,8 +1383,6 @@ impl Controller {
         let text = message.text.trim();
         let problem = if !matches!(state.connection, Connection::Ready { .. }) {
             Some(NOT_CONNECTED)
-        } else if state.turn.is_some() {
-            Some("Claude is still working. Wait for it, or press Stop.")
         } else if state.task.is_none() {
             Some("There is no task to send this to.")
         } else if text.is_empty() && message.attachments.is_empty() {
@@ -1387,6 +1397,22 @@ impl Controller {
         if let Some(problem) = problem {
             return self.set_banner(problem);
         }
+        if state.turn.is_some() || state.preparing_takeover {
+            return self.enqueue(UserMessage {
+                text: text.to_owned(),
+                attachments: message.attachments.clone(),
+            });
+        }
+        self.start_message(message);
+    }
+
+    /// Sends a checked message while Claude is idle: a chat turn, or the answer that a
+    /// paused takeover waits for.
+    fn start_message(&mut self, message: &UserMessage) {
+        // A message from the queue follows the prefs saved while it waited.
+        self.refresh_prefs();
+        let state = self.snapshot();
+        let text = message.text.trim();
         let Some(mut task) = state.task.clone() else {
             return;
         };
@@ -1426,6 +1452,74 @@ impl Controller {
         if let Some(pending) = naming {
             self.request_name(pending, text);
         }
+    }
+
+    /// Puts a message sent while Claude works at the end of the queue. Queueing resumes a
+    /// paused queue.
+    fn enqueue(&mut self, message: UserMessage) {
+        let id = self.next_queued;
+        self.next_queued += 1;
+        self.update(|state| {
+            state.queued.push(QueuedMessage { id, message });
+            state.queue_paused = false;
+        });
+    }
+
+    /// Sends the oldest queued message once Claude is idle and ready, unless the queue is
+    /// paused or Tandem is closing.
+    fn drain_queue(&mut self) {
+        let state = self.snapshot();
+        if self.closing
+            || state.queue_paused
+            || state.turn.is_some()
+            || state.preparing_takeover
+            || state.pending_permission.is_some()
+            || !matches!(state.connection, Connection::Ready { .. })
+        {
+            return;
+        }
+        let Some(next) = state.queued.first().cloned() else {
+            return;
+        };
+        let shown = state.items.len();
+        self.update(|state| {
+            state.queued.remove(0);
+        });
+        self.start_message(&next.message);
+        let after = self.snapshot();
+        if after.turn.is_none() && !after.preparing_takeover {
+            // Refused (the banner says why). A message the transcript did not take goes back
+            // to the front; either way the queue waits for Send now.
+            let back = after.items.len() == shown;
+            self.update(|state| {
+                if back {
+                    state.queued.insert(0, next);
+                }
+                state.queue_paused = !state.queued.is_empty();
+            });
+        }
+    }
+
+    /// Stops the queue from sending until Send now or a new queued message; an empty
+    /// queue stays unpaused.
+    fn pause_queue(&self) {
+        self.update(|state| state.queue_paused = !state.queued.is_empty());
+    }
+
+    /// Takes the queued message `id` out of the queue.
+    fn unqueue(&mut self, id: u64) {
+        self.update(|state| {
+            state.queued.retain(|queued| queued.id != id);
+            if state.queued.is_empty() {
+                state.queue_paused = false;
+            }
+        });
+    }
+
+    /// "Send now": resumes the queue and sends its next message when Claude is idle.
+    fn resume_queue(&mut self) {
+        self.update(|state| state.queue_paused = false);
+        self.drain_queue();
     }
 
     /// Asks Claude for a short name for the task that `text` began, without waiting: the
@@ -1605,6 +1699,7 @@ impl Controller {
         if state.turn.is_none() || state.stopping {
             return;
         }
+        self.pause_queue();
         self.deny_permissions(true);
         self.update(|state| state.stopping = true);
         if let Err(error) = self.request(|id| Outgoing::Interrupt { id }, COMMAND_TIMEOUT)
@@ -1666,6 +1761,8 @@ impl Controller {
             state.banner = None;
             state.guidance = None;
             state.usage.forget_session();
+            state.queued.clear();
+            state.queue_paused = false;
         });
         self.refresh_guidance();
         self.refresh_change_sets();
@@ -1705,6 +1802,13 @@ impl Controller {
             }
         }
         prefs.effort = value;
+        self.save_prefs(&prefs);
+        self.update(|state| state.prefs = prefs);
+    }
+
+    fn set_while_working(&mut self, choice: WhileWorking) {
+        let mut prefs = self.fresh_prefs();
+        prefs.while_working = choice;
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
     }

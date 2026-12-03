@@ -6,7 +6,7 @@ use tandem_core::chat::{
     ActivityKind, Attachment, AttachmentKind, BreakdownItem, Builder, ChangeKind, ChangeSet,
     ChangeSetStatus, ChatPrefs, Decision, EditAction, EditLocation, FileChange, Guidance,
     HelpLevel, ItemKind, Mode, PermissionMode, Phase, Placement, Plan, PlanStep, StepKind,
-    TakeoverScope, ToolDetail, ToolResult,
+    TakeoverScope, ToolDetail, ToolResult, WhileWorking,
 };
 
 /// Lets `now_ms()` move on so update-time ordering is observable.
@@ -127,6 +127,7 @@ fn chat_prefs_remember_the_last_builder() {
             permission_mode: PermissionMode::Bypass,
             help_levels: [("rust".to_string(), HelpLevel::Expert)].into(),
             last_builder: Builder::Me,
+            while_working: WhileWorking::Steer,
         }
     );
 }
