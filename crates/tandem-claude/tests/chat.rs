@@ -14,11 +14,12 @@ use tandem_claude::prompts::SYSTEM_APPEND;
 use tandem_claude::view::plan_actions_visible;
 use tandem_claude::{
     BufferText, CacheState, ChatState, Command, Connection, ContextUsage, Launch, LimitWindow,
-    Progress, ProgressState, TurnKind,
+    Progress, ProgressState, TurnKind, UserMessage,
 };
+use tandem_core::attachment::TOO_MANY;
 use tandem_core::chat::{
-    ActivityKind, ChatItem, ItemKind, NEW_TASK_TITLE, Phase, Plan, PlanStep, StepKind, ToolDetail,
-    ToolResult,
+    ActivityKind, Attachment, AttachmentKind, ChatItem, ItemKind, NEW_TASK_TITLE, Phase, Plan,
+    PlanStep, StepKind, ToolDetail, ToolResult,
 };
 
 const PLAN_SHOWN: &str = "The plan is on screen with two choices: \"I'll write it\" and \"You do it\". Stop here and do not implement anything. Finish with one short sentence asking the user to review the plan.";
@@ -170,9 +171,7 @@ fn a_chat_turn_streams_records_and_names_the_task() {
     assert_eq!(
         kinds(&state),
         [
-            &ItemKind::User {
-                text: "Add a --json flag".into()
-            },
+            &ItemKind::user("Add a --json flag"),
             &ItemKind::activity(ActivityKind::Read, "src/cli.rs"),
             &ItemKind::Assistant {
                 text: "Should --json also change error output?".into()
@@ -191,6 +190,91 @@ fn a_chat_turn_streams_records_and_names_the_task() {
     let saved = harness.with_store(|store| store.chat_task(&task.id).unwrap().unwrap());
     assert_eq!(saved.title, "Add a --json flag");
     assert!(saved.session_started);
+    harness.finish();
+}
+
+fn attachment(path: &str, kind: AttachmentKind) -> Attachment {
+    Attachment {
+        path: path.into(),
+        kind,
+    }
+}
+
+#[test]
+fn a_message_keeps_its_attachments_in_the_transcript() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "Add a --json flag"})),
+            vec![assistant("ok"), turn_finished(3, "completed")],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send(UserMessage {
+        text: "Add a --json flag".into(),
+        attachments: vec![attachment("/tmp/a.txt", AttachmentKind::Text)],
+    }));
+    let state = finished_with(&harness, "ok");
+    assert_eq!(
+        state.items[0].kind,
+        ItemKind::User {
+            text: "Add a --json flag".into(),
+            attachments: vec![attachment("/tmp/a.txt", AttachmentKind::Text)],
+        }
+    );
+    let task = state.task.clone().unwrap();
+    assert_eq!(task.title, "Add a --json flag");
+    let stored = harness.with_store(|store| store.chat_items(&task.id).unwrap());
+    assert_eq!(stored, state.items);
+    harness.finish();
+}
+
+#[test]
+fn files_alone_can_be_sent_and_leave_the_task_unnamed() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": ""})),
+            vec![assistant("ok"), turn_finished(3, "completed")],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send(UserMessage {
+        text: "  \n".into(),
+        attachments: vec![attachment("/tmp/shot.png", AttachmentKind::Image)],
+    }));
+    let state = finished_with(&harness, "ok");
+    assert_eq!(
+        state.items[0].kind,
+        ItemKind::User {
+            text: String::new(),
+            attachments: vec![attachment("/tmp/shot.png", AttachmentKind::Image)],
+        }
+    );
+    assert_eq!(state.banner, None);
+    assert_eq!(state.task.as_ref().unwrap().title, NEW_TASK_TITLE);
+    harness.finish();
+}
+
+#[test]
+fn a_message_with_more_than_ten_files_is_refused() {
+    let harness = Harness::started(&preamble());
+    harness.wait_ready();
+    let attachments = (0..11)
+        .map(|n| attachment(&format!("/tmp/{n}.txt"), AttachmentKind::Text))
+        .collect();
+    harness.send(Command::Send(UserMessage {
+        text: "Read these".into(),
+        attachments,
+    }));
+    let state = harness.wait_for("the too-many banner", |state| {
+        state.banner.as_deref() == Some(TOO_MANY)
+    });
+    assert!(state.items.is_empty());
+    assert_eq!(state.turn, None);
+    assert!(harness.sent_of("turn").is_empty());
     harness.finish();
 }
 
@@ -436,7 +520,7 @@ fn a_long_first_line_is_cut_for_the_title() {
     );
     harness.wait_ready();
     let first_line = "é".repeat(70);
-    harness.send(Command::Send(format!("{first_line}\nsecond line")));
+    harness.send(Command::Send(format!("{first_line}\nsecond line").into()));
     let state = finished_with(&harness, "ok");
     assert_eq!(state.task.as_ref().unwrap().title, "é".repeat(60));
     harness.finish();
@@ -622,7 +706,7 @@ fn a_long_first_message_is_cut_before_naming_and_a_long_name_is_cut() {
         .concat(),
     );
     harness.wait_ready();
-    harness.send(Command::Send("a".repeat(3_000)));
+    harness.send(Command::Send("a".repeat(3_000).into()));
     // The first line gave the title "a" × 60 at once; Claude's name replaces it.
     let state = harness.wait_for("Claude's title cut to 60 characters", |state| {
         state

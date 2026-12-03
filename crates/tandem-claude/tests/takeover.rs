@@ -992,10 +992,12 @@ fn a_paused_rest_takeover_continues_after_the_users_answer() {
     );
     assert!(text.contains("(next: step 2 of 3)"), "{text}");
     assert!(text.ends_with("\n\nyes, go on"), "{text}");
-    assert!(state.items.iter().any(|item| item.kind
-        == ItemKind::User {
-            text: "yes, go on".into()
-        }));
+    assert!(
+        state
+            .items
+            .iter()
+            .any(|item| item.kind == ItemKind::user("yes, go on"))
+    );
 
     assert_eq!(state.change_sets.len(), 1, "the open set is reused");
     let changes = set(&state, &id);

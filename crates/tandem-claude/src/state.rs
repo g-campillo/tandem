@@ -8,8 +8,8 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use tandem_core::Store;
 use tandem_core::chat::{
-    Builder, ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel, PermissionMode,
-    TakeoverScope, TaskSummary,
+    Attachment, Builder, ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel,
+    PermissionMode, TakeoverScope, TaskSummary,
 };
 
 /// How far Tandem got in reaching Claude.
@@ -258,12 +258,44 @@ impl ChatState {
     }
 }
 
+/// A message the user sends to Claude: its text and the files attached to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserMessage {
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+}
+
+impl UserMessage {
+    /// The attached files' paths, as the helper takes them.
+    pub fn paths(&self) -> Vec<String> {
+        self.attachments
+            .iter()
+            .map(|attachment| attachment.path.clone())
+            .collect()
+    }
+}
+
+impl From<&str> for UserMessage {
+    fn from(text: &str) -> Self {
+        Self::from(text.to_owned())
+    }
+}
+
+impl From<String> for UserMessage {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            attachments: Vec::new(),
+        }
+    }
+}
+
 /// What the UI asks the controller to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     NewTask,
     SelectTask(String),
-    Send(String),
+    Send(UserMessage),
     Stop,
     Permission {
         allow: bool,

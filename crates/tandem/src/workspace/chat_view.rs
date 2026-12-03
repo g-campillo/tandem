@@ -666,7 +666,7 @@ impl ConversationView {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
         let text = match &item.kind {
-            ItemKind::User { text } => text.clone(),
+            ItemKind::User { text, .. } => text.clone(),
             _ => String::new(),
         };
         div()
@@ -724,7 +724,7 @@ impl ConversationView {
         let card_top = self.dot_top(CARD_TEXT_TOP, cx);
         let card = |content: AnyElement| (content, card_top, 12.);
         let (content, dot_top, gap) = match &item.kind {
-            ItemKind::User { text } | ItemKind::Notice { text } => (
+            ItemKind::User { text, .. } | ItemKind::Notice { text } => (
                 div()
                     .min_w_0()
                     .text_size(small)

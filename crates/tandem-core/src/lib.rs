@@ -2,6 +2,7 @@
 mod storage;
 pub use storage::*;
 pub mod appearance;
+pub mod attachment;
 pub mod breakdown;
 pub mod chat;
 mod chat_store;

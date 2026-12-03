@@ -16,6 +16,7 @@ use crate::protocol::{
 use crate::state::{
     BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
     HostAnswer, HostAsk, HostQuestion, InstallInfo, LimitWindow, Progress, Signal, TurnKind,
+    UserMessage,
 };
 use crate::takeover;
 use anyhow::{Context, Result, anyhow};
@@ -26,6 +27,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tandem_core::attachment::{MAX_ATTACHMENTS, TOO_MANY};
 use tandem_core::chat::{
     ActivityKind, Builder, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode,
     NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult,
@@ -516,7 +518,7 @@ impl Controller {
         match command {
             Command::NewTask => self.new_task(),
             Command::SelectTask(id) => self.select_task(&id),
-            Command::Send(text) => self.send_message(&text),
+            Command::Send(message) => self.send_message(&message),
             Command::Stop => self.stop(),
             Command::Permission { allow } => self.answer_permission(allow),
             Command::SetModel(value) => self.set_model(value),
@@ -1358,22 +1360,24 @@ impl Controller {
 
     // ----- Commands -----
 
-    fn send_message(&mut self, text: &str) {
+    fn send_message(&mut self, message: &UserMessage) {
         // The message tells Claude what the permission mode allows, so it follows the
         // saved mode, as the turn does.
         self.refresh_prefs();
         let state = self.snapshot();
-        let text = text.trim();
+        let text = message.text.trim();
         let problem = if !matches!(state.connection, Connection::Ready { .. }) {
             Some(NOT_CONNECTED)
         } else if state.turn.is_some() {
             Some("Claude is still working. Wait for it, or press Stop.")
         } else if state.task.is_none() {
             Some("There is no task to send this to.")
-        } else if text.is_empty() {
+        } else if text.is_empty() && message.attachments.is_empty() {
             Some("Type a message.")
         } else if text.chars().count() > MAX_MESSAGE_CHARS {
             Some("That message is too long: the limit is 100,000 characters.")
+        } else if message.attachments.len() > MAX_ATTACHMENTS {
+            Some(TOO_MANY)
         } else {
             None
         };
@@ -1385,7 +1389,10 @@ impl Controller {
         };
         if task.phase == Phase::Build && task.mode == Mode::Takeover {
             // Claude paused a takeover of the remaining steps to ask something.
-            return self.continue_takeover(text);
+            return self.continue_takeover(&UserMessage {
+                text: text.to_owned(),
+                attachments: message.attachments.clone(),
+            });
         }
         if !self.claim_turn(false) {
             return;
@@ -1400,9 +1407,11 @@ impl Controller {
         };
         self.append_item(ItemKind::User {
             text: text.to_owned(),
+            attachments: message.attachments.clone(),
         });
         let mut naming = None;
-        if task.title == NEW_TASK_TITLE {
+        // Files sent alone leave the task to be named by the first message with text.
+        if task.title == NEW_TASK_TITLE && !text.is_empty() {
             task.title = title_from(text.lines().next().unwrap_or(text));
             naming = Some(PendingName {
                 task: task.id.clone(),
@@ -1500,9 +1509,7 @@ impl Controller {
             String::new()
         };
         prompt.push_str(&prompts::commit(plan, push, &unsaved));
-        self.append_item(ItemKind::User {
-            text: (if push { COMMIT_AND_PUSH } else { COMMIT }).to_owned(),
-        });
+        self.append_item(ItemKind::user(if push { COMMIT_AND_PUSH } else { COMMIT }));
         self.start_turn(TurnKind::Chat, prompt, Policy::Guided);
     }
 

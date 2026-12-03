@@ -10,7 +10,7 @@ fn item(id: i64, kind: ItemKind) -> ChatItem {
 }
 
 fn user(text: &str) -> ItemKind {
-    ItemKind::User { text: text.into() }
+    ItemKind::user(text)
 }
 
 fn reply(text: &str) -> ItemKind {

@@ -8,7 +8,7 @@ use crate::companion::{CLAUDE_BUILDS, Controller, lock};
 use crate::guided::FollowUp;
 use crate::prompts;
 use crate::protocol::{Policy, TurnStatus};
-use crate::state::{Connection, HostAnswer, HostQuestion, TakeoverRequest, TurnKind};
+use crate::state::{Connection, HostAnswer, HostQuestion, TakeoverRequest, TurnKind, UserMessage};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -339,7 +339,7 @@ impl Controller {
 
     /// The user's answer while a takeover of the remaining steps waits for one: Claude
     /// continues on the same change set, or on a new one when none is open.
-    pub(crate) fn continue_takeover(&mut self, text: &str) {
+    pub(crate) fn continue_takeover(&mut self, message: &UserMessage) {
         let Some(task) = self.snapshot().task.clone() else {
             return;
         };
@@ -367,13 +367,14 @@ impl Controller {
             return;
         }
         self.append_item(ItemKind::User {
-            text: text.to_owned(),
+            text: message.text.clone(),
+            attachments: message.attachments.clone(),
         });
         let from = task.current_step;
         self.start_takeover_turn(
             TakeoverScope::Rest(from),
             open,
-            prompts::takeover_chat(&plan, from, text),
+            prompts::takeover_chat(&plan, from, &message.text),
         );
     }
 

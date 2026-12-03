@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use tandem_claude::gate::HANDOVER_RUNNING;
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
-use tandem_claude::{ChatState, TakeoverRequest};
+use tandem_claude::{ChatState, TakeoverRequest, UserMessage};
 use tandem_core::chat::{Builder, Mode, Phase};
 
 /// The message box starts one line tall and grows with its text, wrapped lines included,
@@ -120,7 +120,7 @@ pub(crate) enum ConversationRequest {
     OpenSettings,
     BeginTakeover(TakeoverRequest),
     /// A message while Claude builds the rest: the open buffers are saved first.
-    SendWhileBuilding(String),
+    SendWhileBuilding(UserMessage),
     NewConversation,
     SelectConversation(String),
     /// The conversation did not do what the user asked; the host shows why as an error.
@@ -366,12 +366,18 @@ impl ConversationView {
             .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
-    /// Puts the unsent message `text` back in the composer, unless the composer has
+    /// Puts the text of the unsent `message` back in the composer, unless the composer has
     /// another message.
-    pub(crate) fn restore_draft(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restore_draft(
+        &self,
+        message: UserMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.composer.read(cx).value().is_empty() {
-            self.composer
-                .update(cx, |composer, cx| composer.set_value(text, window, cx));
+            self.composer.update(cx, |composer, cx| {
+                composer.set_value(message.text, window, cx)
+            });
         }
     }
 
@@ -503,12 +509,13 @@ impl ConversationView {
             .task
             .as_ref()
             .is_some_and(|task| task.phase == Phase::Build && task.mode == Mode::Takeover);
+        let message = UserMessage::from(text);
         if building_the_rest {
             // The answer lets Claude go on editing files on disk, and the controller refuses
             // while buffers are unsaved: the host saves them first.
-            cx.emit(ConversationRequest::SendWhileBuilding(text));
+            cx.emit(ConversationRequest::SendWhileBuilding(message));
         } else {
-            self.send(Command::Send(text));
+            self.send(Command::Send(message));
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
@@ -588,9 +595,7 @@ mod tests {
         state.items.push(ChatItem {
             id: 1,
             created_at_ms: 1,
-            kind: ItemKind::User {
-                text: "Add a README".into(),
-            },
+            kind: ItemKind::user("Add a README"),
         });
         assert!(!shows_builder_choice(&state));
         let mut state = new_conversation();

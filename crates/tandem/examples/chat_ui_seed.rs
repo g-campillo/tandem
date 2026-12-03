@@ -320,7 +320,7 @@ fn seed_conversation(
     for (index, text) in messages.iter().enumerate() {
         let text = (*text).into();
         let kind = if index % 2 == 0 {
-            ItemKind::User { text }
+            ItemKind::user(text)
         } else {
             ItemKind::Assistant { text }
         };
@@ -400,17 +400,13 @@ fn main() -> Result<()> {
     task.plan = Some(plan.clone());
     store.save_chat_task(&task)?;
     for kind in [
-        ItemKind::User {
-            text: "Add a --json flag to the CLI".into(),
-        },
+        ItemKind::user("Add a --json flag to the CLI"),
         ItemKind::activity(ActivityKind::Read, "src/cli.rs"),
         ItemKind::activity(ActivityKind::Search, "\"clap bool flag\""),
         ItemKind::Assistant {
             text: "Should --json also change error output?".into(),
         },
-        ItemKind::User {
-            text: "No, only results.".into(),
-        },
+        ItemKind::user("No, only results."),
         ItemKind::Assistant {
             text: "Then the flag is one field, and you can try it like this:\n\n```rust\n#[arg(long)]\njson: bool,\n```\n\n```shell\ncargo run -- World --json\n```".into(),
         },

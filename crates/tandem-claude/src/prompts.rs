@@ -322,7 +322,7 @@ pub(crate) fn recap_block(task: &ChatTask, items: &[ChatItem]) -> String {
     let messages: Vec<String> = items
         .iter()
         .filter_map(|item| match &item.kind {
-            ItemKind::User { text } => Some(format!("You: {}", cut(text, RECAP_MESSAGE_CHARS))),
+            ItemKind::User { text, .. } => Some(format!("You: {}", cut(text, RECAP_MESSAGE_CHARS))),
             ItemKind::Assistant { text } => {
                 Some(format!("Claude: {}", cut(text, RECAP_MESSAGE_CHARS)))
             }
@@ -533,12 +533,7 @@ mod tests {
     fn an_agent_message_after_a_lost_session_starts_with_the_recap() {
         let task = task_in(Phase::Discuss, 0);
         let items = [
-            item(
-                1,
-                ItemKind::User {
-                    text: "Add a flag".into(),
-                },
-            ),
+            item(1, ItemKind::user("Add a flag")),
             item(
                 2,
                 ItemKind::Assistant {
@@ -637,7 +632,7 @@ mod tests {
     #[test]
     fn the_recap_lists_goal_steps_and_recent_messages() {
         let task = task_in(Phase::Build, 1);
-        let mut items = vec![item(1, ItemKind::User { text: "old".into() })];
+        let mut items = vec![item(1, ItemKind::user("old"))];
         for id in 2..=7 {
             let text = format!("message {id}");
             items.push(item(
@@ -645,7 +640,7 @@ mod tests {
                 if id % 2 == 0 {
                     ItemKind::Assistant { text }
                 } else {
-                    ItemKind::User { text }
+                    ItemKind::user(text)
                 },
             ));
         }
@@ -655,12 +650,7 @@ mod tests {
                 text: "Stopped.".into(),
             },
         ));
-        items.push(item(
-            9,
-            ItemKind::User {
-                text: "x".repeat(600),
-            },
-        ));
+        items.push(item(9, ItemKind::user("x".repeat(600))));
         let prompt = chat(&task, &items, "Go on", true);
         let expected = format!(
             "[Tandem] The earlier conversation with you could not be restored, so here is where things stand.\n\

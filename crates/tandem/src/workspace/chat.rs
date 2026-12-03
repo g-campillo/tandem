@@ -7,7 +7,9 @@ use super::*;
 use crate::conversations::{ConversationEvent, conversations};
 use tandem_claude::gate::HANDOVER_WAITS;
 use tandem_claude::view::OpenTarget;
-use tandem_claude::{BufferText, ChatState, HostAnswer, HostAsk, HostQuestion, TakeoverRequest};
+use tandem_claude::{
+    BufferText, ChatState, HostAnswer, HostAsk, HostQuestion, TakeoverRequest, UserMessage,
+};
 
 /// How long an "Open file" waits for its file to open before it gives up on moving the
 /// cursor there.
@@ -20,7 +22,10 @@ pub(super) enum PendingAfterSave {
         saved: Vec<String>,
     },
     /// A message to Claude while it builds the remaining steps.
-    Send { text: String, saved: Vec<String> },
+    Send {
+        message: UserMessage,
+        saved: Vec<String>,
+    },
 }
 
 pub(super) struct ChatUi {
@@ -111,10 +116,15 @@ impl Workspace {
         }
     }
 
-    /// Puts the unsent message `text` back in the composer.
-    fn restore_chat_draft(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts the unsent `message` back in the composer.
+    fn restore_chat_draft(
+        &self,
+        message: UserMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(view) = &self.chat.view {
-            view.update(cx, |view, cx| view.restore_draft(text, window, cx));
+            view.update(cx, |view, cx| view.restore_draft(message, window, cx));
         }
     }
 
@@ -244,23 +254,23 @@ impl Workspace {
     /// composer.
     pub(crate) fn send_while_building(
         &mut self,
-        text: String,
+        message: UserMessage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.chat.pending.is_some() {
-            self.restore_chat_draft(text, window, cx);
+            self.restore_chat_draft(message, window, cx);
             return;
         }
         let Some(saved) = self.save_for_takeover(window, cx) else {
             // Blocked: the message goes back to the composer.
-            self.restore_chat_draft(text, window, cx);
+            self.restore_chat_draft(message, window, cx);
             return;
         };
         if saved.is_empty() {
-            self.chat_command(Command::Send(text), cx);
+            self.chat_command(Command::Send(message), cx);
         } else {
-            self.chat.pending = Some(PendingAfterSave::Send { text, saved });
+            self.chat.pending = Some(PendingAfterSave::Send { message, saved });
         }
         cx.notify();
     }
@@ -448,9 +458,9 @@ impl Workspace {
             .iter()
             .any(|tab| tab.document.dirty() && saved.contains(&tab.document.path));
         if unsaved {
-            if let PendingAfterSave::Send { text, .. } = pending {
+            if let PendingAfterSave::Send { message, .. } = pending {
                 // Give the unsent message back.
-                self.restore_chat_draft(text, window, cx);
+                self.restore_chat_draft(message, window, cx);
             }
             self.message(
                 "Could not save every file, so Claude did not start. Your drafts are kept.",
@@ -463,7 +473,7 @@ impl Workspace {
             PendingAfterSave::Takeover { request, saved } => {
                 self.chat_command(Command::Takeover { request, saved }, cx)
             }
-            PendingAfterSave::Send { text, .. } => self.chat_command(Command::Send(text), cx),
+            PendingAfterSave::Send { message, .. } => self.chat_command(Command::Send(message), cx),
         }
         cx.notify();
     }

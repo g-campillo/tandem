@@ -1238,7 +1238,7 @@ fn user_texts(state: &ChatState) -> Vec<&str> {
         .items
         .iter()
         .filter_map(|item| match &item.kind {
-            ItemKind::User { text } => Some(text.as_str()),
+            ItemKind::User { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect()

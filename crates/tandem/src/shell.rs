@@ -744,20 +744,20 @@ impl Shell {
                     ),
                 }
             }
-            ConversationRequest::SendWhileBuilding(text) => {
-                let text = text.clone();
+            ConversationRequest::SendWhileBuilding(message) => {
+                let message = message.clone();
                 match self.project_workspace() {
                     Some(workspace) => workspace.update(cx, |workspace, cx| {
                         workspace.when_loaded(
                             move |workspace, window, cx| {
-                                workspace.send_while_building(text, window, cx)
+                                workspace.send_while_building(message, window, cx)
                             },
                             window,
                             cx,
                         )
                     }),
                     // No editor is open, so no buffer needs saving first.
-                    None => self.send(Command::Send(text), cx),
+                    None => self.send(Command::Send(message), cx),
                 }
             }
             ConversationRequest::NewConversation => {

@@ -242,7 +242,7 @@ fn guided_commands_are_refused_while_claude_builds() {
     ];
     for command in commands {
         // An empty message sets another banner, so each command's banner is its own.
-        harness.send(Command::Send(String::new()));
+        harness.send(Command::Send(String::new().into()));
         harness.wait_for("the empty-message banner", |state| {
             state.banner.as_deref() == Some(TYPE_A_MESSAGE)
         });
