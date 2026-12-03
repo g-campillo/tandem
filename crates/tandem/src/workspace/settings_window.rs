@@ -1,9 +1,20 @@
 //! The Settings window: the Settings view in a window of its own, beside the other windows.
-//! The app has one. It draws the view of the Workspace that the Shell gives it as the
-//! settings source (`Shell::settings_source`), so a change made in it reaches the editor at
-//! once and a change made elsewhere shows in it; the Shell gives it another source when its
-//! selection or view changes (`open_or_retarget`). Its traffic lights close it, and so does
-//! ⌘W (handled with the other app-wide shortcuts in `install_actions`).
+//! The app has one. It draws the view of the Workspace that a Shell gives it as the settings
+//! source (`Shell::settings_source`), so a change made in it reaches the editor at once and
+//! a change made elsewhere shows in it. Its traffic lights close it, and so does ⌘W (handled
+//! with the other app-wide shortcuts in `install_actions`).
+//!
+//! Settings follows the window in front. It shows the settings source of the Shell window
+//! that was in front last, else of the first Shell window (`routing::settings_shell`). That
+//! Shell gives it its source again (`open_or_retarget`) when it comes to the front, and when
+//! its selection or view changes. When that window closes, the next one gives its source, and
+//! Settings closes with the last window.
+//! - The **Claude** page shows the selected conversation of the window that was last in
+//!   front. Its preferences (Use my Claude Code setup, Permissions, help levels) are saved for
+//!   all projects and apply in every window.
+//! - **Appearance**, **Fonts** and **Editor** are app-wide.
+//! - **Language tools** shows the tools of that window's selected project once its Code view
+//!   was shown. Otherwise it says to show the Code view of a project.
 use super::fonts::FaceStyle;
 use super::*;
 use crate::appearance::{palette, ui_fonts};

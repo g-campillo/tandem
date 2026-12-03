@@ -66,6 +66,17 @@ pub(crate) fn action_window<W: Copy + PartialEq>(
     }
 }
 
+/// The Shell window whose settings the Settings window shows: the one that was in front
+/// last, else the first one. The last active window is not in `shells` once it closed.
+pub(crate) fn settings_shell<W: Copy + PartialEq>(
+    last_active: Option<W>,
+    shells: &[W],
+) -> Option<W> {
+    last_active
+        .filter(|last| shells.contains(last))
+        .or_else(|| shells.first().copied())
+}
+
 /// Where a project opens.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Placement<W> {
@@ -135,17 +146,10 @@ pub(crate) fn open_shell_window(
         move |window, cx| {
             let shell = cx.new(|cx| Shell::new(store, shell_kind, restore, window, cx));
             let closing = shell.downgrade();
+            // Settings stays open for the other windows (see `unregister`).
             window.on_window_should_close(cx, move |_, cx| {
                 closing
-                    .update(cx, |shell, cx| {
-                        let close = shell.flush_for_close(cx);
-                        // Settings belongs to this window, and the app quits once no
-                        // window is left.
-                        if close {
-                            close_settings(cx);
-                        }
-                        close
-                    })
+                    .update(cx, |shell, cx| shell.flush_for_close(cx))
                     .unwrap_or(true)
             });
             shell
@@ -302,7 +306,25 @@ fn unregister(handle: AnyWindowHandle, cx: &mut App) {
     if windows.last_active == Some(handle) {
         windows.last_active = None;
     }
+    settings_follow_shells(cx);
     redraw_shells(cx);
+}
+
+/// Makes an open Settings window show the settings of a window that is left, once a window
+/// has closed (see `settings_shell`). Settings closes with the last window, because the app
+/// quits once no window is left.
+fn settings_follow_shells(cx: &mut App) {
+    if settings_window(cx).is_none() {
+        return;
+    }
+    match settings_shell_window(cx) {
+        Some(handle) => defer_on_shell(
+            handle,
+            |shell, window, cx| shell.retarget_settings(window, cx),
+            cx,
+        ),
+        None => close_settings(cx),
+    }
 }
 
 /// Draws every Shell again once the windows changed, so the main window's sidebar marks the
@@ -318,6 +340,17 @@ fn redraw_shells(cx: &mut App) {
 /// Records that the window `handle` came to the front.
 pub(crate) fn set_last_active(handle: AnyWindowHandle, cx: &mut App) {
     cx.default_global::<Windows>().last_active = Some(handle);
+}
+
+/// The Shell window whose settings the Settings window shows (see `settings_shell`).
+pub(crate) fn settings_shell_window(cx: &App) -> Option<AnyWindowHandle> {
+    let windows = cx.try_global::<Windows>()?;
+    let handles: Vec<_> = windows
+        .entries
+        .iter()
+        .map(|(handle, _, _)| *handle)
+        .collect();
+    settings_shell(windows.last_active, &handles)
 }
 
 /// The Settings window while it is open.
@@ -470,7 +503,9 @@ pub(crate) fn on_workspace<A: Action>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Placement, Target, action_window, own_window_projects, project_placement};
+    use super::{
+        Placement, Target, action_window, own_window_projects, project_placement, settings_shell,
+    };
     use std::collections::HashSet;
     use tandem_core::windows::WindowKind;
 
@@ -569,6 +604,29 @@ mod tests {
     fn with_no_active_window_two_roots_and_no_last_active_nothing_gets_the_action() {
         assert_eq!(action_window(None, None, &[1, 2], Some(9)), Target::Nothing);
         assert_eq!(action_window::<u32>(None, None, &[], None), Target::Nothing);
+    }
+
+    #[test]
+    fn settings_follows_the_last_active_shell_window() {
+        assert_eq!(settings_shell(Some(2), &[1, 2, 3]), Some(2));
+        assert_eq!(settings_shell(Some(1), &[1, 2, 3]), Some(1));
+    }
+
+    #[test]
+    fn with_no_last_active_window_settings_follows_the_first_shell_window() {
+        assert_eq!(settings_shell(None, &[1, 2]), Some(1));
+        assert_eq!(settings_shell(None, &[3]), Some(3));
+    }
+
+    #[test]
+    fn once_the_last_active_window_is_closed_settings_follows_the_first_shell_window() {
+        assert_eq!(settings_shell(Some(1), &[2, 3]), Some(2));
+    }
+
+    #[test]
+    fn with_no_shell_window_settings_follows_nothing() {
+        assert_eq!(settings_shell::<u32>(None, &[]), None);
+        assert_eq!(settings_shell(Some(1), &[]), None);
     }
 
     #[test]

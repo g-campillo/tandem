@@ -116,10 +116,11 @@ impl Shell {
             // The Agents view moves its sidebar to the side chosen in Settings at once.
             cx.observe_global_in::<SidebarSideGlobal>(window, |_, _, cx| cx.notify()),
             // With no window in front, shortcuts and menu commands go to the window that was
-            // in front last.
-            cx.observe_window_activation(window, |_, window, cx| {
+            // in front last, and an open Settings window shows its settings.
+            cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     routing::set_last_active(window.window_handle(), cx);
+                    this.retarget_settings(window, cx);
                 }
             }),
         ];
@@ -565,9 +566,12 @@ impl Shell {
     }
 
     /// Makes an open Settings window show this window's settings source again, after the
-    /// selection or the view changed.
-    fn retarget_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if routing::settings_window(cx).is_some() {
+    /// selection or the view changed or the window came to the front. Settings shows only
+    /// the window that was in front last (`routing::settings_shell_window`).
+    pub(crate) fn retarget_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if routing::settings_window(cx).is_some()
+            && routing::settings_shell_window(cx) == Some(self.window)
+        {
             let source = self.settings_source(window, cx);
             open_or_retarget(source, cx);
         }
