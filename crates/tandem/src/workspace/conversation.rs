@@ -81,7 +81,7 @@ pub(crate) struct ConversationView {
     pub(super) expanded: HashSet<i64>,
     /// The shown task's tool calls ready to draw, by item id.
     pub(super) tools: RefCell<ToolCache>,
-    /// Re-renders the chat once a second while a turn runs, so its time counts up.
+    /// Re-renders the chat once a second while Claude works, so its times count up.
     ticker: Option<Task<()>>,
     /// The usage rings under the composer's message box.
     pub(super) rings: Entity<UsageRings>,
@@ -463,7 +463,7 @@ impl ConversationView {
             self.step_scroll = ScrollHandle::default();
             self.step_scroll_for = step;
         }
-        let running = state.turn.is_some();
+        let running = view::claude_works(&state);
         self.rings
             .update(cx, |rings, cx| rings.set_state(&state, cx));
         if !running {

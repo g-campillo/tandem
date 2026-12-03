@@ -31,7 +31,7 @@ pub enum ComposerMode {
 }
 
 pub fn composer_mode(state: &ChatState, draft_is_empty: bool) -> ComposerMode {
-    if state.turn.is_some() {
+    if turn_runs(state) {
         if state.stopping {
             ComposerMode::Stopping
         } else {
@@ -1100,12 +1100,10 @@ pub struct WorkingRow {
 /// The working row at `now_ms`: what Claude is doing and for how long while a turn runs,
 /// "Preparing takeover…" while a takeover gets ready, and nothing otherwise.
 pub fn working_row(state: &ChatState, now_ms: i64) -> Option<WorkingRow> {
-    if state.turn.is_some() {
+    if turn_runs(state) {
         Some(WorkingRow {
             label: progress_label(state.progress.as_ref()),
-            elapsed: state
-                .turn_started_ms
-                .map(|started| format_elapsed(now_ms - started)),
+            elapsed: turn_started_ms(state).map(|started| format_elapsed(now_ms - started)),
         })
     } else if state.preparing_takeover {
         Some(WorkingRow {

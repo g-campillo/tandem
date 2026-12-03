@@ -386,7 +386,7 @@ impl ConversationView {
 
     /// The chat's text size, its small print (speaker names, notes, hints: one pixel
     /// less) and its badges (two less); none below 10.
-    fn chat_sizes(&self, cx: &App) -> (Pixels, Pixels, Pixels) {
+    pub(super) fn chat_sizes(&self, cx: &App) -> (Pixels, Pixels, Pixels) {
         let size = ui_fonts(cx).chat.size;
         (px(size), px((size - 1.).max(10.)), px((size - 2.).max(10.)))
     }
@@ -1726,9 +1726,10 @@ impl ConversationView {
         .into_any_element()
     }
 
-    /// The composer: on the Chat tab the build card's bar (`bar`), then one box with the
-    /// message and, inside it at the bottom right, the Send (or Stop) button; under the box
-    /// the Model, Effort and Permissions pickers and the usage rings.
+    /// The composer: on the Chat tab the build card's bar (`bar`), the panel of the work
+    /// Claude Code runs (`job_panel`), then one box with the message and, inside it at the
+    /// bottom right, the Send (or Stop) button; under the box the Model, Effort and
+    /// Permissions pickers and the usage rings.
     fn chat_composer(
         &self,
         state: &ChatState,
@@ -1785,6 +1786,7 @@ impl ConversationView {
             .border_t_1()
             .border_color(p.border)
             .children(bar)
+            .children(self.job_panel(state, cx))
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
             })
