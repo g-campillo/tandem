@@ -1806,6 +1806,12 @@ test('a long subagent text is cut', () => {
   assert.equal(cutSubagentText(exact), exact);
 });
 
+test('a subagent text is never cut inside a surrogate pair', () => {
+  const cut = cutSubagentText(`${'x'.repeat(15_999)}😀${'y'.repeat(100)}`);
+  assert.equal(cut, `${'x'.repeat(15_999)}\n…`);
+  assert.doesNotMatch(JSON.stringify(cut), /\\ud[89ab]/i);
+});
+
 // --- turns Claude Code starts on its own ----------------------------------------------
 
 test('a turn Claude Code starts on its own runs from its first main message to its result', async () => {

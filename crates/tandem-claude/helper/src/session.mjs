@@ -2,7 +2,7 @@
 // queue so the same session serves discuss, guided, check, takeover and agent turns.
 
 import { checkAccount, checkInit } from './auth.mjs';
-import { activityFor, toolDetail, toolOutput } from './activity.mjs';
+import { activityFor, head, toolDetail, toolOutput } from './activity.mjs';
 import { scrubEnv } from './env.mjs';
 import { JOB_MESSAGES, createJobTracker } from './jobs.mjs';
 import {
@@ -69,9 +69,12 @@ function messageOf(error) {
   return String(error?.message ?? error);
 }
 
-/** A subagent's text cut to SUBAGENT_TEXT_LIMIT characters, so one frame stays small. */
+/**
+ * A subagent's text cut to SUBAGENT_TEXT_LIMIT characters, so one frame stays small. The cut
+ * never splits a surrogate pair, which would put a lone surrogate on the wire.
+ */
 export function cutSubagentText(text) {
-  return text.length > SUBAGENT_TEXT_LIMIT ? `${text.slice(0, SUBAGENT_TEXT_LIMIT)}\n…` : text;
+  return text.length > SUBAGENT_TEXT_LIMIT ? `${head(text, SUBAGENT_TEXT_LIMIT)}\n…` : text;
 }
 
 /**
