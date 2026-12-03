@@ -16,7 +16,6 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use std::cell::RefCell;
 use std::path::Path;
 use tandem_claude::gate::HANDOVER_RUNNING;
@@ -70,7 +69,8 @@ pub(crate) struct ConversationView {
     pub(super) tab_memory: TabMemory,
     /// The explained part of the step card's code under the pointer.
     pub(super) hover: Option<CodeHover>,
-    /// Where the step card's guidance is scrolled, kept while the Step tab is hidden.
+    /// Where the Step tab's card is scrolled (the step card's guidance, the final check card
+    /// or the Task complete card), kept while the Step tab is hidden.
     pub(super) step_scroll: ScrollHandle,
     /// The step `step_scroll` belongs to; another step's guidance starts at its top.
     step_scroll_for: Option<usize>,
@@ -282,6 +282,23 @@ impl ConversationView {
         match self.layout {
             ConversationLayout::Pane => None,
             ConversationLayout::Centered => cx.global::<ChatWidthGlobal>().0.max_width().map(px),
+        }
+    }
+
+    /// `part` of the chat panel in the conversation's column: centred and at most
+    /// `column_width` wide in the Agents view, the whole width otherwise. The part keeps
+    /// its own height.
+    pub(super) fn column(&self, part: impl IntoElement, cx: &App) -> AnyElement {
+        match self.column_width(cx) {
+            None => part.into_any_element(),
+            Some(width) => div()
+                .h_flex()
+                .flex_shrink_0()
+                .justify_center()
+                .w_full()
+                .min_w_0()
+                .child(div().v_flex().w_full().max_w(width).min_w_0().child(part))
+                .into_any_element(),
         }
     }
 
@@ -549,27 +566,10 @@ fn shows_builder_choice(state: &ChatState) -> bool {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.chat_panel(window, cx);
-        match self.layout {
-            ConversationLayout::Pane => panel,
-            ConversationLayout::Centered => div()
-                .h_flex()
-                .justify_center()
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .child(
-                    div()
-                        .v_flex()
-                        .h_full()
-                        .w_full()
-                        .when_some(self.column_width(cx), |column, width| column.max_w(width))
-                        .min_w_0()
-                        .min_h_0()
-                        .child(panel),
-                )
-                .into_any_element(),
-        }
+        // Each part of the panel keeps to the conversation's column itself (`column`), so the
+        // transcript and the Step tab span the panel and the wheel scrolls them beside the
+        // column too.
+        self.chat_panel(window, cx)
     }
 }
 

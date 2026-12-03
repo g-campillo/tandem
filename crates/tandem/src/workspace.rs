@@ -1,5 +1,6 @@
 mod breadcrumbs;
 mod chat;
+mod chat_layout;
 mod chat_logic;
 mod chat_timeline;
 mod chat_tools;

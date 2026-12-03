@@ -1,5 +1,6 @@
 //! The chat panel beside the editor: header, the Chat and Step tabs while the task has a
 //! build card, connection notice, the transcript or the card, and composer.
+use super::chat_layout::wheel_offset;
 use super::chat_logic::{ChatTab, check_title, finding_label, task_menu_label, task_menu_name};
 use super::chat_timeline::{
     BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Row, block_max_height, dot_state,
@@ -440,12 +441,16 @@ impl ConversationView {
                     Some(card) if tab == ChatTab::Step => self.card_tab(card, cx),
                     _ => self.chat_body(&state, cx),
                 };
+                let builder = self.builder_choice(&state, cx);
+                let composer = self.chat_composer(&state, bar, window, cx);
+                // The transcript and the Step tab span the panel and centre their own content
+                // (`chat_body`, `card_tab`); the other parts keep to the column.
                 panel
-                    .children(tabs)
-                    .children(notice)
+                    .children(tabs.map(|tabs| self.column(tabs, cx)))
+                    .children(notice.map(|notice| self.column(notice, cx)))
                     .child(content)
-                    .children(self.builder_choice(&state, cx))
-                    .child(self.chat_composer(&state, bar, window, cx))
+                    .children(builder.map(|builder| self.column(builder, cx)))
+                    .child(self.column(composer, cx))
             }
             None => panel.child(
                 div()
@@ -645,6 +650,7 @@ impl ConversationView {
             .min_h_0()
             .min_w_0()
             .child(
+                // It spans the panel, so the wheel scrolls the transcript beside its column too.
                 div()
                     .id("chat-transcript")
                     .track_scroll(&self.scroll)
@@ -653,9 +659,18 @@ impl ConversationView {
                     .min_h_0()
                     .min_w_0()
                     .vertical_only()
-                    .p_3()
-                    .line_height(px(self.chat_line_height(cx)))
-                    .children(rows),
+                    .items_center()
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_shrink_0()
+                            .w_full()
+                            .when_some(self.column_width(cx), |column, width| column.max_w(width))
+                            .min_w_0()
+                            .p_3()
+                            .line_height(px(self.chat_line_height(cx)))
+                            .children(rows),
+                    ),
             )
             .into_any_element()
     }
@@ -1268,10 +1283,11 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// The Step tab: the build card between the tabs and the composer. The step card fills
-    /// it, its title and buttons staying put while the guidance scrolls between them; the
-    /// shorter final check and Task complete cards sit at the top and scroll when the panel
-    /// is lower than they are.
+    /// The Step tab: the build card between the tabs and the composer. The tab spans the
+    /// panel with the card in the conversation's column; a wheel or swipe beside the card
+    /// scrolls the card. The step card fills the column, its title and buttons staying put
+    /// while the guidance scrolls between them; the shorter final check and Task complete
+    /// cards sit at the top and scroll when the panel is lower than they are.
     fn card_tab(&self, card: BuildCard, cx: &mut Context<Self>) -> AnyElement {
         let (card, hover) = match card {
             BuildCard::Step(card) => {
@@ -1282,14 +1298,50 @@ impl ConversationView {
             BuildCard::Done(card) => (self.done_card(card, cx), None),
         };
         div()
-            .v_flex()
+            .h_flex()
+            .justify_center()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .p_2()
-            .child(card)
-            .children(hover)
+            .on_scroll(cx.listener(Self::scroll_card_beside))
+            .child(
+                div()
+                    .v_flex()
+                    .h_full()
+                    .w_full()
+                    .when_some(self.column_width(cx), |column, width| column.max_w(width))
+                    .min_w_0()
+                    .min_h_0()
+                    .p_2()
+                    .child(card)
+                    .children(hover),
+            )
             .into_any_element()
+    }
+
+    /// A wheel or swipe over the Step tab: beside the card it scrolls the card as if it
+    /// were over the card's scroll area. Over that area it does nothing, as the area
+    /// scrolls itself (GPUI scrolls every scroll area under the pointer).
+    fn scroll_card_beside(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = &self.step_scroll;
+        if handle.bounds().contains(&event.position) {
+            return;
+        }
+        let delta = event.delta.pixel_delta(window.line_height());
+        let offset = handle.offset();
+        if let Some(y) = wheel_offset(
+            f32::from(offset.y),
+            f32::from(handle.max_offset().y),
+            f32::from(delta.y),
+        ) {
+            handle.set_offset(point(offset.x, px(y)));
+            cx.notify();
+        }
     }
 
     /// The build card on the Chat tab: one line with the card's title, which opens the Step
@@ -1599,6 +1651,7 @@ impl ConversationView {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
         solid_section(div().id("chat-final-card"), cx)
+            .track_scroll(&self.step_scroll)
             .v_flex()
             .min_w_0()
             .min_h_0()
@@ -1690,6 +1743,7 @@ impl ConversationView {
             })
             .child(if card.git { close } else { close.primary() });
         let content = solid_section(div().id("chat-done-card"), cx)
+            .track_scroll(&self.step_scroll)
             .v_flex()
             .min_w_0()
             .min_h_0()
