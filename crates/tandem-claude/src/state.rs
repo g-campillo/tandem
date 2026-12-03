@@ -7,8 +7,8 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use tandem_core::Store;
 use tandem_core::chat::{
-    ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel, PermissionMode, TakeoverScope,
-    TaskSummary,
+    Builder, ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel, PermissionMode,
+    TakeoverScope, TaskSummary,
 };
 
 /// How far Tandem got in reaching Claude.
@@ -51,6 +51,8 @@ pub struct InstallInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnKind {
     Chat,
+    /// Claude does the work in a conversation where Claude builds.
+    Agent,
     /// Claude prepares guidance for `step` at `level`.
     Guidance {
         step: usize,
@@ -266,6 +268,8 @@ pub enum Command {
     SetEffort(Option<String>),
     SetUseMySetup(bool),
     SetPermissionMode(PermissionMode),
+    /// Who builds in the active task; it applies from the next message.
+    SetBuilder(Builder),
     /// "I'll write it" on the plan card: start the guided build.
     ChooseGuided,
     /// Ask Claude again for guidance on the active step.

@@ -4,7 +4,7 @@
 //! or undoes each file. These are methods of the companion controller; `companion.rs`
 //! routes the commands, the `step_done` tool and every ending takeover turn here.
 
-use crate::companion::{Controller, lock};
+use crate::companion::{CLAUDE_BUILDS, Controller, lock};
 use crate::guided::FollowUp;
 use crate::prompts;
 use crate::protocol::{Policy, TurnStatus};
@@ -269,6 +269,9 @@ impl Controller {
     /// "Do it for me" (`Step`), "Build the rest for me" and the plan card's "You do it"
     /// (`Rest`). `saved` lists the files the UI saved just before.
     pub(crate) fn take_over(&mut self, request: TakeoverRequest, saved: &[String]) {
+        if self.claude_builds() {
+            return self.set_banner(CLAUDE_BUILDS);
+        }
         let state = self.snapshot();
         if state.turn.is_some() || !matches!(state.connection, Connection::Ready { .. }) {
             return;

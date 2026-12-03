@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tandem_core::chat::{
-    ActivityKind, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode, NEW_TASK_TITLE,
-    PermissionMode, Phase, Plan, TaskSummary, ToolResult,
+    ActivityKind, Builder, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode,
+    NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult,
 };
 use tandem_core::{Project, Store, new_id, normalized_relative, now_ms};
 
@@ -72,6 +72,22 @@ const COMMIT_AND_PUSH: &str = "Commit and push the changes";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
 const NO_PLAN_TO_COMMIT: &str = "Cannot commit: this task has no plan.";
 const TASK_CLOSED: &str = "Task closed.";
+/// The banner for a guided command (a step's guidance, "Check my work", a takeover) in a
+/// conversation where Claude builds.
+pub(crate) const CLAUDE_BUILDS: &str =
+    "Claude builds in this conversation. Set Who builds to Me to use the plan and its steps.";
+/// The answer to `propose_plan` during an agent turn.
+const AGENT_NO_PLAN: &str =
+    "Claude builds in this conversation, so there is no plan to propose. Do the work directly.";
+
+/// The kind and policy of a chat turn in `task`.
+pub(crate) fn chat_turn(task: &ChatTask) -> (TurnKind, Policy) {
+    match (task.builder, task.phase) {
+        (Builder::Claude, _) => (TurnKind::Agent, Policy::Agent),
+        (Builder::Me, Phase::Discuss | Phase::Plan) => (TurnKind::Chat, Policy::Discuss),
+        (Builder::Me, Phase::Build | Phase::Done) => (TurnKind::Chat, Policy::Guided),
+    }
+}
 
 /// The UI's handle on the controller thread.
 pub struct Companion {
@@ -248,7 +264,12 @@ fn load(config: &CompanionConfig) -> Result<(Project, ChatState)> {
                 store.select_chat_task(&key, &task.id)?;
                 task
             }
-            None => store.create_chat_task(&key)?,
+            None => {
+                let mut task = store.create_chat_task(&key)?;
+                task.builder = prefs.last_builder;
+                store.save_chat_task(&task)?;
+                task
+            }
         },
     };
     let items = store.chat_items(&task.id)?;
@@ -406,6 +427,7 @@ impl Controller {
             Command::SetEffort(value) => self.set_effort(value),
             Command::SetUseMySetup(value) => self.set_use_my_setup(value),
             Command::SetPermissionMode(mode) => self.set_permission_mode(mode),
+            Command::SetBuilder(builder) => self.set_builder(builder),
             Command::ChooseGuided => self.choose_guided(),
             Command::GuideStep => self.guide_step(),
             Command::CheckMyWork => self.check_my_work(),
@@ -1029,6 +1051,9 @@ impl Controller {
 
     fn propose_plan(&mut self, input: Value) -> (bool, String) {
         let state = self.snapshot();
+        if state.turn == Some(TurnKind::Agent) {
+            return (false, AGENT_NO_PLAN.into());
+        }
         let Some(mut task) = state.task.clone() else {
             return (false, PLAN_LOCKED.into());
         };
@@ -1239,13 +1264,13 @@ impl Controller {
             // Claude paused a takeover of the remaining steps to ask something.
             return self.continue_takeover(text);
         }
-        let prompt = prompts::with_permissions(
-            prompts::chat(&task, &state.items, text, self.recap),
-            state.prefs.permission_mode,
-        );
-        let policy = match task.phase {
-            Phase::Discuss | Phase::Plan => Policy::Discuss,
-            Phase::Build | Phase::Done => Policy::Guided,
+        let (kind, policy) = chat_turn(&task);
+        let prompt = match kind {
+            TurnKind::Agent => prompts::agent(&task, &state.items, text, self.recap),
+            _ => prompts::with_permissions(
+                prompts::chat(&task, &state.items, text, self.recap),
+                state.prefs.permission_mode,
+            ),
         };
         self.append_item(ItemKind::User {
             text: text.to_owned(),
@@ -1259,7 +1284,7 @@ impl Controller {
             });
             self.save_task(task);
         }
-        self.start_turn(TurnKind::Chat, prompt, policy);
+        self.start_turn(kind, prompt, policy);
         if let Some(pending) = naming {
             self.request_name(pending, text);
         }
@@ -1433,8 +1458,11 @@ impl Controller {
             return;
         }
         let key = self.project.key().to_owned();
+        let builder = state.prefs.last_builder;
         let created = self.with_store(|store| {
-            let task = store.create_chat_task(&key)?;
+            let mut task = store.create_chat_task(&key)?;
+            task.builder = builder;
+            store.save_chat_task(&task)?;
             Ok((task, store.chat_tasks(&key)?))
         });
         match created {
@@ -1526,6 +1554,23 @@ impl Controller {
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
         self.reopen_session();
+    }
+
+    /// Who builds in the active task, from its next message; a running turn keeps its kind.
+    /// The choice is also saved as the builder that new tasks start with.
+    fn set_builder(&mut self, builder: Builder) {
+        let state = self.snapshot();
+        if let Some(task) = state.task.as_ref().filter(|task| task.builder != builder) {
+            let mut task = task.clone();
+            task.builder = builder;
+            self.save_task(task);
+        }
+        if state.prefs.last_builder != builder {
+            let mut prefs = state.prefs.clone();
+            prefs.last_builder = builder;
+            self.save_prefs(&prefs);
+            self.update(|state| state.prefs = prefs);
+        }
     }
 
     /// Saves the permission mode; it rides on the next turn. Claude Code accepts its bypass
@@ -1671,4 +1716,39 @@ fn title_from(text: &str) -> String {
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_turn_follows_who_builds_and_the_phase() {
+        let cases = [
+            (
+                Builder::Claude,
+                Phase::Discuss,
+                TurnKind::Agent,
+                Policy::Agent,
+            ),
+            (Builder::Claude, Phase::Plan, TurnKind::Agent, Policy::Agent),
+            (
+                Builder::Claude,
+                Phase::Build,
+                TurnKind::Agent,
+                Policy::Agent,
+            ),
+            (Builder::Claude, Phase::Done, TurnKind::Agent, Policy::Agent),
+            (Builder::Me, Phase::Discuss, TurnKind::Chat, Policy::Discuss),
+            (Builder::Me, Phase::Plan, TurnKind::Chat, Policy::Discuss),
+            (Builder::Me, Phase::Build, TurnKind::Chat, Policy::Guided),
+            (Builder::Me, Phase::Done, TurnKind::Chat, Policy::Guided),
+        ];
+        for (builder, phase, kind, policy) in cases {
+            let mut task = ChatTask::new("/project");
+            task.builder = builder;
+            task.phase = phase;
+            assert_eq!(chat_turn(&task), (kind, policy), "{builder:?} {phase:?}");
+        }
+    }
 }

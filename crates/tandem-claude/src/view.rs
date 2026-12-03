@@ -11,8 +11,8 @@ use crate::state::{CacheState, ChatState, Connection, Progress, TurnKind};
 use chrono::{DateTime, TimeZone};
 use tandem_core::breakdown::part_spans;
 use tandem_core::chat::{
-    ActivityKind, BreakdownItem, ChangeKind, ChangeSet, Decision, EditAction, EditLocation,
-    Guidance, HelpLevel, ItemKind, PermissionMode, Phase, Placement, Plan, StepKind,
+    ActivityKind, BreakdownItem, Builder, ChangeKind, ChangeSet, Decision, EditAction,
+    EditLocation, Guidance, HelpLevel, ItemKind, PermissionMode, Phase, Placement, Plan, StepKind,
     normalize_language,
 };
 
@@ -178,9 +178,21 @@ pub fn connection_notice(connection: &Connection) -> Option<ConnectionNotice> {
     }
 }
 
+/// Whether Claude builds in the active task. Its guided cards and the plan's choices are
+/// hidden then; the transcript, its plans and Claude's changes still show.
+fn claude_builds(state: &ChatState) -> bool {
+    state
+        .task
+        .as_ref()
+        .is_some_and(|task| task.builder == Builder::Claude)
+}
+
 /// Whether the plan item `item_id` offers "I'll write it" and "You do it": only the latest
-/// plan, while the task is in Plan, Claude is idle and connected.
+/// plan, while the user builds the task, it is in Plan, and Claude is idle and connected.
 pub fn plan_actions_visible(state: &ChatState, item_id: i64) -> bool {
+    if claude_builds(state) {
+        return false;
+    }
     let latest_plan = state
         .items
         .iter()
@@ -214,8 +226,11 @@ pub struct StepCard {
     pub can_act: bool,
 }
 
-/// The active step's card: `Some` in Build while a step is still open.
+/// The active step's card: `Some` in Build while a step is still open and the user builds.
 pub fn step_card(state: &ChatState) -> Option<StepCard> {
+    if claude_builds(state) {
+        return None;
+    }
     let task = state
         .task
         .as_ref()
@@ -336,9 +351,12 @@ pub enum BuildCard {
 }
 
 /// The task's build card, if it has one: the open step, else the final check once every
-/// step is finished, else the Task complete card. `git` says whether the project is in a
-/// git work tree.
+/// step is finished, else the Task complete card. None while Claude builds. `git` says
+/// whether the project is in a git work tree.
 pub fn build_card(state: &ChatState, git: bool) -> Option<BuildCard> {
+    if claude_builds(state) {
+        return None;
+    }
     if let Some(card) = step_card(state) {
         return Some(BuildCard::Step(Box::new(card)));
     }
@@ -1102,8 +1120,8 @@ mod tests {
     use super::*;
     use crate::state::{CacheState, TurnKind};
     use tandem_core::chat::{
-        ChangeSet, ChangeSetStatus, ChatItem, ChatTask, FileChange, ItemKind, Plan, PlanStep,
-        TakeoverScope,
+        Builder, ChangeSet, ChangeSetStatus, ChatItem, ChatTask, FileChange, ItemKind, Plan,
+        PlanStep, TakeoverScope,
     };
 
     fn ready() -> Connection {
@@ -1717,6 +1735,68 @@ mod tests {
         assert_eq!(build_card(&state, true), None, "a task in Plan");
         state.task = None;
         assert_eq!(build_card(&state, true), None, "no task");
+    }
+
+    fn built_by(mut state: ChatState, builder: Builder) -> ChatState {
+        state.task.as_mut().unwrap().builder = builder;
+        state
+    }
+
+    /// Build at step 0 with a plan and guidance for that step.
+    fn guided_step_with_guidance() -> ChatState {
+        let mut state = guided_state(0);
+        state.guidance = Some(guidance(0));
+        state
+    }
+
+    /// Plan with a plan item, idle and ready.
+    fn planned() -> ChatState {
+        let mut state = state();
+        let mut task = ChatTask::new("/project");
+        task.phase = Phase::Plan;
+        task.plan = Some(plan());
+        state.task = Some(task);
+        state.items = vec![item(1, ItemKind::Plan { plan: plan() })];
+        state
+    }
+
+    #[test]
+    fn while_claude_builds_there_is_no_step_card_build_card_or_plan_choice() {
+        let state = built_by(guided_step_with_guidance(), Builder::Claude);
+        assert_eq!(step_card(&state), None);
+        assert_eq!(build_card(&state, true), None);
+        assert_eq!(chat_tab_facts(&state).guided, None);
+
+        for state in [guided_state(2), done_state()] {
+            let state = built_by(state, Builder::Claude);
+            assert_eq!(build_card(&state, true), None, "{:?}", state.task);
+        }
+
+        let state = built_by(planned(), Builder::Claude);
+        assert!(!plan_actions_visible(&state, 1));
+    }
+
+    #[test]
+    fn while_the_user_builds_the_step_card_build_card_and_plan_choice_stay() {
+        let state = built_by(guided_step_with_guidance(), Builder::Me);
+        let card = step_card(&state).expect("a step card");
+        assert_eq!((card.index, card.guidance), (0, Some(guidance(0))));
+        assert_eq!(
+            build_card(&state, true),
+            Some(BuildCard::Step(Box::new(step_card(&state).unwrap())))
+        );
+        assert_eq!(chat_tab_facts(&state).guided, Some(0));
+
+        let state = built_by(guided_state(2), Builder::Me);
+        assert_eq!(
+            build_card(&state, true),
+            Some(BuildCard::Final { can_act: true })
+        );
+        let state = built_by(done_state(), Builder::Me);
+        assert!(matches!(build_card(&state, true), Some(BuildCard::Done(_))));
+
+        let state = built_by(planned(), Builder::Me);
+        assert!(plan_actions_visible(&state, 1));
     }
 
     #[test]
