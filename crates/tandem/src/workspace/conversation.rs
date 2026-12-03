@@ -275,6 +275,12 @@ impl ConversationView {
         self.layout == ConversationLayout::Pane
     }
 
+    /// Whether a line divides the transcript from the composer: only in the Code view's chat
+    /// pane.
+    pub(super) fn shows_composer_divider(&self) -> bool {
+        self.layout == ConversationLayout::Pane
+    }
+
     /// How wide the conversation's column is at most: in the Agents view the Chat width
     /// setting's width, or none at Full; in the Code view's chat pane none, as the
     /// conversation fills the pane.

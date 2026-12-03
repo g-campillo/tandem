@@ -1836,8 +1836,9 @@ impl ConversationView {
             .min_w_0()
             .gap_2()
             .p_2()
-            .border_t_1()
-            .border_color(p.border)
+            .when(self.shows_composer_divider(), |composer| {
+                composer.border_t_1().border_color(p.border)
+            })
             .children(bar)
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
