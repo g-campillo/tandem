@@ -36,6 +36,7 @@ Tandem opens in the Agents view. Your projects are on the left, each with its co
 - **Open file** on a step card switches to the Code view and opens the file.
 - A project whose folder is gone shows `Folder not found`. Its conversations still show, and its Code view says `Folder not found: <path>`.
 - The sidebar is on the left. Settings → **Appearance** → **Layout** → **Agents sidebar** puts it on the right.
+- The conversation is a column in the middle of the window, at most 760 points wide. Settings → **Appearance** → **Layout** → **Chat width** makes it **Narrow** (640), **Medium** (760), **Wide** (1000) or **Full**, which uses the whole middle of the window and grows with it. The wheel scrolls the conversation anywhere in the middle, beside the column too.
 
 The main window shows every project. A project can also have a window of its own, which shows only that project:
 

@@ -1,5 +1,9 @@
 //! The chat panel beside the editor: header, the Chat and Step tabs while the task has a
 //! build card, connection notice, the transcript or the card, and composer.
+use super::chat_layout::{
+    FooterFit, FooterParts, GROUPS_GAP, PickerText, PickerWidths, footer_fit, picker_texts,
+    wheel_offset,
+};
 use super::chat_logic::{ChatTab, check_title, finding_label, task_menu_label, task_menu_name};
 use super::chat_timeline::{
     BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Row, block_max_height, dot_state,
@@ -9,12 +13,12 @@ use super::chat_tools::{claude_header, timeline_row};
 use super::chrome_logic::tooltip;
 use super::commands::shortcut;
 use super::conversation::{ConversationRequest, ConversationView};
-use super::fonts::FaceStyle as _;
+use super::fonts::{Face, FaceStyle as _};
 use super::panels::code_note;
 use super::*;
 use crate::appearance::{
     Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, navigation_button,
-    palette, panel_error, path_button, solid_section, truncating_button, ui_fonts,
+    palette, panel_error, path_button, row_height, solid_section, truncating_button, ui_fonts,
 };
 use crate::conversations::conversations;
 use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
@@ -29,6 +33,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
+use std::cell::Cell;
+use std::rc::Rc;
 use tandem_claude::view::{
     self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, DoneCard,
     StepBlock, StepCard, WorkingRow,
@@ -440,12 +446,16 @@ impl ConversationView {
                     Some(card) if tab == ChatTab::Step => self.card_tab(card, cx),
                     _ => self.chat_body(&state, cx),
                 };
+                let builder = self.builder_choice(&state, cx);
+                let composer = self.chat_composer(&state, bar, window, cx);
+                // The transcript and the Step tab span the panel and centre their own content
+                // (`chat_body`, `card_tab`); the other parts keep to the column.
                 panel
-                    .children(tabs)
-                    .children(notice)
+                    .children(tabs.map(|tabs| self.column(tabs, cx)))
+                    .children(notice.map(|notice| self.column(notice, cx)))
                     .child(content)
-                    .children(self.builder_choice(&state, cx))
-                    .child(self.chat_composer(&state, bar, window, cx))
+                    .children(builder.map(|builder| self.column(builder, cx)))
+                    .child(self.column(composer, cx))
             }
             None => panel.child(
                 div()
@@ -645,6 +655,7 @@ impl ConversationView {
             .min_h_0()
             .min_w_0()
             .child(
+                // It spans the panel, so the wheel scrolls the transcript beside its column too.
                 div()
                     .id("chat-transcript")
                     .track_scroll(&self.scroll)
@@ -653,9 +664,18 @@ impl ConversationView {
                     .min_h_0()
                     .min_w_0()
                     .vertical_only()
-                    .p_3()
-                    .line_height(px(self.chat_line_height(cx)))
-                    .children(rows),
+                    .items_center()
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_shrink_0()
+                            .w_full()
+                            .when_some(self.column_width(cx), |column, width| column.max_w(width))
+                            .min_w_0()
+                            .p_3()
+                            .line_height(px(self.chat_line_height(cx)))
+                            .children(rows),
+                    ),
             )
             .into_any_element()
     }
@@ -1268,10 +1288,11 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// The Step tab: the build card between the tabs and the composer. The step card fills
-    /// it, its title and buttons staying put while the guidance scrolls between them; the
-    /// shorter final check and Task complete cards sit at the top and scroll when the panel
-    /// is lower than they are.
+    /// The Step tab: the build card between the tabs and the composer. The tab spans the
+    /// panel with the card in the conversation's column; a wheel or swipe beside the card
+    /// scrolls the card. The step card fills the column, its title and buttons staying put
+    /// while the guidance scrolls between them; the shorter final check and Task complete
+    /// cards sit at the top and scroll when the panel is lower than they are.
     fn card_tab(&self, card: BuildCard, cx: &mut Context<Self>) -> AnyElement {
         let (card, hover) = match card {
             BuildCard::Step(card) => {
@@ -1282,14 +1303,50 @@ impl ConversationView {
             BuildCard::Done(card) => (self.done_card(card, cx), None),
         };
         div()
-            .v_flex()
+            .h_flex()
+            .justify_center()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .p_2()
-            .child(card)
-            .children(hover)
+            .on_scroll(cx.listener(Self::scroll_card_beside))
+            .child(
+                div()
+                    .v_flex()
+                    .h_full()
+                    .w_full()
+                    .when_some(self.column_width(cx), |column, width| column.max_w(width))
+                    .min_w_0()
+                    .min_h_0()
+                    .p_2()
+                    .child(card)
+                    .children(hover),
+            )
             .into_any_element()
+    }
+
+    /// A wheel or swipe over the Step tab: beside the card it scrolls the card as if it
+    /// were over the card's scroll area. Over that area it does nothing, as the area
+    /// scrolls itself (GPUI scrolls every scroll area under the pointer).
+    fn scroll_card_beside(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = &self.step_scroll;
+        if handle.bounds().contains(&event.position) {
+            return;
+        }
+        let delta = event.delta.pixel_delta(window.line_height());
+        let offset = handle.offset();
+        if let Some(y) = wheel_offset(
+            f32::from(offset.y),
+            f32::from(handle.max_offset().y),
+            f32::from(delta.y),
+        ) {
+            handle.set_offset(point(offset.x, px(y)));
+            cx.notify();
+        }
     }
 
     /// The build card on the Chat tab: one line with the card's title, which opens the Step
@@ -1599,6 +1656,7 @@ impl ConversationView {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
         solid_section(div().id("chat-final-card"), cx)
+            .track_scroll(&self.step_scroll)
             .v_flex()
             .min_w_0()
             .min_h_0()
@@ -1690,6 +1748,7 @@ impl ConversationView {
             })
             .child(if card.git { close } else { close.primary() });
         let content = solid_section(div().id("chat-done-card"), cx)
+            .track_scroll(&self.step_scroll)
             .v_flex()
             .min_w_0()
             .min_h_0()
@@ -1728,7 +1787,7 @@ impl ConversationView {
 
     /// The composer: on the Chat tab the build card's bar (`bar`), then one box with the
     /// message and, inside it at the bottom right, the Send (or Stop) button; under the box
-    /// the Model, Effort and Permissions pickers and the usage rings.
+    /// the row of pickers and usage rings (`composer_footer`).
     fn chat_composer(
         &self,
         state: &ChatState,
@@ -1739,8 +1798,6 @@ impl ConversationView {
         let p = palette(cx.theme().mode);
         let draft_is_empty = self.composer.read(cx).value().trim().is_empty();
         let mode = view::composer_mode(state, draft_is_empty);
-        let weak = cx.entity().downgrade();
-        let efforts = view::effort_choices(state);
         let focused = self.composer.focus_handle(cx).is_focused(window);
         // The box draws the field's border, fill and focus ring, so the button sits inside
         // them, beside the message at its bottom right: the box is one line tall while the
@@ -1782,45 +1839,101 @@ impl ConversationView {
             .min_w_0()
             .gap_2()
             .p_2()
-            .border_t_1()
-            .border_color(p.border)
+            .when(self.shows_composer_divider(), |composer| {
+                composer.border_t_1().border_color(p.border)
+            })
             .children(bar)
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
             })
             .child(message)
+            .child(self.composer_footer(state, window, cx))
+            .into_any_element()
+    }
+
+    /// The row under the message box: the Model, Effort, Permissions and Who builds pickers,
+    /// then the usage rings at the right, on one line. Where the row is too narrow, the
+    /// pickers and the rings shorten (`FooterFit`); if even icons are too wide, the last
+    /// pickers are cut off rather than the rings moving onto a line of their own.
+    fn composer_footer(
+        &self,
+        state: &ChatState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        let efforts = view::effort_choices(state);
+        let texts = picker_texts(state, !efforts.is_empty());
+        let face = ui_fonts(cx).interface.clone();
+        let parts = FooterParts {
+            rem: f32::from(window.rem_size()),
+            text_size: face.size,
+            pickers: texts
+                .iter()
+                .map(|text| PickerWidths {
+                    full: text_width(window, &face, face.size, &text.full),
+                    short: text_width(window, &face, face.size, &text.short),
+                    icon_from: text.icon_from,
+                })
+                .collect(),
+            captions: self
+                .rings
+                .read(cx)
+                .caption_texts()
+                .iter()
+                .map(|caption| text_width(window, &face, face.size - 2., caption))
+                .collect(),
+        };
+        let fit = self
+            .footer_room
+            .get()
+            .map_or(FooterFit::Full, |room| footer_fit(room, &parts));
+        // The rings are drawn after this row in the same frame.
+        self.rings
+            .update(cx, |rings, _| rings.show_captions(fit.shows_captions()));
+        // Clipped only at `Icons`: at the roomier fits the measured room leaves the pickers
+        // enough space, and their focus rings are never cut.
+        let pickers = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .flex_1()
+            .min_w_0()
+            .when(fit == FooterFit::Icons, |pickers| pickers.overflow_hidden())
+            .child(model_menu(state, &texts.model, fit, &weak, cx))
+            .when_some(texts.effort.as_ref(), |pickers, text| {
+                pickers.child(effort_menu(state, efforts, text, fit, &weak, cx))
+            })
+            .child(permission_menu_with(
+                |_| {
+                    picker_button(
+                        "chat-permissions",
+                        Lucide::Shield,
+                        &texts.permissions,
+                        fit,
+                        cx,
+                    )
+                },
+                state,
+                &weak,
+            ))
+            .child(builder_menu(state, &texts.builder, fit, &weak, cx));
+        div()
+            .relative()
+            .h_flex()
+            .items_center()
+            .gap(px(GROUPS_GAP))
+            .w_full()
+            .min_w_0()
+            .child(pickers)
             .child(
                 div()
+                    .flex_none()
                     .h_flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap_1()
-                    .min_w_0()
-                    .child(model_menu(state, &weak, cx))
-                    .when(!efforts.is_empty(), |d| {
-                        d.child(effort_menu(state, efforts, &weak, cx))
-                    })
-                    .child(permission_menu_with(
-                        |label| {
-                            compact_button(
-                                Button::new("chat-permissions").icon(Lucide::Shield),
-                                label,
-                                cx,
-                            )
-                        },
-                        state,
-                        &weak,
-                    ))
-                    .child(builder_menu(state, &weak, cx))
-                    .child(
-                        // Pushed to the right, and onto a row of its own when narrow.
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .ml_auto()
-                            .child(self.rings.clone()),
-                    ),
+                    .child(self.rings.clone()),
             )
+            .child(footer_watch(self.footer_room.clone(), parts, fit))
             .into_any_element()
     }
 
@@ -1858,8 +1971,91 @@ impl ConversationView {
     }
 }
 
+/// A picker's button under the message box: its icon and its text at `fit`, or its icon
+/// alone, square, once `fit` leaves it no text; then its tooltip gives its name. Its
+/// accessible name is the picker's name either way.
+fn picker_button(
+    id: &'static str,
+    icon: Lucide,
+    text: &PickerText,
+    fit: FooterFit,
+    cx: &App,
+) -> Button {
+    let button = match text.at(fit) {
+        Some(shown) => compact_button(Button::new(id), shown.to_owned(), cx).icon(icon),
+        None => {
+            let side = px(row_height(28., ui_fonts(cx).interface.size));
+            Button::new(id)
+                .icon(icon)
+                .small()
+                .w(side)
+                .h(side)
+                .rounded(px(RADIUS_CONTROL))
+                .tooltip(text.name.clone())
+        }
+    };
+    button.accessibility_label(text.name.clone())
+}
+
+/// The width of `text` in `face`'s family and features at `size` pixels, as the window
+/// lays it out.
+fn text_width(window: &Window, face: &Face, size: f32, text: &str) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            family: face.family.clone(),
+            features: face.features.clone(),
+            fallbacks: None,
+            weight: FontWeight::default(),
+            style: FontStyle::Normal,
+        },
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_owned()),
+        px(size),
+        &[run],
+        None,
+    );
+    f32::from(line.width)
+}
+
+/// An empty element over the row under the message box. After layout it notes the row's
+/// width in `room` and, when that width gives another fit than the `drawn` one, asks for
+/// another frame, which draws the row at the new fit. `Window::refresh` does nothing while
+/// the window draws, so the request waits for the next frame.
+fn footer_watch(
+    room: Rc<Cell<Option<f32>>>,
+    parts: FooterParts,
+    drawn: FooterFit,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let width = f32::from(bounds.size.width);
+            room.set(Some(width));
+            if footer_fit(width, &parts) != drawn {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// The model picker: Default plus every model Claude Code offers.
-fn model_menu(state: &ChatState, weak: &WeakEntity<ConversationView>, cx: &App) -> AnyElement {
+fn model_menu(
+    state: &ChatState,
+    text: &PickerText,
+    fit: FooterFit,
+    weak: &WeakEntity<ConversationView>,
+    cx: &App,
+) -> AnyElement {
     let selected = state.prefs.model.clone();
     // "Default" already stands for the listed default model.
     let choices: Vec<(String, String)> =
@@ -1873,8 +2069,7 @@ fn model_menu(state: &ChatState, weak: &WeakEntity<ConversationView>, cx: &App) 
             )
             .collect();
     let weak = weak.clone();
-    compact_button(Button::new("chat-model"), view::model_label(state), cx)
-        .icon(Lucide::Cpu)
+    picker_button("chat-model", Lucide::Cpu, text, fit, cx)
         .ghost()
         .dropdown_menu(move |menu, _, _| {
             choices.iter().fold(menu, |menu, (value, name)| {
@@ -1890,7 +2085,13 @@ fn model_menu(state: &ChatState, weak: &WeakEntity<ConversationView>, cx: &App) 
 
 /// The Who builds picker: Claude, who edits the project's files directly, or Me, the guided
 /// flow.
-fn builder_menu(state: &ChatState, weak: &WeakEntity<ConversationView>, cx: &App) -> AnyElement {
+fn builder_menu(
+    state: &ChatState,
+    text: &PickerText,
+    fit: FooterFit,
+    weak: &WeakEntity<ConversationView>,
+    cx: &App,
+) -> AnyElement {
     let builder = state
         .task
         .as_ref()
@@ -1900,38 +2101,33 @@ fn builder_menu(state: &ChatState, weak: &WeakEntity<ConversationView>, cx: &App
         Builder::Me => Lucide::Hammer,
     };
     let weak = weak.clone();
-    compact_button(
-        Button::new("chat-builder").icon(icon),
-        format!("Who builds: {}", builder.label()),
-        cx,
-    )
-    .ghost()
-    .accessibility_label("Who builds")
-    .tooltip(WHO_BUILDS)
-    .dropdown_menu(move |menu, _, _| {
-        Builder::ALL.iter().fold(menu, |menu, choice| {
-            menu.item(
-                PopupMenuItem::new(choice.label())
-                    .checked(*choice == builder)
-                    .on_click(on_command(&weak, Command::SetBuilder(*choice))),
-            )
+    picker_button("chat-builder", icon, text, fit, cx)
+        .ghost()
+        .tooltip(WHO_BUILDS)
+        .dropdown_menu(move |menu, _, _| {
+            Builder::ALL.iter().fold(menu, |menu, choice| {
+                menu.item(
+                    PopupMenuItem::new(choice.label())
+                        .checked(*choice == builder)
+                        .on_click(on_command(&weak, Command::SetBuilder(*choice))),
+                )
+            })
         })
-    })
-    .into_any_element()
+        .into_any_element()
 }
 
 /// The effort picker for the selected model: Default plus each effort level it offers.
 fn effort_menu(
     state: &ChatState,
     efforts: Vec<String>,
+    text: &PickerText,
+    fit: FooterFit,
     weak: &WeakEntity<ConversationView>,
     cx: &App,
 ) -> AnyElement {
     let selected = state.prefs.effort.clone();
-    let label = format!("Effort: {}", selected.as_deref().unwrap_or("Default"));
     let weak = weak.clone();
-    compact_button(Button::new("chat-effort"), label, cx)
-        .icon(Lucide::Gauge)
+    picker_button("chat-effort", Lucide::Gauge, text, fit, cx)
         .ghost()
         .dropdown_menu(move |menu, _, _| {
             let menu = menu.item(

@@ -90,6 +90,9 @@ fn main() -> Result<()> {
                 cx.set_global(shell::SidebarSideGlobal(
                     store.sidebar_side().unwrap_or_default(),
                 ));
+                cx.set_global(shell::ChatWidthGlobal(
+                    store.chat_width().unwrap_or_default(),
+                ));
             }
             cx.set_global(EditorPrefsVersion(0));
             cx.bind_keys([

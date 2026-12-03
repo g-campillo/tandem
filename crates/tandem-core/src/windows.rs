@@ -1,5 +1,6 @@
-//! The windows open at quit and the side of the Agents view's sidebar. Both are app-wide
-//! preferences, saved in `settings` under `open_windows` and `sidebar_side`.
+//! The windows open at quit, the side of the Agents view's sidebar and the width of its
+//! conversation. All are app-wide preferences, saved in `settings` under `open_windows`,
+//! `sidebar_side` and `chat_width`.
 use crate::Store;
 use anyhow::{Context, Result};
 use rusqlite::OptionalExtension;
@@ -54,6 +55,49 @@ pub enum SidebarSide {
     Right,
 }
 
+/// How wide the Agents view's conversation is: a column in the middle of the window, or
+/// the whole middle at Full.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatWidth {
+    Narrow,
+    #[default]
+    Medium,
+    Wide,
+    Full,
+}
+
+impl ChatWidth {
+    /// The choices, narrowest first, as Settings lists them.
+    pub const ALL: [ChatWidth; 4] = [
+        ChatWidth::Narrow,
+        ChatWidth::Medium,
+        ChatWidth::Wide,
+        ChatWidth::Full,
+    ];
+
+    /// The name Settings shows: "Narrow", "Medium", "Wide" or "Full".
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatWidth::Narrow => "Narrow",
+            ChatWidth::Medium => "Medium",
+            ChatWidth::Wide => "Wide",
+            ChatWidth::Full => "Full",
+        }
+    }
+
+    /// The widest the conversation's column gets, in points: 640, 760 and 1000; `None` at
+    /// Full, where the column fills the middle of the window.
+    pub fn max_width(self) -> Option<f32> {
+        match self {
+            ChatWidth::Narrow => Some(640.),
+            ChatWidth::Medium => Some(760.),
+            ChatWidth::Wide => Some(1000.),
+            ChatWidth::Full => None,
+        }
+    }
+}
+
 impl Store {
     /// The windows saved at the last quit, or none when none were saved.
     pub fn open_windows(&self) -> Result<Vec<OpenWindow>> {
@@ -71,6 +115,16 @@ impl Store {
 
     pub fn save_sidebar_side(&mut self, side: SidebarSide) -> Result<()> {
         save_setting(self, "sidebar_side", &side)
+    }
+
+    /// The saved chat width, or Medium when none was saved.
+    pub fn chat_width(&self) -> Result<ChatWidth> {
+        setting(self, "chat_width", "The saved chat width is damaged")
+    }
+
+    /// Saves the chat width for every window.
+    pub fn save_chat_width(&mut self, width: ChatWidth) -> Result<()> {
+        save_setting(self, "chat_width", &width)
     }
 }
 

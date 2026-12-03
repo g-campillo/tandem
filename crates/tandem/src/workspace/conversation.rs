@@ -10,13 +10,15 @@ use crate::appearance::{interface_text, navigation_button, palette, solid_sectio
 use crate::conversations::{
     ConversationActivity, ConversationEvent, ConversationLink, conversations,
 };
+use crate::shell::ChatWidthGlobal;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
 use tandem_claude::gate::HANDOVER_RUNNING;
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
 use tandem_claude::{ChatState, TakeoverRequest};
@@ -25,10 +27,6 @@ use tandem_core::chat::{Builder, Mode, Phase};
 /// The message box starts one line tall and grows with its text, wrapped lines included,
 /// up to this many lines; a longer message scrolls inside the box.
 const COMPOSER_MAX_LINES: usize = 8;
-
-/// The message column of the Agents view is at most this wide, so lines stay readable in a
-/// wide window.
-const CENTERED_WIDTH: f32 = 760.;
 
 /// The choices of the Who builds card: the builder, its icon, its name and what it means.
 const BUILDER_CHOICES: [(Builder, Lucide, &str, &str); 2] = [
@@ -72,7 +70,8 @@ pub(crate) struct ConversationView {
     pub(super) tab_memory: TabMemory,
     /// The explained part of the step card's code under the pointer.
     pub(super) hover: Option<CodeHover>,
-    /// Where the step card's guidance is scrolled, kept while the Step tab is hidden.
+    /// Where the Step tab's card is scrolled (the step card's guidance, the final check card
+    /// or the Task complete card), kept while the Step tab is hidden.
     pub(super) step_scroll: ScrollHandle,
     /// The step `step_scroll` belongs to; another step's guidance starts at its top.
     step_scroll_for: Option<usize>,
@@ -85,6 +84,9 @@ pub(crate) struct ConversationView {
     ticker: Option<Task<()>>,
     /// The usage rings under the composer's message box.
     pub(super) rings: Entity<UsageRings>,
+    /// The width of the row under the message box at its last layout, which decides how much
+    /// the row shortens (`FooterFit`); `None` until it is first laid out.
+    pub(super) footer_room: Rc<Cell<Option<f32>>>,
     /// Asks for the plan's usage again each time the window becomes active: Claude Code used
     /// elsewhere on the same plan, such as in the `claude` CLI, moves the limits meanwhile.
     _activation: Subscription,
@@ -102,7 +104,8 @@ pub(crate) enum ConversationLayout {
     /// In the Code view's chat pane: the conversation fills the pane.
     #[default]
     Pane,
-    /// In the Agents view: the conversation is a column in the middle of the window.
+    /// In the Agents view: the conversation is a column in the middle of the window, as wide
+    /// as the Chat width setting allows.
     Centered,
 }
 
@@ -178,6 +181,7 @@ impl ConversationView {
             tools: RefCell::default(),
             ticker: None,
             rings: cx.new(|_| UsageRings::new()),
+            footer_room: Rc::default(),
             _activation: activation,
             copied: CopyConfirmation::default(),
             copied_timer: None,
@@ -274,6 +278,39 @@ impl ConversationView {
     /// view's chat pane. In the Agents view the sidebar lists the conversations.
     pub(super) fn shows_header(&self) -> bool {
         self.layout == ConversationLayout::Pane
+    }
+
+    /// Whether a line divides the transcript from the composer: only in the Code view's chat
+    /// pane.
+    pub(super) fn shows_composer_divider(&self) -> bool {
+        self.layout == ConversationLayout::Pane
+    }
+
+    /// How wide the conversation's column is at most: in the Agents view the Chat width
+    /// setting's width, or none at Full; in the Code view's chat pane none, as the
+    /// conversation fills the pane.
+    pub(super) fn column_width(&self, cx: &App) -> Option<Pixels> {
+        match self.layout {
+            ConversationLayout::Pane => None,
+            ConversationLayout::Centered => cx.global::<ChatWidthGlobal>().0.max_width().map(px),
+        }
+    }
+
+    /// `part` of the chat panel in the conversation's column: centred and at most
+    /// `column_width` wide in the Agents view, the whole width otherwise. The part keeps
+    /// its own height.
+    pub(super) fn column(&self, part: impl IntoElement, cx: &App) -> AnyElement {
+        match self.column_width(cx) {
+            None => part.into_any_element(),
+            Some(width) => div()
+                .h_flex()
+                .flex_shrink_0()
+                .justify_center()
+                .w_full()
+                .min_w_0()
+                .child(div().v_flex().w_full().max_w(width).min_w_0().child(part))
+                .into_any_element(),
+        }
     }
 
     /// The card above the composer of a new conversation: who builds, Claude or the user.
@@ -540,27 +577,10 @@ fn shows_builder_choice(state: &ChatState) -> bool {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.chat_panel(window, cx);
-        match self.layout {
-            ConversationLayout::Pane => panel,
-            ConversationLayout::Centered => div()
-                .h_flex()
-                .justify_center()
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .child(
-                    div()
-                        .v_flex()
-                        .h_full()
-                        .w_full()
-                        .max_w(px(CENTERED_WIDTH))
-                        .min_w_0()
-                        .min_h_0()
-                        .child(panel),
-                )
-                .into_any_element(),
-        }
+        // Each part of the panel keeps to the conversation's column itself (`column`), so the
+        // transcript and the Step tab span the panel and the wheel scrolls them beside the
+        // column too.
+        self.chat_panel(window, cx)
     }
 }
 

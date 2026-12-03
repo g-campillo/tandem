@@ -3,7 +3,7 @@
 //! own view with their own timer, which redraws them just after every whole second while
 //! any ring shows. Each redraw draws the window again, the workspace included, but only
 //! while the window shows the rings: with the chat panel hidden, or the window hidden,
-//! nothing is drawn.
+//! nothing is drawn. Where the row is narrow, the rings show without captions.
 
 use crate::appearance::{Palette, RADIUS_CARD, RADIUS_CONTROL, interface_text, palette, ui_fonts};
 use gpui_kit::component::hover_card::HoverCard;
@@ -28,6 +28,9 @@ pub(super) struct UsageRings {
     effort: Option<String>,
     /// A task is open. Without one the rings are hidden.
     shown: bool,
+    /// Whether the rings show their captions; the conversation view turns them off where the
+    /// row under the message box is narrow (`FooterFit`).
+    captions_shown: bool,
     /// Redraws the rings every second while any shows (`view::rings_refresh_in`).
     refresh: Option<Task<()>>,
 }
@@ -39,6 +42,7 @@ impl UsageRings {
             model: String::new(),
             effort: None,
             shown: false,
+            captions_shown: true,
             refresh: None,
         }
     }
@@ -63,10 +67,34 @@ impl UsageRings {
         cx.notify();
     }
 
+    /// The captions of the rings that show now, for measuring the row they are in.
+    pub fn caption_texts(&self) -> Vec<String> {
+        self.shown_rings()
+            .into_iter()
+            .map(|ring| ring.caption)
+            .collect()
+    }
+
+    /// Shows the rings' captions, or the rings alone. The conversation view sets it while it
+    /// draws the row under the message box, before the rings are drawn in the same frame, so
+    /// it asks for no other frame.
+    pub fn show_captions(&mut self, shown: bool) {
+        self.captions_shown = shown;
+    }
+
     /// Forgets everything, as before a project's chat starts.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         *self = Self::new();
         cx.notify();
+    }
+
+    /// The rings to draw now: none while no task is open.
+    fn shown_rings(&self) -> Vec<RingView> {
+        if self.shown {
+            view::ring_views(&self.usage, &self.model, self.effort.as_deref(), now_ms())
+        } else {
+            Vec::new()
+        }
     }
 
     fn refresh_in(&self) -> Option<Duration> {
@@ -94,6 +122,11 @@ impl UsageRings {
         let face = &ui_fonts(cx).interface;
         let color = ring_color(ring.level, p);
         let key = ring.kind.key();
+        let caption = self.captions_shown.then(|| {
+            interface_text(-2., cx)
+                .text_color(p.secondary_foreground)
+                .child(ring.caption.clone())
+        });
         let trigger = div()
             .id(SharedString::from(format!("usage-ring-trigger-{key}")))
             .h_flex()
@@ -110,11 +143,7 @@ impl UsageRings {
                     .size(px(face.size + 1.))
                     .accessibility_label(ring.label.clone()),
             )
-            .child(
-                interface_text(-2., cx)
-                    .text_color(p.secondary_foreground)
-                    .child(ring.caption.clone()),
-            );
+            .children(caption);
         HoverCard::new(SharedString::from(format!("usage-ring-card-{key}")))
             .anchor(Anchor::BottomCenter)
             .appearance(false)
@@ -128,14 +157,9 @@ impl UsageRings {
 
 impl Render for UsageRings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rings = if self.shown {
-            view::ring_views(&self.usage, &self.model, self.effort.as_deref(), now_ms())
-        } else {
-            Vec::new()
-        };
+        let rings = self.shown_rings();
         div()
             .h_flex()
-            .flex_wrap()
             .items_center()
             .when(!rings.is_empty(), |row| row.mr_1())
             .children(rings.into_iter().map(|ring| self.ring(ring, cx)))

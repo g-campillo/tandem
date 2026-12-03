@@ -1,7 +1,7 @@
 use rusqlite::{Connection, params};
 use std::path::Path;
 use std::time::Duration;
-use tandem_core::windows::{OpenWindow, Selected, SidebarSide, ViewKind, WindowKind};
+use tandem_core::windows::{ChatWidth, OpenWindow, Selected, SidebarSide, ViewKind, WindowKind};
 use tandem_core::{Store, WorkspaceState, now_ms};
 
 /// Lets `now_ms()` move on so update-time ordering is observable.
@@ -75,6 +75,56 @@ fn the_sidebar_side_defaults_to_left_and_survives_a_reopen() {
     assert_eq!(store.sidebar_side().unwrap(), SidebarSide::Right);
     store.save_sidebar_side(SidebarSide::Left).unwrap();
     assert_eq!(store.sidebar_side().unwrap(), SidebarSide::Left);
+}
+
+#[test]
+fn the_chat_width_defaults_to_medium_and_survives_a_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(directory.path()).unwrap();
+        assert_eq!(store.chat_width().unwrap(), ChatWidth::Medium);
+    }
+    Store::open(directory.path())
+        .unwrap()
+        .save_chat_width(ChatWidth::Full)
+        .unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    assert_eq!(store.chat_width().unwrap(), ChatWidth::Full);
+    store.save_chat_width(ChatWidth::Narrow).unwrap();
+    assert_eq!(store.chat_width().unwrap(), ChatWidth::Narrow);
+}
+
+#[test]
+fn a_damaged_chat_width_is_an_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    connection(directory.path())
+        .execute(
+            "INSERT INTO settings(key,value) VALUES('chat_width','\"huge\"')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        store.chat_width().unwrap_err().to_string(),
+        "The saved chat width is damaged"
+    );
+}
+
+#[test]
+fn chat_widths_stop_at_640_760_and_1000_and_full_has_no_limit() {
+    assert_eq!(
+        ChatWidth::ALL.map(ChatWidth::max_width),
+        [Some(640.), Some(760.), Some(1000.), None]
+    );
+    assert_eq!(
+        ChatWidth::ALL.map(ChatWidth::label),
+        ["Narrow", "Medium", "Wide", "Full"]
+    );
+    assert_eq!(serde_json::to_string(&ChatWidth::Full).unwrap(), "\"full\"");
+    assert_eq!(
+        serde_json::from_str::<ChatWidth>("\"wide\"").unwrap(),
+        ChatWidth::Wide
+    );
 }
 
 #[test]
