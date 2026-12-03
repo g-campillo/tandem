@@ -686,6 +686,7 @@ mod tests {
             Some(WorkingRow {
                 label: "Working…".into(),
                 elapsed: Some("7s".into()),
+                tool: None,
             }),
             "the Working row counts from the start of Claude Code's own turn"
         );

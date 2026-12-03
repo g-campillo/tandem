@@ -27,6 +27,7 @@ mod settings;
 mod settings_languages;
 mod settings_look;
 pub(crate) mod settings_window;
+mod tool_icons;
 mod tools;
 mod usage_rings;
 mod view;

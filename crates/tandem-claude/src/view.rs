@@ -1074,6 +1074,18 @@ pub struct WorkingRow {
     pub label: String,
     /// How long the turn has run, when it runs and its start is known.
     pub elapsed: Option<String>,
+    /// The tool the label names while Claude calls one, by its full name (such as `Bash`
+    /// or `mcp__brain__brain_search`).
+    pub tool: Option<String>,
+}
+
+/// The tool Claude is calling, when `progress` names one: the tool `progress_label`
+/// shows as `Running <tool>…`.
+fn running_tool(progress: Option<&Progress>) -> Option<String> {
+    progress
+        .filter(|progress| progress.state == ProgressState::Tool)
+        .and_then(|progress| progress.tool.clone())
+        .filter(|tool| !tool.is_empty())
 }
 
 /// The working row at `now_ms`: what Claude is doing and for how long while a turn runs,
@@ -1083,11 +1095,13 @@ pub fn working_row(state: &ChatState, now_ms: i64) -> Option<WorkingRow> {
         Some(WorkingRow {
             label: progress_label(state.progress.as_ref()),
             elapsed: turn_started_ms(state).map(|started| format_elapsed(now_ms - started)),
+            tool: running_tool(state.progress.as_ref()),
         })
     } else if state.preparing_takeover {
         Some(WorkingRow {
             label: "Preparing takeover…".into(),
             elapsed: None,
+            tool: None,
         })
     } else {
         None
@@ -2658,6 +2672,7 @@ mod tests {
             Some(WorkingRow {
                 label: "Preparing takeover…".into(),
                 elapsed: None,
+                tool: None,
             })
         );
 
@@ -2669,6 +2684,7 @@ mod tests {
             Some(WorkingRow {
                 label: "Working…".into(),
                 elapsed: Some("12s".into()),
+                tool: None,
             })
         );
 
@@ -2681,6 +2697,7 @@ mod tests {
             Some(WorkingRow {
                 label: "Running Bash…".into(),
                 elapsed: Some("1m 05s".into()),
+                tool: Some("Bash".into()),
             })
         );
 
@@ -2689,6 +2706,49 @@ mod tests {
         assert_eq!(
             working_row(&state, 66_000).and_then(|row| row.elapsed),
             None
+        );
+    }
+
+    #[test]
+    fn working_row_names_the_tool_claude_calls() {
+        use crate::protocol::ProgressState;
+        use crate::state::Progress;
+        let mut state = state();
+        state.turn = Some(TurnKind::Chat);
+        let mut row_with = |progress_state, tool: Option<&str>| {
+            state.progress = Some(Progress {
+                state: progress_state,
+                tool: tool.map(str::to_owned),
+            });
+            working_row(&state, 10_000).expect("a running turn shows the working row")
+        };
+
+        let row = row_with(ProgressState::Tool, Some("mcp__brain__brain_search"));
+        assert_eq!(row.label, "Running brain_search (brain)…");
+        assert_eq!(row.tool.as_deref(), Some("mcp__brain__brain_search"));
+
+        // A tool call without a known name, and any other state, names no tool.
+        assert_eq!(row_with(ProgressState::Tool, None).tool, None);
+        assert_eq!(row_with(ProgressState::Tool, Some("")).tool, None);
+        assert_eq!(row_with(ProgressState::Thinking, Some("Bash")).tool, None);
+
+        state.progress = None;
+        assert_eq!(working_row(&state, 10_000).and_then(|row| row.tool), None);
+
+        // A takeover in preparation names no tool, whatever the last progress said.
+        state.turn = None;
+        state.preparing_takeover = true;
+        state.progress = Some(Progress {
+            state: ProgressState::Tool,
+            tool: Some("Bash".into()),
+        });
+        assert_eq!(
+            working_row(&state, 10_000),
+            Some(WorkingRow {
+                label: "Preparing takeover…".into(),
+                elapsed: None,
+                tool: None,
+            })
         );
     }
 }
