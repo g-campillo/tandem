@@ -1,4 +1,5 @@
 mod appearance;
+mod assets;
 mod conversations;
 mod native_window;
 mod routing;
@@ -72,7 +73,7 @@ fn main() -> Result<()> {
         )
     };
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(assets::TandemAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             conversations::install(
