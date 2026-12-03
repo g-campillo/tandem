@@ -86,9 +86,30 @@ export const TOOLS_USAGE = {
   },
 };
 
-/** What `getContextUsage` answers when MOCK_USAGE is `ok` or `live`. */
+/**
+ * What `getContextUsage` answers when MOCK_USAGE is `ok` or `live`. Its categories add up
+ * like Claude Code's: the parts in use make `totalTokens`, then the buffer and the free rest
+ * fill the window.
+ */
 export const CONTEXT_USAGE = {
-  categories: [],
+  categories: [
+    { id: 'system_prompt', name: 'System prompt', tokens: 3_100, color: 'promptBorder', kind: 'used' },
+    { id: 'system_tools', name: 'System tools', tokens: 14_200, color: 'inactive', kind: 'used' },
+    { id: 'mcp_tools', name: 'MCP tools', tokens: 1_300, color: 'cyan_FOR_SUBAGENTS_ONLY', kind: 'used' },
+    {
+      id: 'mcp_tools_deferred',
+      name: 'MCP tools (deferred)',
+      tokens: 5_000,
+      color: 'inactive',
+      isDeferred: true,
+      kind: 'deferred',
+    },
+    { id: 'memory_files', name: 'Memory files', tokens: 2_400, color: 'claude', kind: 'used' },
+    { id: 'skills', name: 'Skills', tokens: 900, color: 'warning', kind: 'used' },
+    { id: 'messages', name: 'Messages', tokens: 62_310, color: 'purple_FOR_SUBAGENTS_ONLY', kind: 'used' },
+    { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: 33_000, color: 'inactive', kind: 'buffer' },
+    { id: 'free_space', name: 'Free space', tokens: 82_790, color: 'promptBorder', kind: 'free' },
+  ],
   totalTokens: 84_210,
   maxTokens: 200_000,
   rawMaxTokens: 200_000,
@@ -98,6 +119,7 @@ export const CONTEXT_USAGE = {
   memoryFiles: [],
   mcpTools: [],
   agents: [],
+  autoCompactThreshold: 167_000,
   isAutoCompactEnabled: true,
   apiUsage: null,
 };

@@ -1,5 +1,6 @@
-// How full the context is, when the prompt cache goes cold and how much of the plan's
-// limits is used, worked out from what the SDK reports. No I/O: the session feeds it.
+// How full the context is and what fills it, when the prompt cache goes cold and how much
+// of the plan's limits is used, worked out from what the SDK reports. No I/O: the session
+// feeds it.
 
 /**
  * The TTL Claude Code's automatic prompt cache writes on a Claude subscription within its
@@ -47,6 +48,75 @@ export function contextWindowOf(modelUsage, model) {
   }
   const largest = Math.max(0, ...Object.values(modelUsage).map((entry) => count(entry?.contextWindow)));
   return largest > 0 ? largest : null;
+}
+
+/** The kinds of context category Claude Code names. */
+const CATEGORY_KINDS = new Set(['used', 'free', 'buffer', 'deferred']);
+
+/**
+ * What a category of Claude Code's context answer is: its `kind`, or, from a Claude Code
+ * that sends none (or a kind this helper does not know), the kind Claude Code itself
+ * derives: `free_space` is free, the compact buffers are buffer, a deferred row is
+ * deferred, anything else is used. Never read from the English name.
+ */
+function categoryKind(row) {
+  if (CATEGORY_KINDS.has(row.kind)) {
+    return row.kind;
+  }
+  if (row.id === 'free_space') {
+    return 'free';
+  }
+  if (row.id === 'autocompact_buffer' || row.id === 'compact_buffer') {
+    return 'buffer';
+  }
+  return row.isDeferred === true ? 'deferred' : 'used';
+}
+
+/**
+ * The categories of Claude Code's context answer as the `usage_context` event carries
+ * them: `{ id, name, tokens, kind }` in Claude Code's order, for the rows inside the
+ * window (kind `used`, `free` or `buffer`). Deferred rows are tool schemas outside the
+ * window and are left out. A row without a text name or a finite token count is dropped,
+ * tokens are whole and never negative, and an id that is not text is `null`. `null`
+ * when no row is left.
+ */
+export function contextCategories(answer) {
+  const rows = Array.isArray(answer?.categories) ? answer.categories : [];
+  const categories = rows.flatMap((row) => {
+    if (row === null || typeof row !== 'object' || typeof row.name !== 'string') {
+      return [];
+    }
+    if (typeof row.tokens !== 'number' || !Number.isFinite(row.tokens)) {
+      return [];
+    }
+    const kind = categoryKind(row);
+    if (kind === 'deferred') {
+      return [];
+    }
+    return [
+      {
+        id: typeof row.id === 'string' ? row.id : null,
+        name: row.name,
+        tokens: Math.max(0, Math.round(row.tokens)),
+        kind,
+      },
+    ];
+  });
+  return categories.length > 0 ? categories : null;
+}
+
+/**
+ * The token count at which Claude Code compacts on its own, from its context answer;
+ * `null` while auto-compact is off or the answer names no threshold.
+ */
+export function autoCompactAt(answer) {
+  const at = answer?.autoCompactThreshold;
+  return answer?.isAutoCompactEnabled === true &&
+    typeof at === 'number' &&
+    Number.isFinite(at) &&
+    at > 0
+    ? Math.round(at)
+    : null;
 }
 
 /**

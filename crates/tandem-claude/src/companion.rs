@@ -1103,6 +1103,8 @@ impl Controller {
                 max: Some(max),
                 percent,
                 model,
+                categories,
+                auto_compact_at,
             } if max > 0 => self.update(|chat| {
                 chat.usage.context = Some(ContextUsage {
                     used,
@@ -1112,6 +1114,12 @@ impl Controller {
                 });
                 if model.is_some() {
                     chat.usage.model = model;
+                }
+                // A figure without categories (a live one, or from an older helper) keeps the
+                // last ones.
+                if let Some(rows) = categories {
+                    chat.usage.context_categories =
+                        crate::state::ContextCategories::from_wire(max, &rows, auto_compact_at);
                 }
             }),
             Event::UsageContext { .. } => {}

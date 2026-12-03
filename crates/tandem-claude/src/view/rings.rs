@@ -6,7 +6,10 @@ use super::{
     CacheView, ClockStyle, LimitLevel, cache_status, format_clock_in, format_countdown,
     format_tokens, limit_color_level, selected_model, up_to_second,
 };
-use crate::state::{ChatState, LimitWindow, UsageState};
+use crate::state::{
+    ChatState, ContextCategories, ContextCategory, ContextCategoryKind, ContextUsage, LimitWindow,
+    UsageState,
+};
 use chrono::TimeZone;
 use tandem_core::chat::DEFAULT_MODEL;
 
@@ -45,6 +48,58 @@ pub enum CardLine {
     Note(String),
     /// A thin bar filled to this percentage (0–100), in the ring's colour.
     Bar(f32),
+    /// The whole context window as one bar (see `StackBar`).
+    Stack(StackBar),
+    /// One part of the context window, with a small bar of its own.
+    Part(PartLine),
+}
+
+/// The context window as one bar: the parts in use side by side from the left, the free
+/// rest as the empty track, the compaction buffer at the right end, and a dashed line
+/// where auto-compact runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackBar {
+    /// Each part in use, in order: its colour and its share of the window (0–100). They
+    /// add up to 100 at most; a part that would run past the end is cut.
+    pub used: Vec<(PartTone, f32)>,
+    /// The compaction buffer's share of the window at the right end, cut so it never
+    /// covers a part in use; 0 without a buffer.
+    pub buffer: f32,
+    /// Where auto-compact runs, as a share of the window (0–100); `None` while it is
+    /// off or unknown.
+    pub marker: Option<f32>,
+}
+
+/// One row of the context card: a part's colour, name, figure and share of the window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartLine {
+    pub tone: PartTone,
+    /// Such as "System prompt".
+    pub name: String,
+    /// Its tokens and share of the window, such as "3.1k · 2%".
+    pub figure: String,
+    /// Its share of the window (0–100), for its own bar.
+    pub pct: f32,
+}
+
+/// The colour a part of the context window is drawn in: one per category Claude Code
+/// names. The drawing code picks the actual colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartTone {
+    SystemPrompt,
+    SystemTools,
+    McpTools,
+    McpInstructions,
+    CustomAgents,
+    MemoryFiles,
+    Skills,
+    Messages,
+    /// A category Tandem does not know yet.
+    Other,
+    /// The free rest of the window.
+    Free,
+    /// The room Claude Code keeps for compacting.
+    Buffer,
 }
 
 /// One ring under the composer and its hover card.
@@ -61,6 +116,8 @@ pub struct RingView {
     pub label: String,
     /// The hover card's title, such as "5-hour limit".
     pub title: String,
+    /// Secondary text at the right of the title, such as "84.2k / 200k (42%)".
+    pub aside: Option<String>,
     pub lines: Vec<CardLine>,
 }
 
@@ -103,36 +160,185 @@ where
     usage
         .context
         .as_ref()
-        .map(|context| {
-            let used = whole_percent(context.percent);
-            let level = limit_color_level(context.percent);
-            let model_line = match effort {
-                Some(effort) => format!("{model} · {effort}"),
-                None => model.to_owned(),
-            };
-            RingView {
-                kind: RingKind::Context,
-                fill: f32::from(used),
-                level: Some(level),
-                caption: "Context".into(),
-                label: format!("Context: {used}% used"),
-                title: "Context".into(),
-                lines: vec![
-                    CardLine::Text(format!(
-                        "{} / {} tokens",
-                        format_tokens(context.used),
-                        format_tokens(context.max)
-                    )),
-                    CardLine::Figure(format!("{used}% used · {}% left", 100 - used)),
-                    CardLine::Bar(f32::from(used)),
-                    CardLine::Note(model_line),
-                ],
-            }
-        })
+        .map(|context| context_ring(context, usage.context_categories.as_ref(), model, effort))
         .into_iter()
         .chain(limits)
         .chain(cache_ring(usage, now_ms, zone))
         .collect()
+}
+
+/// The context ring and its card: the tokens used of the window beside the title, then
+/// what fills the window once Claude Code has counted it (else one bar), then the model.
+fn context_ring(
+    context: &ContextUsage,
+    categories: Option<&ContextCategories>,
+    model: &str,
+    effort: Option<&str>,
+) -> RingView {
+    let used = whole_percent(context.percent);
+    let model_line = match effort {
+        Some(effort) => format!("{model} · {effort}"),
+        None => model.to_owned(),
+    };
+    let mut lines = context_breakdown(context, categories).unwrap_or_else(|| {
+        vec![
+            CardLine::Figure(format!("{used}% used · {}% left", 100 - used)),
+            CardLine::Bar(f32::from(used)),
+        ]
+    });
+    lines.push(CardLine::Note(model_line));
+    RingView {
+        kind: RingKind::Context,
+        fill: f32::from(used),
+        level: Some(limit_color_level(context.percent)),
+        caption: "Context".into(),
+        label: format!("Context: {used}% used"),
+        title: "Context window".into(),
+        aside: Some(format!(
+            "{} / {} ({used}%)",
+            format_tokens(context.used),
+            format_tokens(context.max)
+        )),
+        lines,
+    }
+}
+
+/// The context card's breakdown: the whole window as one bar, a row per part that holds
+/// tokens (the parts in use in Claude Code's order, then the free rest, then the compaction
+/// buffer), and where auto-compact runs. The messages are what `context.used` leaves after
+/// the other parts in use, so a live figure from a running turn moves the messages and the
+/// free rest while the other parts keep their last count. `None` without categories, or
+/// when they were measured against another window.
+fn context_breakdown(
+    context: &ContextUsage,
+    categories: Option<&ContextCategories>,
+) -> Option<Vec<CardLine>> {
+    let categories = categories.filter(|c| c.max == context.max && context.max > 0)?;
+    let max = context.max;
+    let of_kind =
+        |kind: ContextCategoryKind| categories.rows.iter().filter(move |row| row.kind == kind);
+    let is_messages = |row: &ContextCategory| row.id.as_deref() == Some("messages");
+    let fixed = of_kind(ContextCategoryKind::Used)
+        .filter(|row| !is_messages(row))
+        .fold(0_u64, |sum, row| sum.saturating_add(row.tokens));
+    let messages = context.used.saturating_sub(fixed);
+
+    let mut used: Vec<(PartTone, String, u64)> = Vec::new();
+    let mut messages_placed = false;
+    for row in of_kind(ContextCategoryKind::Used) {
+        let tokens = if is_messages(row) {
+            if messages_placed {
+                continue;
+            }
+            messages_placed = true;
+            messages
+        } else {
+            row.tokens
+        };
+        let (tone, name) = part_identity(row);
+        used.push((tone, name, tokens));
+    }
+    if !messages_placed {
+        used.push((PartTone::Messages, "Messages".into(), messages));
+    }
+    used.retain(|(_, _, tokens)| *tokens > 0);
+
+    let buffer =
+        of_kind(ContextCategoryKind::Buffer).fold(0_u64, |sum, row| sum.saturating_add(row.tokens));
+    let buffer_part = of_kind(ContextCategoryKind::Buffer)
+        .next()
+        .map(part_identity);
+    let free = max
+        .saturating_sub(fixed.saturating_add(messages))
+        .saturating_sub(buffer);
+    let compact_at = categories.auto_compact_at.filter(|at| *at > 0 && *at < max);
+
+    let mut room = 100.0_f32;
+    let stack = StackBar {
+        used: used
+            .iter()
+            .filter_map(|(tone, _, tokens)| {
+                let width = share(*tokens, max).min(room);
+                room -= width;
+                (width > 0.0).then_some((*tone, width))
+            })
+            .collect(),
+        buffer: share(buffer, max).min(room).max(0.0),
+        marker: compact_at.map(|at| share(at, max)),
+    };
+
+    let mut lines = vec![CardLine::Stack(stack)];
+    lines.extend(
+        used.into_iter()
+            .map(|(tone, name, tokens)| CardLine::Part(part_line(tone, name, tokens, max))),
+    );
+    if free > 0 {
+        lines.push(CardLine::Part(part_line(
+            PartTone::Free,
+            "Free space".into(),
+            free,
+            max,
+        )));
+    }
+    if let Some((tone, name)) = buffer_part.filter(|_| buffer > 0) {
+        lines.push(CardLine::Part(part_line(tone, name, buffer, max)));
+    }
+    if let Some(at) = compact_at {
+        lines.push(CardLine::Note(format!(
+            "Auto-compact at {} ({}%)",
+            format_tokens(at),
+            whole_percent(at as f64 * 100.0 / max as f64)
+        )));
+    }
+    Some(lines)
+}
+
+/// The colour and name of a category in the context card: Tandem's own for the ids it
+/// knows, else Claude Code's name in neutral grey.
+fn part_identity(row: &ContextCategory) -> (PartTone, String) {
+    let known = match row.id.as_deref() {
+        Some("system_prompt") => Some((PartTone::SystemPrompt, "System prompt")),
+        Some("system_tools") => Some((PartTone::SystemTools, "System tools")),
+        Some("mcp_tools") => Some((PartTone::McpTools, "MCP tools")),
+        Some("mcp_instructions") => Some((PartTone::McpInstructions, "MCP instructions")),
+        Some("custom_agents") => Some((PartTone::CustomAgents, "Custom agents")),
+        Some("memory_files") => Some((PartTone::MemoryFiles, "Memory files")),
+        Some("skills") => Some((PartTone::Skills, "Skills")),
+        Some("messages") => Some((PartTone::Messages, "Messages")),
+        Some("autocompact_buffer") => Some((PartTone::Buffer, "Autocompact buffer")),
+        Some("compact_buffer") => Some((PartTone::Buffer, "Compact buffer")),
+        _ => None,
+    };
+    match known {
+        Some((tone, name)) => (tone, name.to_owned()),
+        None if row.kind == ContextCategoryKind::Buffer => (PartTone::Buffer, row.name.clone()),
+        None => (PartTone::Other, row.name.clone()),
+    }
+}
+
+/// One row of the context card: a part's tokens and its share of the window.
+fn part_line(tone: PartTone, name: String, tokens: u64, max: u64) -> PartLine {
+    PartLine {
+        tone,
+        name,
+        figure: format!("{} · {}", format_tokens(tokens), share_text(tokens, max)),
+        pct: share(tokens, max).min(100.0),
+    }
+}
+
+/// A share of the window as a percentage, not clamped. `max` is above 0.
+fn share(tokens: u64, max: u64) -> f32 {
+    (tokens as f64 * 100.0 / max as f64) as f32
+}
+
+/// A share of the window as a row prints it: "<1%" for a sliver, else whole percent.
+fn share_text(tokens: u64, max: u64) -> String {
+    let pct = tokens as f64 * 100.0 / max as f64;
+    if tokens > 0 && pct < 0.5 {
+        "<1%".into()
+    } else {
+        format!("{}%", pct.round() as u64)
+    }
 }
 
 /// A percentage as the status line prints it: rounded and kept within 0–100.
@@ -199,6 +405,7 @@ where
         caption,
         label: format!("{title}: {used}% used"),
         title,
+        aside: None,
         lines,
     })
 }
@@ -247,6 +454,7 @@ where
         caption: "Cache".into(),
         label,
         title: "Prompt cache".into(),
+        aside: None,
         lines,
     })
 }
@@ -341,7 +549,7 @@ fn any_ring_shows(usage: &UsageState, now_ms: i64) -> bool {
 mod tests {
     use super::*;
     use crate::protocol::ModelChoice;
-    use crate::state::{CacheState, ContextUsage};
+    use crate::state::CacheState;
 
     /// Monday 2026-11-16 at `hour:minute:second` UTC, in epoch milliseconds.
     fn at(hour: i64, minute: i64, second: i64) -> i64 {
@@ -368,6 +576,89 @@ mod tests {
         Some(ContextUsage { used, max, percent })
     }
 
+    fn category(
+        id: Option<&str>,
+        name: &str,
+        tokens: u64,
+        kind: ContextCategoryKind,
+    ) -> ContextCategory {
+        ContextCategory {
+            id: id.map(str::to_owned),
+            name: name.into(),
+            tokens,
+            kind,
+        }
+    }
+
+    /// A share of a 200k window, as the card works it out.
+    fn pct(tokens: u64) -> f32 {
+        (tokens as f64 * 100.0 / 200_000.0) as f32
+    }
+
+    /// What the mock SDK's context answer says fills a 200k window at 84,210 tokens.
+    fn mock_categories() -> ContextCategories {
+        use ContextCategoryKind::{Buffer, Free, Used};
+        ContextCategories {
+            max: 200_000,
+            rows: vec![
+                category(Some("system_prompt"), "System prompt", 3100, Used),
+                category(Some("system_tools"), "System tools", 14_200, Used),
+                category(Some("mcp_tools"), "MCP tools", 1300, Used),
+                category(Some("memory_files"), "Memory files", 2400, Used),
+                category(Some("skills"), "Skills", 900, Used),
+                category(Some("messages"), "Messages", 62_310, Used),
+                category(
+                    Some("autocompact_buffer"),
+                    "Autocompact buffer",
+                    33_000,
+                    Buffer,
+                ),
+                category(Some("free_space"), "Free space", 82_790, Free),
+            ],
+            auto_compact_at: Some(167_000),
+        }
+    }
+
+    fn part(tone: PartTone, name: &str, figure: &str, tokens: u64) -> CardLine {
+        CardLine::Part(PartLine {
+            tone,
+            name: name.into(),
+            figure: figure.into(),
+            pct: pct(tokens),
+        })
+    }
+
+    /// The context card of `used` tokens of `max` with `categories`, and no effort.
+    fn context_card(used: u64, max: u64, percent: f64, categories: ContextCategories) -> RingView {
+        let usage = UsageState {
+            context: context(used, max, percent),
+            context_categories: Some(categories),
+            ..UsageState::default()
+        };
+        views(&usage, None).remove(0)
+    }
+
+    /// The card's part rows by name and figure.
+    fn part_figures(ring: &RingView) -> Vec<(String, String)> {
+        ring.lines
+            .iter()
+            .filter_map(|line| match line {
+                CardLine::Part(part) => Some((part.name.clone(), part.figure.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn stack(ring: &RingView) -> &StackBar {
+        ring.lines
+            .iter()
+            .find_map(|line| match line {
+                CardLine::Stack(bar) => Some(bar),
+                _ => None,
+            })
+            .expect("a stacked bar")
+    }
+
     fn kinds(views: &[RingView]) -> Vec<RingKind> {
         views.iter().map(|view| view.kind.clone()).collect()
     }
@@ -382,6 +673,7 @@ mod tests {
         let in_a_day = Some(at(13, 26, 0) + 86_400_000);
         let usage = UsageState {
             context: context(1000, 200_000, 0.5),
+            context_categories: None,
             model: None,
             cache: Some(CacheState {
                 at_ms: now(),
@@ -422,14 +714,185 @@ mod tests {
                 level: Some(LimitLevel::Ok),
                 caption: "Context".into(),
                 label: "Context: 42% used".into(),
-                title: "Context".into(),
+                title: "Context window".into(),
+                aside: Some("84.2k / 200k (42%)".into()),
                 lines: vec![
-                    CardLine::Text("84.2k / 200k tokens".into()),
                     CardLine::Figure("42% used · 58% left".into()),
                     CardLine::Bar(42.0),
                     CardLine::Note("Opus 5.5 · xhigh".into()),
                 ],
             }]
+        );
+    }
+
+    #[test]
+    fn the_context_card_shows_what_fills_the_window() {
+        let usage = UsageState {
+            context: context(84_210, 200_000, 42.1),
+            context_categories: Some(mock_categories()),
+            ..UsageState::default()
+        };
+        assert_eq!(
+            views(&usage, Some("xhigh")),
+            vec![RingView {
+                kind: RingKind::Context,
+                fill: 42.0,
+                level: Some(LimitLevel::Ok),
+                caption: "Context".into(),
+                label: "Context: 42% used".into(),
+                title: "Context window".into(),
+                aside: Some("84.2k / 200k (42%)".into()),
+                lines: vec![
+                    CardLine::Stack(StackBar {
+                        used: vec![
+                            (PartTone::SystemPrompt, pct(3100)),
+                            (PartTone::SystemTools, pct(14_200)),
+                            (PartTone::McpTools, pct(1300)),
+                            (PartTone::MemoryFiles, pct(2400)),
+                            (PartTone::Skills, pct(900)),
+                            (PartTone::Messages, pct(62_310)),
+                        ],
+                        buffer: pct(33_000),
+                        marker: Some(pct(167_000)),
+                    }),
+                    part(PartTone::SystemPrompt, "System prompt", "3.1k · 2%", 3100),
+                    part(PartTone::SystemTools, "System tools", "14.2k · 7%", 14_200),
+                    part(PartTone::McpTools, "MCP tools", "1.3k · 1%", 1300),
+                    part(PartTone::MemoryFiles, "Memory files", "2.4k · 1%", 2400),
+                    part(PartTone::Skills, "Skills", "900 · <1%", 900),
+                    part(PartTone::Messages, "Messages", "62.3k · 31%", 62_310),
+                    part(PartTone::Free, "Free space", "82.8k · 41%", 82_790),
+                    part(PartTone::Buffer, "Autocompact buffer", "33k · 17%", 33_000),
+                    CardLine::Note("Auto-compact at 167k (84%)".into()),
+                    CardLine::Note("Opus 5.5 · xhigh".into()),
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_live_figure_moves_the_messages_and_the_free_space() {
+        let before = context_card(84_210, 200_000, 42.1, mock_categories());
+        let ring = context_card(90_000, 200_000, 45.0, mock_categories());
+        assert_eq!(ring.aside.as_deref(), Some("90k / 200k (45%)"));
+        assert!(
+            ring.lines
+                .contains(&part(PartTone::Messages, "Messages", "68.1k · 34%", 68_100))
+        );
+        assert!(
+            ring.lines
+                .contains(&part(PartTone::Free, "Free space", "77k · 39%", 77_000))
+        );
+        assert_eq!(stack(&ring).used[5], (PartTone::Messages, pct(68_100)));
+        let moved = ["Messages", "Free space"];
+        let unchanged = |ring: &RingView| -> Vec<(String, String)> {
+            part_figures(ring)
+                .into_iter()
+                .filter(|(name, _)| !moved.contains(&name.as_str()))
+                .collect()
+        };
+        assert_eq!(unchanged(&ring), unchanged(&before));
+        assert_eq!(unchanged(&ring).len(), 6);
+    }
+
+    #[test]
+    fn a_context_past_the_auto_compact_point_cuts_the_buffer() {
+        let ring = context_card(190_000, 200_000, 95.0, mock_categories());
+        let figures = part_figures(&ring);
+        assert!(figures.contains(&("Messages".into(), "168.1k · 84%".into())));
+        assert!(
+            !figures.iter().any(|(name, _)| name == "Free space"),
+            "no free space left"
+        );
+        assert!(figures.contains(&("Autocompact buffer".into(), "33k · 17%".into())));
+        let bar = stack(&ring);
+        assert!((bar.buffer - 5.0).abs() < 0.01, "buffer {}", bar.buffer);
+        let used: f32 = bar.used.iter().map(|(_, width)| width).sum();
+        assert!(used <= 100.01, "used {used}");
+    }
+
+    #[test]
+    fn a_figure_below_the_fixed_parts_shows_no_messages() {
+        let ring = context_card(10_000, 200_000, 5.0, mock_categories());
+        let figures = part_figures(&ring);
+        assert!(!figures.iter().any(|(name, _)| name == "Messages"));
+        assert!(
+            !stack(&ring)
+                .used
+                .iter()
+                .any(|(tone, _)| *tone == PartTone::Messages)
+        );
+        assert!(figures.contains(&("Free space".into(), "145.1k · 73%".into())));
+    }
+
+    #[test]
+    fn unknown_and_empty_categories() {
+        use ContextCategoryKind::{Buffer, Used};
+        let categories = ContextCategories {
+            max: 200_000,
+            rows: vec![
+                category(Some("system_prompt"), "System prompt", 3000, Used),
+                category(None, "Plugins", 500, Used),
+                category(Some("brand_new"), "Brand new", 700, Used),
+                category(Some("mcp_instructions"), "MCP server instructions", 0, Used),
+                category(Some("compact_buffer"), "Compact buffer", 3000, Buffer),
+            ],
+            auto_compact_at: None,
+        };
+        let ring = context_card(10_000, 200_000, 5.0, categories);
+        let parts: Vec<&CardLine> = ring
+            .lines
+            .iter()
+            .filter(|line| matches!(line, CardLine::Part(_)))
+            .collect();
+        assert_eq!(
+            parts,
+            vec![
+                &part(PartTone::SystemPrompt, "System prompt", "3k · 2%", 3000),
+                &part(PartTone::Other, "Plugins", "500 · <1%", 500),
+                &part(PartTone::Other, "Brand new", "700 · <1%", 700),
+                &part(PartTone::Messages, "Messages", "5.8k · 3%", 5800),
+                &part(PartTone::Free, "Free space", "187k · 94%", 187_000),
+                &part(PartTone::Buffer, "Compact buffer", "3k · 2%", 3000),
+            ]
+        );
+        let bar = stack(&ring);
+        assert_eq!(bar.marker, None);
+        assert_eq!(bar.buffer, pct(3000));
+        assert!(
+            !ring.lines.iter().any(
+                |line| matches!(line, CardLine::Note(note) if note.starts_with("Auto-compact"))
+            )
+        );
+        assert_eq!(ring.lines.last(), Some(&CardLine::Note("Opus 5.5".into())));
+    }
+
+    #[test]
+    fn categories_of_another_window_give_the_plain_card() {
+        let ring = context_card(84_210, 1_000_000, 8.4, mock_categories());
+        assert_eq!(ring.aside.as_deref(), Some("84.2k / 1M (8%)"));
+        assert_eq!(
+            ring.lines,
+            vec![
+                CardLine::Figure("8% used · 92% left".into()),
+                CardLine::Bar(8.0),
+                CardLine::Note("Opus 5.5".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_marker_when_auto_compact_runs_at_the_end_of_the_window() {
+        let categories = ContextCategories {
+            auto_compact_at: Some(200_000),
+            ..mock_categories()
+        };
+        let ring = context_card(84_210, 200_000, 42.1, categories);
+        assert_eq!(stack(&ring).marker, None);
+        assert!(
+            !ring.lines.iter().any(
+                |line| matches!(line, CardLine::Note(note) if note.starts_with("Auto-compact"))
+            )
         );
     }
 
@@ -440,8 +903,11 @@ mod tests {
             ..UsageState::default()
         };
         let rings = views(&usage, None);
-        assert_eq!(rings[0].lines[0], CardLine::Text("10 / 1M tokens".into()));
-        assert_eq!(rings[0].lines[3], CardLine::Note("Opus 5.5".into()));
+        assert_eq!(rings[0].aside.as_deref(), Some("10 / 1M (0%)"));
+        assert_eq!(
+            rings[0].lines.last(),
+            Some(&CardLine::Note("Opus 5.5".into()))
+        );
     }
 
     #[test]
@@ -467,9 +933,10 @@ mod tests {
         let ring = &views(&usage, None)[0];
         assert_eq!(ring.fill, 100.0);
         assert_eq!(
-            ring.lines[1],
+            ring.lines[0],
             CardLine::Figure("100% used · 0% left".into())
         );
+        assert_eq!(ring.aside.as_deref(), Some("250k / 200k (100%)"));
     }
 
     #[test]
@@ -487,6 +954,7 @@ mod tests {
                 caption: "5h".into(),
                 label: "5-hour limit: 37% used".into(),
                 title: "5-hour limit".into(),
+                aside: None,
                 lines: vec![
                     CardLine::Figure("37% used".into()),
                     CardLine::Bar(37.0),
@@ -574,6 +1042,7 @@ mod tests {
                 caption: "Cache".into(),
                 label: "Prompt cache: warm, cold in 3:12".into(),
                 title: "Prompt cache".into(),
+                aside: None,
                 lines: vec![
                     CardLine::Figure("Warm · cold in 3:12 · at 1:29:12 PM".into()),
                     CardLine::Note("5-minute cache".into()),
@@ -662,6 +1131,7 @@ mod tests {
                     caption: "Cache".into(),
                     label: "Prompt cache: cold".into(),
                     title: "Prompt cache".into(),
+                    aside: None,
                     lines: vec![
                         CardLine::Figure("Cold".into()),
                         CardLine::Note("The next message re-sends the whole context".into()),

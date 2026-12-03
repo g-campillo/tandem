@@ -219,6 +219,24 @@ where
     Ok(lenient(deserializer)?.unwrap_or_default())
 }
 
+/// A list field read entry by entry: an entry of the wrong shape is dropped, and anything
+/// but a list is `None`.
+fn lenient_entries<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Array(items) => Some(
+            items
+                .into_iter()
+                .filter_map(|item| serde_json::from_value(item).ok())
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
 /// The fields events added after the first protocol release are read leniently (see
 /// `tandem_core::chat::lenient`): a damaged field is dropped instead of making the frame
 /// undecodable, which would close the connection.
@@ -286,7 +304,10 @@ pub enum Event {
         #[serde(default, deserialize_with = "lenient")]
         tool: Option<String>,
     },
-    /// How full the context is: `used` of `max` tokens, `percent` used.
+    /// How full the context is: `used` of `max` tokens, `percent` used. A figure from
+    /// Claude Code's own count also says what fills the window (`categories`) and where
+    /// auto-compact runs (`auto_compact_at`); a live figure from a running turn, and an
+    /// older helper, send neither.
     UsageContext {
         #[serde(default, deserialize_with = "lenient")]
         used: Option<u64>,
@@ -296,6 +317,10 @@ pub enum Event {
         percent: Option<f64>,
         #[serde(default, deserialize_with = "lenient")]
         model: Option<String>,
+        #[serde(default, deserialize_with = "lenient_entries")]
+        categories: Option<Vec<WireContextCategory>>,
+        #[serde(default, deserialize_with = "lenient")]
+        auto_compact_at: Option<u64>,
     },
     /// The prompt cache after a main-conversation response requested at `at_ms`: warm for
     /// `ttl` (`5m` or `1h`) from then, or cold when `ttl` is null.
@@ -398,6 +423,36 @@ pub struct WireScopedLimit {
     pub pct: f64,
     #[serde(default, deserialize_with = "lenient")]
     pub resets_at: Option<i64>,
+}
+
+/// One category of the context window as Claude Code counts it, such as the system
+/// prompt or the messages.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct WireContextCategory {
+    /// Claude Code's stable id, such as `system_prompt`; absent from an older Claude Code.
+    #[serde(default, deserialize_with = "lenient")]
+    pub id: Option<String>,
+    /// Claude Code's own name for it, such as "MCP server instructions".
+    pub name: String,
+    pub tokens: u64,
+    pub kind: WireCategoryKind,
+}
+
+/// What a context category is, as Claude Code classifies it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireCategoryKind {
+    /// Content in the window.
+    Used,
+    /// The free rest of the window.
+    Free,
+    /// The room Claude Code keeps for compacting.
+    Buffer,
+    /// Tool schemas outside the window.
+    Deferred,
+    /// A kind a newer Claude Code adds.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -774,6 +829,40 @@ mod tests {
                 max: Some(200_000),
                 percent: Some(42.1),
                 model: Some("claude-opus-5-5".into()),
+                categories: None,
+                auto_compact_at: None,
+            }
+        );
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"usage_context","used":84210,"max":200000,"percent":42.1,"model":"claude-opus-5-5","categories":[{"id":"system_prompt","name":"System prompt","tokens":3100,"kind":"used"},{"id":"autocompact_buffer","name":"Autocompact buffer","tokens":33000,"kind":"buffer"},{"id":null,"name":"MCP tools (deferred)","tokens":5,"kind":"deferred"}],"auto_compact_at":167000}"#
+            ),
+            Event::UsageContext {
+                used: Some(84_210),
+                max: Some(200_000),
+                percent: Some(42.1),
+                model: Some("claude-opus-5-5".into()),
+                categories: Some(vec![
+                    WireContextCategory {
+                        id: Some("system_prompt".into()),
+                        name: "System prompt".into(),
+                        tokens: 3100,
+                        kind: WireCategoryKind::Used,
+                    },
+                    WireContextCategory {
+                        id: Some("autocompact_buffer".into()),
+                        name: "Autocompact buffer".into(),
+                        tokens: 33_000,
+                        kind: WireCategoryKind::Buffer,
+                    },
+                    WireContextCategory {
+                        id: None,
+                        name: "MCP tools (deferred)".into(),
+                        tokens: 5,
+                        kind: WireCategoryKind::Deferred,
+                    },
+                ]),
+                auto_compact_at: Some(167_000),
             }
         );
         assert_eq!(
@@ -827,6 +916,53 @@ mod tests {
                 max: None,
                 percent: None,
                 model: None,
+                categories: None,
+                auto_compact_at: None,
+            }
+        );
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"usage_context","used":1,"max":2,"categories":"lots","auto_compact_at":-5}"#
+            ),
+            Event::UsageContext {
+                used: Some(1),
+                max: Some(2),
+                percent: None,
+                model: None,
+                categories: None,
+                auto_compact_at: None,
+            }
+        );
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"usage_context","used":1,"max":2,"categories":[{"id":"skills","name":"Skills","tokens":900,"kind":"used"},{"name":"Broken","tokens":"many","kind":"used"},{"id":7,"name":"Odd id","tokens":5,"kind":"used"},{"name":"Later","tokens":1,"kind":"reserved"}]}"#
+            ),
+            Event::UsageContext {
+                used: Some(1),
+                max: Some(2),
+                percent: None,
+                model: None,
+                categories: Some(vec![
+                    WireContextCategory {
+                        id: Some("skills".into()),
+                        name: "Skills".into(),
+                        tokens: 900,
+                        kind: WireCategoryKind::Used,
+                    },
+                    WireContextCategory {
+                        id: None,
+                        name: "Odd id".into(),
+                        tokens: 5,
+                        kind: WireCategoryKind::Used,
+                    },
+                    WireContextCategory {
+                        id: None,
+                        name: "Later".into(),
+                        tokens: 1,
+                        kind: WireCategoryKind::Unknown,
+                    },
+                ]),
+                auto_compact_at: None,
             }
         );
         assert_eq!(

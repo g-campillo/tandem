@@ -102,6 +102,75 @@ pub struct ContextUsage {
     pub percent: f64,
 }
 
+/// What a context category is, as the context card draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextCategoryKind {
+    /// Content in the window, such as the system prompt or the messages.
+    Used,
+    /// The free rest of the window.
+    Free,
+    /// The room Claude Code keeps for compacting.
+    Buffer,
+}
+
+/// One category of the context window, such as the system prompt or the messages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextCategory {
+    /// Claude Code's stable id, such as `system_prompt`; `None` when it sent none.
+    pub id: Option<String>,
+    /// Claude Code's name for it, shown for an id Tandem does not know.
+    pub name: String,
+    pub tokens: u64,
+    pub kind: ContextCategoryKind,
+}
+
+/// What fills the context window, from Claude Code's last context answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextCategories {
+    /// The window the categories were measured against.
+    pub max: u64,
+    /// In Claude Code's order.
+    pub rows: Vec<ContextCategory>,
+    /// The token count at which Claude Code compacts on its own; `None` while
+    /// auto-compact is off.
+    pub auto_compact_at: Option<u64>,
+}
+
+impl ContextCategories {
+    /// Reads the categories of a `usage_context` event measured against a window of
+    /// `max` tokens. Rows the card does not draw (deferred tool schemas, a kind a newer
+    /// Claude Code adds) are left out; `None` when no row is left.
+    pub fn from_wire(
+        max: u64,
+        rows: &[crate::protocol::WireContextCategory],
+        auto_compact_at: Option<u64>,
+    ) -> Option<ContextCategories> {
+        use crate::protocol::WireCategoryKind;
+        let rows: Vec<ContextCategory> = rows
+            .iter()
+            .filter_map(|row| {
+                let kind = match row.kind {
+                    WireCategoryKind::Used => ContextCategoryKind::Used,
+                    WireCategoryKind::Free => ContextCategoryKind::Free,
+                    WireCategoryKind::Buffer => ContextCategoryKind::Buffer,
+                    WireCategoryKind::Deferred | WireCategoryKind::Unknown => return None,
+                };
+                Some(ContextCategory {
+                    id: row.id.clone(),
+                    name: row.name.clone(),
+                    tokens: row.tokens,
+                    kind,
+                })
+            })
+            .collect();
+        (!rows.is_empty()).then_some(ContextCategories {
+            max,
+            rows,
+            auto_compact_at,
+        })
+    }
+}
+
 /// The prompt cache as of the last main-conversation response: requested at `at_ms`
 /// (epoch ms), it keeps the cached prefix warm for `ttl_secs` from then. `ttl_secs` is
 /// `None` when that response reported no cache tokens, so the cache is cold.
@@ -156,6 +225,9 @@ impl From<&WireLimit> for LimitWindow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UsageState {
     pub context: Option<ContextUsage>,
+    /// What fills the context window, from Claude Code's last context answer in this
+    /// session. A live figure from a running turn leaves it as it is.
+    pub context_categories: Option<ContextCategories>,
     /// The model the session runs on, such as `claude-opus-5-5`.
     pub model: Option<String>,
     pub cache: Option<CacheState>,
@@ -193,9 +265,10 @@ impl UsageState {
         }
     }
 
-    /// Forgets what belongs to the session: its context and prompt cache.
+    /// Forgets what belongs to the session: its context, what fills it and its prompt cache.
     pub fn forget_session(&mut self) {
         self.context = None;
+        self.context_categories = None;
         self.cache = None;
     }
 }
@@ -478,6 +551,63 @@ mod tests {
         assert_eq!(usage.scoped, vec![("Opus".into(), window(12.0))]);
     }
 
+    fn wire_row(
+        id: &str,
+        tokens: u64,
+        kind: crate::protocol::WireCategoryKind,
+    ) -> crate::protocol::WireContextCategory {
+        crate::protocol::WireContextCategory {
+            id: Some(id.into()),
+            name: id.to_uppercase(),
+            tokens,
+            kind,
+        }
+    }
+
+    fn row(id: &str, tokens: u64, kind: ContextCategoryKind) -> ContextCategory {
+        ContextCategory {
+            id: Some(id.into()),
+            name: id.to_uppercase(),
+            tokens,
+            kind,
+        }
+    }
+
+    #[test]
+    fn context_categories_keep_the_rows_inside_the_window_in_order() {
+        use crate::protocol::WireCategoryKind;
+        let rows = [
+            wire_row("system_prompt", 3100, WireCategoryKind::Used),
+            wire_row("mcp_tools_deferred", 5000, WireCategoryKind::Deferred),
+            wire_row("autocompact_buffer", 33_000, WireCategoryKind::Buffer),
+            wire_row("reserved", 10, WireCategoryKind::Unknown),
+            wire_row("free_space", 163_900, WireCategoryKind::Free),
+        ];
+        assert_eq!(
+            ContextCategories::from_wire(200_000, &rows, Some(167_000)),
+            Some(ContextCategories {
+                max: 200_000,
+                rows: vec![
+                    row("system_prompt", 3100, ContextCategoryKind::Used),
+                    row("autocompact_buffer", 33_000, ContextCategoryKind::Buffer),
+                    row("free_space", 163_900, ContextCategoryKind::Free),
+                ],
+                auto_compact_at: Some(167_000),
+            })
+        );
+    }
+
+    #[test]
+    fn context_categories_without_a_row_inside_the_window_are_none() {
+        use crate::protocol::WireCategoryKind;
+        assert_eq!(ContextCategories::from_wire(200_000, &[], Some(1)), None);
+        let outside = [
+            wire_row("mcp_tools_deferred", 5000, WireCategoryKind::Deferred),
+            wire_row("reserved", 10, WireCategoryKind::Unknown),
+        ];
+        assert_eq!(ContextCategories::from_wire(200_000, &outside, None), None);
+    }
+
     #[test]
     fn forgetting_the_session_keeps_the_plan_limits_and_model() {
         let mut usage = UsageState {
@@ -486,14 +616,25 @@ mod tests {
                 max: 2,
                 percent: 50.0,
             }),
+            context_categories: ContextCategories::from_wire(
+                2,
+                &[wire_row(
+                    "messages",
+                    1,
+                    crate::protocol::WireCategoryKind::Used,
+                )],
+                None,
+            ),
             model: Some("m".into()),
             cache: Some(CacheState::from_wire(1, Some("5m"))),
             five_hour: Some(window(1.0)),
             seven_day: Some(window(2.0)),
             scoped: vec![("Fable".into(), window(3.0))],
         };
+        assert!(usage.context_categories.is_some());
         usage.forget_session();
         assert_eq!(usage.context, None);
+        assert_eq!(usage.context_categories, None);
         assert_eq!(usage.cache, None);
         assert_eq!(usage.model.as_deref(), Some("m"));
         assert_eq!(usage.five_hour, Some(window(1.0)));

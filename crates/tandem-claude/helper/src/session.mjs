@@ -18,6 +18,8 @@ import {
 } from './policy.mjs';
 import { TANDEM_TOOL_NAMES, createTandemServer } from './tools.mjs';
 import {
+  autoCompactAt,
+  contextCategories,
   contextTokens,
   contextWindowOf,
   createCacheLedger,
@@ -155,10 +157,11 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   let progress = null;
   let sessionModel = null;
   /**
-   * The main conversation's context: its last response's size, window and model, and the
-   * number of the figure last taken (`seq`, see `contextFigures`).
+   * The main conversation's context: its last response's size, window and model, the
+   * number of the figure last taken (`seq`, see `contextFigures`), and the categories last
+   * sent with a figure (`sentParts`, as JSON).
    */
-  const context = { used: null, max: null, model: null, sent: null, seq: 0 };
+  const context = { used: null, max: null, model: null, sent: null, sentParts: null, seq: 0 };
   /**
    * Numbers the context figures in the order they come from: each ask for the context
    * size and each main response takes the next one, so an answer to an earlier ask never
@@ -436,15 +439,26 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     }
   }
 
-  /** Sends the context size when the window is known and it changed. */
-  function reportContext(used, max, model) {
+  /**
+   * Sends the context size when the window is known and it changed. `parts`, from
+   * Claude Code's context answer, adds what fills the window (`categories`) and where
+   * auto-compact runs (`auto_compact_at`); a figure with other parts than the last ones
+   * sent goes out even when its size is the same. A live figure has no parts: Tandem
+   * keeps the last ones.
+   */
+  function reportContext(used, max, model, parts = null) {
     const percent = percentOf(used, max);
     const key = `${used}/${max}`;
-    if (closed || percent === null || key === context.sent) {
+    const partsKey = parts === null ? null : JSON.stringify(parts);
+    const known = key === context.sent && (partsKey === null || partsKey === context.sentParts);
+    if (closed || percent === null || known) {
       return;
     }
     context.sent = key;
-    emit({ event: 'usage_context', used, max, percent, model: model ?? null });
+    if (partsKey !== null) {
+      context.sentParts = partsKey;
+    }
+    emit({ event: 'usage_context', used, max, percent, model: model ?? null, ...(parts ?? {}) });
   }
 
   function reportLimits(update, source) {
@@ -615,7 +629,8 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
    * Asks Claude Code how full the context is; without an answer, the last response tells.
    * An answer that comes after a newer figure (a later response, or the answer to a later
    * ask) is dropped. Before the first main response an empty context is no figure: Claude
-   * Code has not measured the session yet, but the window it names is kept.
+   * Code has not measured the session yet, but the window it names is kept. The answer also
+   * says what fills the window, which goes out with the figure.
    */
   async function refreshContext() {
     const ask = q?.getContextUsage;
@@ -634,7 +649,10 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
             context.model = answer.model;
           }
           if (answer.totalTokens > 0 || context.used !== null) {
-            reportContext(answer.totalTokens, answer.maxTokens, context.model);
+            const categories = contextCategories(answer);
+            const parts =
+              categories === null ? null : { categories, auto_compact_at: autoCompactAt(answer) };
+            reportContext(answer.totalTokens, answer.maxTokens, context.model, parts);
           }
           return;
         }
