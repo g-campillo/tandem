@@ -27,6 +27,9 @@ mod snippets;
 mod symbols;
 
 pub(super) use calls::CallDirection;
+// The lists of the message box use these in a later task, which removes this attribute.
+#[expect(unused_imports)]
+pub(in crate::workspace) use complete::{move_selection, scrolled_top, visible_top};
 pub(super) use rules::register_language_rules;
 pub(crate) use settings::EditorPrefsVersion;
 

@@ -1,5 +1,8 @@
 //! Editor and workbench commands in the style of VS Code: their actions, shortcuts, menu entries and handlers.
 mod center;
+// The @ list of the message box uses these in a later task, which removes this attribute.
+#[expect(unused_imports)]
+pub(in crate::workspace) use center::{CenterEntry, CenterRow, center_rows};
 mod editing;
 mod files;
 mod history;
