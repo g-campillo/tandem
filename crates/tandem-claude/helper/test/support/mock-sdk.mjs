@@ -515,6 +515,36 @@ function* jobsScenario(cwd, liveJobs) {
   yield SUCCESS;
 }
 
+/**
+ * A background subagent that Claude Code ends twice: with task_updated, then with its
+ * notification, which carries its report.
+ */
+function* endedTwiceScenario() {
+  yield taskStarted({
+    task_id: 'task_e',
+    tool_use_id: 'toolu_e',
+    task_type: 'local_agent',
+    is_backgrounded: true,
+    prompt: 'Check.',
+  });
+  yield {
+    type: 'system',
+    subtype: 'task_updated',
+    task_id: 'task_e',
+    patch: { status: 'completed' },
+  };
+  yield {
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'task_e',
+    tool_use_id: 'toolu_e',
+    status: 'completed',
+    output_file: '',
+    summary: 'Checked.',
+  };
+  yield SUCCESS;
+}
+
 export function query({ prompt, options }) {
   const record = { options, calls: [], prompts: [], closed: false };
   queries.push(record);
@@ -610,6 +640,9 @@ export function query({ prompt, options }) {
           break;
         case 'jobs':
           yield* jobsScenario(options.cwd, liveJobs);
+          break;
+        case 'ended twice':
+          yield* endedTwiceScenario();
           break;
         case 'cut_off':
           // A real response stopped by the output limit: it has an error and real usage.

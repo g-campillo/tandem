@@ -11,12 +11,12 @@ use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
 use crate::protocol::{
     Event, HelloData, HostRequest, Incoming, JobOutputData, NameData, OpenSession, Outgoing,
-    PROTOCOL_VERSION, Policy, ResponseBody, SessionData, Turn, TurnStatus, WireError,
+    PROTOCOL_VERSION, Policy, ResponseBody, SessionData, SubagentKind, Turn, TurnStatus, WireError,
 };
 use crate::state::{
     BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
     HostAnswer, HostAsk, HostQuestion, InstallInfo, JobOutput, LimitWindow, Progress, Signal,
-    TurnKind,
+    SubagentEntry, TurnKind,
 };
 use crate::takeover;
 use crate::view::claude_works;
@@ -1071,6 +1071,24 @@ impl Controller {
                 },
             ),
             Event::Jobs { jobs } => self.update(|state| state.jobs = jobs),
+            Event::SubagentText { parent, kind, text } => {
+                if parent.is_empty() || text.trim().is_empty() || kind == SubagentKind::Other {
+                    return;
+                }
+                self.update(|state| {
+                    let at = state.items.len();
+                    let entries = state.subagents.entry(parent).or_default();
+                    // Claude Code may send a prompt twice; the first one stays.
+                    if kind == SubagentKind::Prompt
+                        && entries
+                            .iter()
+                            .any(|entry| entry.kind == SubagentKind::Prompt)
+                    {
+                        return;
+                    }
+                    entries.push(SubagentEntry { kind, text, at });
+                });
+            }
             Event::UnpromptedTurnStarted => self.update(|state| {
                 state.unprompted_turn.get_or_insert_with(now_ms);
             }),
@@ -1760,6 +1778,7 @@ impl Controller {
             state.pending_permission = None;
             state.banner = None;
             state.guidance = None;
+            state.subagents.clear();
             state.usage.forget_session();
         });
         self.refresh_guidance();

@@ -6,6 +6,7 @@ import path from 'node:path';
 import * as mockSdk from './support/mock-sdk.mjs';
 import { createHelper } from '../src/host.mjs';
 import { GUIDED_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE } from '../src/policy.mjs';
+import { cutSubagentText } from '../src/session.mjs';
 
 const { queries, TOOLS_MODEL } = mockSdk;
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
@@ -1727,6 +1728,82 @@ test('read_job_output needs a session, a job id and a Claude Code that can read 
       `${code}: ${JSON.stringify(job)}`,
     );
   }
+});
+
+// --- subagents --------------------------------------------------------------------------
+
+/** The `subagent_text` events from frame `from` on, as `[parent, kind, text]`. */
+function subagentTexts(h, from = 0) {
+  return eventsNamed(h, 'subagent_text', from).map(({ parent, kind, text }) => [
+    parent,
+    kind,
+    text,
+  ]);
+}
+
+test('a session forwards subagent text', async () => {
+  const { query } = await start().open();
+  assert.equal(query.options.forwardSubagentText, true);
+});
+
+test('subagent text, thinking, prompt, report and end reach Tandem', async () => {
+  const h = start();
+  await h.open();
+  const { from } = await runJobs(h);
+  assert.deepEqual(eventsNamed(h, 'subagent_text', from)[0], {
+    type: 'event',
+    event: 'subagent_text',
+    parent: 'toolu_j',
+    kind: 'prompt',
+    text: 'Find the callers of parse.',
+  });
+  assert.deepEqual(subagentTexts(h, from), [
+    ['toolu_j', 'prompt', 'Find the callers of parse.'],
+    ['toolu_j', 'thinking', 'Search src for parse(.'],
+    ['toolu_j', 'text', 'Searching src.'],
+    ['toolu_j', 'text', 'parse is called once, in src/main.rs.'],
+    ['toolu_j', 'ended', 'completed'],
+    ['toolu_k', 'prompt', 'Watch the logs.'],
+    ['toolu_m', 'prompt', 'Summarize the diff.'],
+    ['toolu_m', 'ended', 'completed'],
+    ['toolu_m', 'report', 'The diff renames parse to parse_args.'],
+  ]);
+  assert.deepEqual(
+    eventsNamed(h, 'assistant_text', from).map(({ text }) => text),
+    ['Started.'],
+    "a subagent's text is not the main conversation's",
+  );
+});
+
+test('a stopped subagent ends as stopped', async () => {
+  const h = start();
+  await h.open();
+  await runJobs(h);
+  const from = h.frames.length;
+  h.send({ type: 'stop_job', job: 'task_bg' });
+  await h.waitFor(isEvent('subagent_text', { parent: 'toolu_k' }), from);
+  await settle();
+  // The mock's notification has an empty summary, so no report comes.
+  assert.deepEqual(subagentTexts(h, from), [['toolu_k', 'ended', 'stopped']]);
+});
+
+test('an ending sent twice is reported once, and the report still comes', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('ended twice');
+  await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  assert.deepEqual(subagentTexts(h, from), [
+    ['toolu_e', 'prompt', 'Check.'],
+    ['toolu_e', 'ended', 'completed'],
+    ['toolu_e', 'report', 'Checked.'],
+  ]);
+});
+
+test('a long subagent text is cut', () => {
+  assert.equal(cutSubagentText('x'.repeat(20_000)), `${'x'.repeat(16_000)}\n…`);
+  const exact = 'y'.repeat(16_000);
+  assert.equal(cutSubagentText(exact), exact);
 });
 
 // --- turns Claude Code starts on its own ----------------------------------------------

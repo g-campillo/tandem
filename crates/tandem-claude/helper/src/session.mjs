@@ -43,6 +43,7 @@ const USAGE_FETCH_WAIT_MS = 30_000;
 const SYNTHETIC_MODEL = '<synthetic>';
 const THINKING_BLOCKS = new Set(['thinking', 'redacted_thinking']);
 const TOOL_BLOCKS = new Set(['tool_use', 'server_tool_use', 'mcp_tool_use']);
+const SUBAGENT_TEXT_LIMIT = 16000;
 
 const FRIENDLY_ERRORS = {
   authentication_failed: 'Claude is signed out. Run `claude auth login`, then press Reconnect.',
@@ -66,6 +67,11 @@ export function codedError(code, message) {
 
 function messageOf(error) {
   return String(error?.message ?? error);
+}
+
+/** A subagent's text cut to SUBAGENT_TEXT_LIMIT characters, so one frame stays small. */
+export function cutSubagentText(text) {
+  return text.length > SUBAGENT_TEXT_LIMIT ? `${text.slice(0, SUBAGENT_TEXT_LIMIT)}\n…` : text;
 }
 
 /**
@@ -179,6 +185,8 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
    * message starts it and its result ends it.
    */
   let unprompted = false;
+  /** This session's subagents by task id, kept until Claude Code's notification about them. */
+  const subagents = new Map();
 
   async function preToolUse(input) {
     try {
@@ -267,6 +275,9 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       cwd,
       env: scrubEnv(env ?? {}),
       includePartialMessages: true,
+      // A subagent's text and thinking come too (as messages with parent_tool_use_id), so
+      // Tandem can show what it does. Without this only its tool calls come.
+      forwardSubagentText: true,
       permissionMode: 'default',
       canUseTool,
       hooks: { PreToolUse: [{ hooks: [preToolUse], onFailure: 'block' }] },
@@ -375,6 +386,53 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     }
   }
 
+  /** Sends a subagent's prompt, text, thinking, report or end. */
+  function reportSubagentText(parent, kind, text) {
+    if (
+      typeof parent !== 'string' ||
+      parent === '' ||
+      typeof text !== 'string' ||
+      text.trim() === ''
+    ) {
+      return;
+    }
+    emit({ event: 'subagent_text', parent, kind, text: cutSubagentText(text) });
+  }
+
+  /** Sends what a task message says about a subagent: its prompt, how it ended, and a
+   *  background one's report. */
+  function noteSubagent(message) {
+    const job = jobs.get(message.task_id);
+    if (job?.kind === 'agent' && job.tool_use_id) {
+      if (!subagents.has(message.task_id)) {
+        reportSubagentText(job.tool_use_id, 'prompt', message.prompt);
+      }
+      subagents.set(message.task_id, {
+        call: job.tool_use_id,
+        background: job.background,
+        ended: false,
+      });
+      return;
+    }
+    const agent = subagents.get(message.task_id);
+    if (!agent || job) {
+      return;
+    }
+    // Claude Code can end a task with task_updated and then send its notification.
+    const status = message.status ?? message.patch?.status;
+    if (!agent.ended && typeof status === 'string') {
+      agent.ended = true;
+      reportSubagentText(agent.call, 'ended', status === 'killed' ? 'stopped' : status);
+    }
+    if (message.subtype === 'task_notification') {
+      // A foreground subagent's report is already the result of its Agent call.
+      if (agent.background) {
+        reportSubagentText(agent.call, 'report', message.summary);
+      }
+      subagents.delete(message.task_id);
+    }
+  }
+
   /** Sends the context size when the window is known and it changed. */
   function reportContext(used, max, model) {
     const percent = percentOf(used, max);
@@ -448,6 +506,11 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     for (const block of content) {
       if (block?.type === 'text' && main && typeof block.text === 'string' && block.text !== '') {
         emit({ event: 'assistant_text', text: block.text });
+      } else if (!main && block?.type === 'text') {
+        reportSubagentText(message.parent_tool_use_id, 'text', block.text);
+      } else if (!main && block?.type === 'thinking') {
+        // A redacted_thinking block carries nothing to show.
+        reportSubagentText(message.parent_tool_use_id, 'thinking', block.thinking);
       } else if (block?.type === 'tool_use') {
         const input = block.input ?? {};
         const activity = activityFor(block.name, input, cwd);
@@ -536,9 +599,12 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
         requestedAt = Date.now();
         reportProgress('working');
       }
-    } else if (JOB_MESSAGES.has(message.subtype) && jobs.handle(message)) {
+    } else if (JOB_MESSAGES.has(message.subtype)) {
       // Sent whether or not a Tandem turn runs: jobs go on after the turn.
-      reportJobs();
+      if (jobs.handle(message)) {
+        reportJobs();
+      }
+      noteSubagent(message);
     }
   }
 

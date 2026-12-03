@@ -4,10 +4,14 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::{Harness, event, expect, preamble, reply_error, reply_ok, turn_finished, turn_ok};
+use support::{
+    Harness, event, expect, open_ok, preamble, reply_error, reply_ok, turn_finished, turn_ok,
+};
 use tandem_claude::protocol::JobKind;
 use tandem_claude::view;
-use tandem_claude::{Command, Connection, JobOutput, Progress, ProgressState};
+use tandem_claude::{
+    Command, Connection, JobOutput, Progress, ProgressState, SubagentEntry, SubagentKind,
+};
 use tandem_core::chat::ItemKind;
 
 /// A job as the helper sends it, with its id as its description, started at 1000 ms.
@@ -257,4 +261,140 @@ fn a_turn_claude_code_started_on_its_own_keeps_the_conversation_open_until_it_en
         state.connection == Connection::Suspended
     });
     assert_eq!(harness.stop(), Some(0), "sent: {:#?}", harness.sent());
+}
+
+/// A `subagent_text` event from the helper.
+fn subagent_text(parent: &str, kind: &str, text: &str) -> Value {
+    event(json!({"event": "subagent_text", "parent": parent, "kind": kind, "text": text}))
+}
+
+/// Claude's Agent call `toolu_j`, which starts a subagent.
+fn agent_call() -> Value {
+    event(json!({
+        "event": "activity", "kind": "tool", "label": "Agent", "id": "toolu_j", "tool": "Agent",
+        "parent": null,
+        "detail": {"type": "agent", "description": "Find callers", "subagent_type": "explorer"}
+    }))
+}
+
+fn entry(kind: SubagentKind, text: &str, at: usize) -> SubagentEntry {
+    SubagentEntry {
+        kind,
+        text: text.into(),
+        at,
+    }
+}
+
+#[test]
+fn subagent_text_is_kept_per_subagent_with_its_place() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                agent_call(),
+                subagent_text("toolu_j", "prompt", "Find the callers of parse."),
+                subagent_text("toolu_j", "text", "Searching src."),
+                event(json!({
+                    "event": "activity", "kind": "search", "label": "\"parse\"", "id": "toolu_g",
+                    "tool": "Grep", "parent": "toolu_j", "detail": null
+                })),
+                subagent_text("toolu_j", "text", "Done."),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Find the callers".into()));
+    let state = harness.wait_for("the subagent's text after the turn", |state| {
+        state.turn.is_none()
+            && state
+                .subagents
+                .get("toolu_j")
+                .is_some_and(|entries| entries.len() == 3)
+    });
+    let nested = state
+        .items
+        .iter()
+        .position(
+            |item| matches!(&item.kind, ItemKind::Activity { id: Some(id), .. } if id == "toolu_g"),
+        )
+        .expect("the subagent's own tool call");
+    assert_eq!(
+        state.subagents["toolu_j"],
+        [
+            entry(SubagentKind::Prompt, "Find the callers of parse.", nested),
+            entry(SubagentKind::Text, "Searching src.", nested),
+            entry(SubagentKind::Text, "Done.", nested + 1),
+        ]
+    );
+    assert_eq!(state.subagents.len(), 1);
+    harness.finish();
+}
+
+#[test]
+fn a_second_prompt_and_unknown_kinds_are_dropped() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                subagent_text("toolu_j", "prompt", "Find the callers of parse."),
+                subagent_text("toolu_j", "prompt", "Find the callers of parse, again."),
+                subagent_text("toolu_j", "summary", "A kind a newer helper adds."),
+                subagent_text("toolu_j", "text", "  "),
+                subagent_text("", "text", "Nobody's."),
+                subagent_text("toolu_j", "text", "Done."),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    let state = harness.wait_for("the subagent's last text", |state| {
+        state
+            .subagents
+            .get("toolu_j")
+            .is_some_and(|entries| entries.iter().any(|entry| entry.text == "Done."))
+    });
+    assert_eq!(
+        state.subagents["toolu_j"],
+        [
+            entry(SubagentKind::Prompt, "Find the callers of parse.", 0),
+            entry(SubagentKind::Text, "Done.", 0),
+        ]
+    );
+    assert_eq!(state.subagents.len(), 1, "{:?}", state.subagents);
+    harness.finish();
+}
+
+#[test]
+fn switching_task_forgets_subagent_text() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                agent_call(),
+                subagent_text("toolu_j", "prompt", "Find the callers of parse."),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "close_session"})),
+                reply_ok(json!({})),
+            ],
+            open_ok(json!({"resume": null})),
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Find the callers".into()));
+    let state = harness.wait_for("the subagent's prompt after the turn", |state| {
+        state.turn.is_none() && !state.subagents.is_empty()
+    });
+    let first = state.task.clone().unwrap();
+    harness.send(Command::NewTask);
+    let state = harness.wait_for("the new task", |state| {
+        state.task.as_ref().is_some_and(|task| task.id != first.id)
+    });
+    assert!(state.subagents.is_empty(), "{:?}", state.subagents);
+    harness.wait_ready();
+    harness.finish();
 }

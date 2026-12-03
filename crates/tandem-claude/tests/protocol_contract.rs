@@ -3,8 +3,8 @@
 
 use serde_json::{Value, json};
 use tandem_claude::protocol::{
-    self, Event, Incoming, Job, JobKind, Outgoing, ProgressState, WireLimit, WorkflowAgent,
-    WorkflowProgress,
+    self, Event, Incoming, Job, JobKind, Outgoing, ProgressState, SubagentKind, WireLimit,
+    WorkflowAgent, WorkflowProgress,
 };
 use tandem_core::chat::ToolDetail;
 
@@ -259,6 +259,54 @@ fn jobs_carry_the_expected_values() {
     assert_eq!(agent.agent_type.as_deref(), Some("general"));
     assert_eq!(agent.tool_use_id.as_deref(), Some("toolu_k"));
     assert!(last.iter().all(|job| job.started_ms == Some(TIME)));
+}
+
+#[test]
+fn subagent_text_carries_the_expected_values() {
+    let events = helper_events();
+    let started = events
+        .iter()
+        .position(|event| *event == Event::TurnStarted { turn: 13 })
+        .expect("the jobs turn starts");
+    let finished = events
+        .iter()
+        .position(|event| matches!(event, Event::TurnFinished { turn: 13, .. }))
+        .expect("the jobs turn finishes");
+    let texts: Vec<(&str, SubagentKind, &str)> = events[started..finished]
+        .iter()
+        .filter_map(|event| match event {
+            Event::SubagentText { parent, kind, text } => {
+                Some((parent.as_str(), *kind, text.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (
+                "toolu_j",
+                SubagentKind::Prompt,
+                "Find the callers of parse."
+            ),
+            ("toolu_j", SubagentKind::Thinking, "Search src for parse(."),
+            ("toolu_j", SubagentKind::Text, "Searching src."),
+            (
+                "toolu_j",
+                SubagentKind::Text,
+                "parse is called once, in src/main.rs."
+            ),
+            ("toolu_j", SubagentKind::Ended, "completed"),
+            ("toolu_k", SubagentKind::Prompt, "Watch the logs."),
+            ("toolu_m", SubagentKind::Prompt, "Summarize the diff."),
+            ("toolu_m", SubagentKind::Ended, "completed"),
+            (
+                "toolu_m",
+                SubagentKind::Report,
+                "The diff renames parse to parse_args."
+            ),
+        ]
+    );
 }
 
 #[test]

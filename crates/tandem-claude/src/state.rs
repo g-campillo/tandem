@@ -2,7 +2,8 @@
 
 use crate::gate::TurnGate;
 use crate::install::Launch;
-use crate::protocol::{Job, ModelChoice, ProgressState, WireLimit};
+use crate::protocol::{Job, ModelChoice, ProgressState, SubagentKind, WireLimit};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -209,6 +210,16 @@ pub struct JobOutput {
     pub error: Option<String>,
 }
 
+/// One piece of what a subagent said, kept in memory while the app runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentEntry {
+    pub kind: SubagentKind,
+    pub text: String,
+    /// How many items the chat had when it came, so it shows before the tool calls that
+    /// came after it.
+    pub at: usize,
+}
+
 /// An immutable snapshot of everything the chat panel shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatState {
@@ -244,6 +255,9 @@ pub struct ChatState {
     pub jobs: Vec<Job>,
     /// The output of the shell the panel shows, as last read.
     pub job_output: Option<JobOutput>,
+    /// What each subagent of the shown task said, by the tool use id of its Agent call. Not
+    /// stored: after a restart only its tool calls show.
+    pub subagents: BTreeMap<String, Vec<SubagentEntry>>,
     /// `Some` while Claude Code runs a turn of its own, one Tandem did not send (such as
     /// after a background task finished): when it started (epoch ms). `turn` stays `None`.
     pub unprompted_turn: Option<i64>,
@@ -273,6 +287,7 @@ impl ChatState {
             turn_started_ms: None,
             jobs: Vec::new(),
             job_output: None,
+            subagents: BTreeMap::new(),
             unprompted_turn: None,
             usage: UsageState::default(),
         }

@@ -265,6 +265,16 @@ pub enum Event {
         #[serde(default, deserialize_with = "lenient_list")]
         jobs: Vec<Job>,
     },
+    /// A subagent's prompt, text, thinking, report or end. `parent` is the tool use id of
+    /// the Agent call that started it.
+    SubagentText {
+        #[serde(default)]
+        parent: String,
+        #[serde(default)]
+        kind: SubagentKind,
+        #[serde(default)]
+        text: String,
+    },
     /// Claude Code started a turn of its own, one Tandem did not send, such as after a
     /// background task finished. `unprompted_turn_finished` follows when it ends.
     UnpromptedTurnStarted,
@@ -336,6 +346,23 @@ pub enum Event {
     },
     #[serde(other)]
     Unknown,
+}
+
+/// What a `subagent_text` event carries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentKind {
+    /// What Claude asked the subagent to do.
+    Prompt,
+    Text,
+    Thinking,
+    /// A background subagent's final report.
+    Report,
+    /// How it ended: "completed", "failed" or "stopped".
+    Ended,
+    #[default]
+    #[serde(other)]
+    Other,
 }
 
 /// What Claude is doing during a turn.
