@@ -355,14 +355,33 @@ impl ConversationView {
         // scroll in their cards.
         let hits = matches!(tool.view.body, ToolBody::Results(_));
         let disclosure = hits || !nested.is_empty();
-        let column = div().v_flex().min_w_0().gap_1().child(self.tool_summary(
+        let summary = self.tool_summary(
             &tool,
             legacy,
             disclosure.then_some(expanded),
             nested.len(),
             id,
             cx,
-        ));
+        );
+        // A subagent's View button sits beside its summary line, never inside the line,
+        // which a click opens or folds.
+        let summary = match tandem_claude::view::viewable_subagent(item) {
+            Some(call) => div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_1()
+                .min_w_0()
+                .child(div().flex_1().min_w_0().child(summary))
+                .child(self.view_subagent_button(
+                    ("chat-agent-view", id as usize),
+                    call.to_owned(),
+                    cx,
+                ))
+                .into_any_element(),
+            None => summary,
+        };
+        let column = div().v_flex().min_w_0().gap_1().child(summary);
         let column = match &tool.view.body {
             ToolBody::Todos(todos) => column.child(self.todo_list(todos, p)),
             ToolBody::Results(_) if expanded => column.child(self.plain_card(

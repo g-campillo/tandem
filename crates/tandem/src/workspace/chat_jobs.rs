@@ -1,24 +1,31 @@
 //! The work Claude Code runs beside the conversation, drawn above the message box:
 //! workflows with their progress, subagents and background shells with the output of the
-//! one selected.
-use super::chat_timeline::plain_output;
-use super::chat_tools::spark;
+//! one selected; and the read-only view of a subagent, which shows in place of the
+//! transcript and the composer.
+use super::chat_timeline::{DotState, nested_gutter, plain_output};
+use super::chat_tools::{SPARK, marked_row, spark, timeline_row};
 use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::*;
-use crate::appearance::{Palette, palette, solid_section, ui_fonts};
+use crate::appearance::{Palette, compact_button, palette, solid_section, ui_fonts};
+use crate::scrolling::VerticalOnly as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
-use tandem_claude::view::{self, JobLine, JobOutputView, JobPanel, ShellLine, WorkflowLine};
+use tandem_claude::view::{
+    self, JobLine, JobOutputView, JobPanel, ShellLine, SubagentRow, SubagentStatus, SubagentView,
+    WorkflowLine,
+};
 use tandem_claude::{ChatState, JobKind};
 
 /// How far the lines under a workflow or a subagent are indented: past the spark and the
 /// gap after it, so they line up with its title.
 const INDENT: f32 = 20.;
 
-/// What the view remembers about the work panel. It is window state, never stored.
+/// What the view remembers about the work panel and the subagents opened. It is window
+/// state, never stored.
 #[derive(Default)]
 pub(super) struct JobsUi {
     /// The shells list under the panel's shells line is open.
@@ -26,13 +33,27 @@ pub(super) struct JobsUi {
     /// The shell whose output shows; it is read once a second.
     pub shell: Option<String>,
     reader: Option<Task<()>>,
+    /// The subagents opened, by the tool use id of their Agent call, outermost first; the
+    /// last one shows.
+    pub trail: Vec<String>,
+    /// Where the shown subagent's transcript is scrolled.
+    pub scroll: ScrollHandle,
+}
+
+impl JobsUi {
+    /// Closes the shells list and stops reading output. The subagents opened stay.
+    fn close_shells(&mut self) {
+        self.shells_open = false;
+        self.shell = None;
+        self.reader = None;
+    }
 }
 
 impl ConversationView {
     /// Opens the shells list with its first shell selected, or closes it.
     fn toggle_shells(&mut self, state: &ChatState, cx: &mut Context<Self>) {
         if self.jobs.shells_open {
-            self.jobs = JobsUi::default();
+            self.jobs.close_shells();
             cx.notify();
             return;
         }
@@ -69,17 +90,22 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Follows a new state of the shown conversation: another task, or no shell left,
-    /// closes the shells list; when the selected shell ended, the first one left shows.
+    /// Follows a new state of the shown conversation: another task closes the shells list
+    /// and the subagents opened, and no shell left closes the shells list; when the
+    /// selected shell ended, the first one left shows.
     pub(super) fn follow_jobs(&mut self, state: &ChatState, task_changed: bool) {
+        if task_changed {
+            self.jobs = JobsUi::default();
+            return;
+        }
         let shells: Vec<&str> = state
             .jobs
             .iter()
             .filter(|job| job.kind == JobKind::Shell)
             .map(|job| job.id.as_str())
             .collect();
-        let Some(first) = shells.first().filter(|_| !task_changed) else {
-            self.jobs = JobsUi::default();
+        let Some(first) = shells.first() else {
+            self.jobs.close_shells();
             return;
         };
         if let Some(selected) = &self.jobs.shell
@@ -230,6 +256,13 @@ impl ConversationView {
                     .clone()
                     .map(|elapsed| fixed(elapsed).text_color(p.secondary_foreground)),
             )
+            .children(job.view.clone().map(|call| {
+                self.view_subagent_button(
+                    SharedString::from(format!("chat-job-view:{}", job.id)),
+                    call,
+                    cx,
+                )
+            }))
             .child(self.stop_button(&job.id, cx))
             .into_any_element()
     }
@@ -345,6 +378,241 @@ impl ConversationView {
             JobOutputView::Failed(message) => output.text_color(p.error).child(message),
         }
         .into_any_element()
+    }
+
+    /// Shows the subagent started by the Agent call `call` in place of the transcript, on
+    /// top of the subagents opened before.
+    pub(super) fn open_subagent(&mut self, call: String, cx: &mut Context<Self>) {
+        if self.jobs.trail.last() != Some(&call) {
+            self.jobs.trail.push(call);
+        }
+        self.jobs.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Goes back one level: to the subagent that started the shown one, or to the chat.
+    fn close_subagent(&mut self, cx: &mut Context<Self>) {
+        self.jobs.trail.pop();
+        cx.notify();
+    }
+
+    /// The subagent the user opened last; none when none is open or it is gone, and then
+    /// the chat shows as usual.
+    pub(super) fn shown_subagent(&self, state: &ChatState) -> Option<SubagentView> {
+        view::subagent_view(state, self.jobs.trail.last()?, now_ms())
+    }
+
+    /// "View": opens the read-only view of the subagent started by the Agent call `call`.
+    pub(super) fn view_subagent_button(
+        &self,
+        id: impl Into<ElementId>,
+        call: String,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        compact_button(Button::new(id).icon(Lucide::Eye), "View", cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_subagent(call.clone(), cx)))
+    }
+
+    /// The read-only view of `subagent` in `panel`: a header with Back, its title, type and
+    /// status; its transcript; and a footer with the work panel and the read-only note in
+    /// place of the message box.
+    pub(super) fn subagent_panel(
+        &self,
+        panel: Div,
+        state: &ChatState,
+        subagent: SubagentView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx.theme().mode);
+        let (_, small, _) = self.chat_sizes(cx);
+        let SubagentView {
+            title,
+            agent_type,
+            prompt,
+            rows,
+            status,
+        } = subagent;
+        let back = if self.jobs.trail.len() == 1 {
+            "Back to the conversation"
+        } else {
+            "Back to the subagent that started it"
+        };
+        let (word, word_colour) = match &status {
+            SubagentStatus::Running { .. } => ("Working", p.secondary_foreground),
+            SubagentStatus::Finished => ("Finished", p.secondary_foreground),
+            SubagentStatus::Failed => ("Failed", p.error),
+            SubagentStatus::Stopped => ("Stopped", p.secondary_foreground),
+        };
+        let header = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .p_2()
+            .border_b_1()
+            .border_color(p.border)
+            .face(&ui_fonts(cx).interface)
+            .child(
+                Button::new("chat-subagent-back")
+                    .icon(Lucide::ArrowLeft)
+                    .ghost()
+                    .small()
+                    .label("Back")
+                    .tooltip(back)
+                    .accessibility_label(back)
+                    .on_click(cx.listener(|this, _, _, cx| this.close_subagent(cx))),
+            )
+            .child(cut(title).font_semibold())
+            .children(
+                agent_type.map(|agent_type| fixed(agent_type).text_color(p.secondary_foreground)),
+            )
+            .child(div().flex_1())
+            .child(fixed(word.to_owned()).text_color(word_colour));
+
+        // While the transcript is at its bottom it stays there, as the chat's does.
+        let scroll = &self.jobs.scroll;
+        if super::chat_logic::scrolled_to_bottom(
+            f32::from(scroll.offset().y),
+            f32::from(scroll.max_offset().y),
+        ) {
+            scroll.scroll_to_bottom();
+        }
+        let prompt = prompt.map(|prompt| {
+            let lines: Vec<SharedString> = prompt
+                .lines()
+                .map(|line| SharedString::from(line.to_owned()))
+                .collect();
+            div()
+                .v_flex()
+                .gap_1()
+                .min_w_0()
+                .pb_3()
+                .child(
+                    div()
+                        .text_size(small)
+                        .font_semibold()
+                        .text_color(p.secondary_foreground)
+                        .child("Prompt from Claude"),
+                )
+                .child(self.plain_card("chat-subagent-prompt", &lines, false, p, cx))
+        });
+        let working = match status {
+            SubagentStatus::Running { doing, elapsed } => Some((doing, elapsed)),
+            _ => None,
+        };
+        let count = rows.len() + usize::from(working.is_some());
+        let dot_top = self.dot_top(0., cx);
+        let mut shown: Vec<AnyElement> = Vec::with_capacity(count);
+        for (index, row) in rows.into_iter().enumerate() {
+            let gutter = nested_gutter(index, count);
+            let text_row = |content: AnyElement| {
+                timeline_row(
+                    ("chat-subagent-dot", index),
+                    DotState::Plain,
+                    gutter,
+                    dot_top,
+                    12.,
+                    content,
+                    p,
+                )
+                .into_any_element()
+            };
+            let markdown = |text: &str, cx: &mut Context<Self>| {
+                self.chat_markdown(
+                    ("chat-subagent-text", index),
+                    view::display_markdown(text),
+                    cx,
+                )
+            };
+            let label = |label: &'static str| div().text_size(small).font_semibold().child(label);
+            shown.push(match row {
+                SubagentRow::Text(text) => text_row(markdown(&text, cx).into_any_element()),
+                SubagentRow::Thinking(text) => text_row(
+                    div()
+                        .v_flex()
+                        .min_w_0()
+                        .text_size(small)
+                        .text_color(p.secondary_foreground)
+                        .child(label("Thinking"))
+                        .child(div().min_w_0().child(text))
+                        .into_any_element(),
+                ),
+                SubagentRow::Tool { item, nested } => match state.items.get(item) {
+                    Some(item) => self.claude_row(state, item, &nested, gutter, cx),
+                    None => continue,
+                },
+                SubagentRow::Result(text) => text_row(
+                    div()
+                        .v_flex()
+                        .min_w_0()
+                        .child(label("Result"))
+                        .child(markdown(&text, cx))
+                        .into_any_element(),
+                ),
+            });
+        }
+        if let Some((doing, elapsed)) = working {
+            let content = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .text_size(small)
+                .text_color(p.secondary_foreground)
+                .child(ShimmerText::new(doing).id("chat-subagent-working"))
+                .children(elapsed.map(|elapsed| div().child(elapsed)));
+            shown.push(
+                marked_row(
+                    spark("chat-subagent-spark", p.foreground),
+                    SPARK,
+                    nested_gutter(count - 1, count),
+                    dot_top,
+                    4.,
+                    content,
+                    p,
+                )
+                .into_any_element(),
+            );
+        }
+        let body = div().v_flex().flex_1().min_h_0().min_w_0().child(
+            div()
+                .id("chat-subagent-transcript")
+                .track_scroll(&self.jobs.scroll)
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .vertical_only()
+                .p_3()
+                .line_height(px(self.chat_line_height(cx)))
+                .children(prompt)
+                .children(shown),
+        );
+
+        let footer = div()
+            .v_flex()
+            .flex_shrink_0()
+            .min_w_0()
+            .gap_2()
+            .p_2()
+            .border_t_1()
+            .border_color(p.border)
+            .children(self.job_panel(state, cx))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .text_size(small)
+                    .text_color(p.secondary_foreground)
+                    .child(Icon::new(Lucide::Eye).xsmall())
+                    .child("Read-only. Only Claude can message this subagent."),
+            );
+        panel
+            .child(header)
+            .child(body)
+            .child(footer)
+            .into_any_element()
     }
 
     /// Stops the job `job`. An icon-only button, so the rows that hold it are not clickable.

@@ -5,15 +5,16 @@
 //! guided command step; one whose first step Claude did in a takeover, with the three changed
 //! files waiting for Keep or Undo; one guided build with every step finished, waiting for its
 //! final check; one finished task with its Task complete card; and three short conversations,
-//! so the sidebar lists more than eight. A second project, `project-b`, has one conversation
-//! where Claude builds, and a third, `missing`, has a conversation but no folder. It starts
-//! no helper and uses no Claude subscription.
+//! so the sidebar lists more than eight, the last with a subagent's call and the two calls it
+//! made. A second project, `project-b`, has one conversation where Claude builds, and a
+//! third, `missing`, has a conversation but no folder. It starts no helper and uses no Claude
+//! subscription.
 use anyhow::{Result, ensure};
 use std::{fs, path::PathBuf};
 use tandem_core::chat::{
     ActivityKind, BreakdownItem, Builder, ChangeSet, ChangeSetStatus, ChatTask, Decision,
     EditAction, EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode, Phase, Placement,
-    Plan, PlanStep, StepKind, TakeoverScope,
+    Plan, PlanStep, StepKind, TakeoverScope, ToolDetail, ToolResult,
 };
 use tandem_core::takeover::Snapshot;
 use tandem_core::{Project, Store, new_id, now_ms};
@@ -329,6 +330,67 @@ fn seed_conversation(
     Ok(task)
 }
 
+/// Adds a finished subagent to the conversation `task_id`: its Agent call, the Grep and
+/// Read calls it made, and Claude's answer after it.
+fn seed_subagent(store: &mut Store, task_id: &str) -> Result<()> {
+    let result = |output: &str| {
+        Some(ToolResult {
+            output: output.into(),
+            is_error: false,
+            truncated: false,
+        })
+    };
+    for kind in [
+        ItemKind::Activity {
+            kind: ActivityKind::Tool,
+            label: "Agent".into(),
+            id: Some("toolu_seed_a".into()),
+            tool: Some("Agent".into()),
+            parent: None,
+            detail: Some(ToolDetail::Agent {
+                description: "Find where Args is parsed".into(),
+                subagent_type: Some("explorer".into()),
+                truncated: false,
+            }),
+            result: result("Args is parsed once, in src/main.rs."),
+        },
+        ItemKind::Activity {
+            kind: ActivityKind::Search,
+            label: "Args::parse".into(),
+            id: Some("toolu_seed_g".into()),
+            tool: Some("Grep".into()),
+            parent: Some("toolu_seed_a".into()),
+            detail: Some(ToolDetail::Grep {
+                pattern: "Args::parse".into(),
+                path: Some("src".into()),
+                glob: None,
+                truncated: false,
+            }),
+            result: result("src/main.rs:6:    let args = cli::Args::parse();"),
+        },
+        ItemKind::Activity {
+            kind: ActivityKind::Read,
+            label: "src/main.rs".into(),
+            id: Some("toolu_seed_r".into()),
+            tool: Some("Read".into()),
+            parent: Some("toolu_seed_a".into()),
+            detail: Some(ToolDetail::Read {
+                path: "src/main.rs".into(),
+                offset: None,
+                limit: None,
+                truncated: false,
+            }),
+            result: result(MAIN_RS),
+        },
+        ItemKind::Assistant {
+            text: "The derive writes Args::parse for you; main calls it once.".into(),
+        },
+    ] {
+        store.append_chat_item(task_id, &kind)?;
+    }
+    Ok(())
+}
+
 /// Writes the second project, `project-b`, with one conversation where Claude builds, and
 /// a conversation of the project `missing`, whose folder is never created.
 fn seed_other_projects(store: &mut Store, root: &std::path::Path) -> Result<()> {
@@ -514,6 +576,7 @@ fn main() -> Result<()> {
     }
     // With these the project has ten conversations: the sidebar shows the newest eight, the
     // selected guided build after them, and "Show all (10)".
+    let mut explain = None;
     for (title, question) in [
         ("Rename the binary", "Rename the binary to greet."),
         ("Add a --version flag", "Add a --version flag."),
@@ -522,7 +585,13 @@ fn main() -> Result<()> {
             "How does the clap derive read Args?",
         ),
     ] {
-        seed_conversation(&mut store, project.key(), title, Builder::Me, &[question])?;
+        let task = seed_conversation(&mut store, project.key(), title, Builder::Me, &[question])?;
+        if title == "Explain the clap derive" {
+            explain = Some(task);
+        }
+    }
+    if let Some(explain) = explain {
+        seed_subagent(&mut store, &explain.id)?;
     }
     // Creating a task selects it; the guided build stays the one Tandem opens with.
     store.select_chat_task(project.key(), &build.id)?;

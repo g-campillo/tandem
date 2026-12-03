@@ -20,6 +20,8 @@ mod rings;
 pub use rings::*;
 mod jobs;
 pub use jobs::*;
+mod subagents;
+pub use subagents::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerMode {

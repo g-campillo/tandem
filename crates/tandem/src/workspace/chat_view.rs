@@ -250,7 +250,7 @@ impl ConversationView {
     /// Markdown in the chat, in the chat's text and code fonts. A fenced code block looks
     /// like a tool call's code card, scrolls inside itself when long or wide, and has its
     /// language and a Copy button in its top-right corner.
-    fn chat_markdown(
+    pub(super) fn chat_markdown(
         &self,
         id: impl Into<ElementId>,
         text: impl Into<SharedString>,
@@ -393,13 +393,13 @@ impl ConversationView {
 
     /// The height of a line of the transcript: one and a half times the chat's text
     /// size, so a row's dot can be centred on its first line.
-    fn chat_line_height(&self, cx: &App) -> f32 {
+    pub(super) fn chat_line_height(&self, cx: &App) -> f32 {
         (ui_fonts(cx).chat.size * 1.5).round()
     }
 
     /// How far down a row its dot sits: centred on its first line, which is `inset`
     /// pixels below the row's top.
-    fn dot_top(&self, inset: f32, cx: &App) -> f32 {
+    pub(super) fn dot_top(&self, inset: f32, cx: &App) -> f32 {
         inset + (self.chat_line_height(cx) - 8.) / 2.
     }
 
@@ -418,6 +418,12 @@ impl ConversationView {
             .when(self.shows_header(), |panel| {
                 panel.child(self.chat_header(state.as_deref(), cx))
             });
+        // A subagent the user opened shows in place of the transcript and the composer.
+        if let Some(state) = state.as_deref()
+            && let Some(subagent) = self.shown_subagent(state)
+        {
+            return self.subagent_panel(panel, state, subagent, cx);
+        }
         match state {
             Some(state) => {
                 // The project's branch is how the view knows the project is in git.

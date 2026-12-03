@@ -72,6 +72,9 @@ pub struct JobLine {
     /// What it does now: Claude Code's summary, else the tool it called last.
     pub doing: Option<String>,
     pub elapsed: Option<String>,
+    /// The tool use id to open its read-only view; only subagents started with the Agent
+    /// tool have one.
+    pub view: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +189,7 @@ fn workflow_line(job: &Job, elapsed: impl Fn(Option<i64>) -> Option<String>) -> 
             agent_type: None,
             doing: non_empty(agent.last_tool.as_deref()).map(tool_display_name),
             elapsed: elapsed(agent.started_ms),
+            view: None,
         })
         .collect();
     let more_agents = capped(&mut agents);
@@ -213,6 +217,9 @@ fn job_line(job: &Job, fallback: &str, elapsed: impl Fn(Option<i64>) -> Option<S
             .map(str::to_owned)
             .or_else(|| non_empty(job.last_tool.as_deref()).map(tool_display_name)),
         elapsed: elapsed(job.started_ms),
+        view: non_empty(job.tool_use_id.as_deref())
+            .filter(|_| job.kind == JobKind::Agent)
+            .map(str::to_owned),
     }
 }
 
@@ -379,6 +386,7 @@ mod tests {
                     agent_type: None,
                     doing: Some("show_step (tandem)".into()),
                     elapsed: Some("1m 05s".into()),
+                    view: None,
                 },
                 JobLine {
                     id: String::new(),
@@ -386,6 +394,7 @@ mod tests {
                     agent_type: None,
                     doing: Some("Edit".into()),
                     elapsed: Some("5s".into()),
+                    view: None,
                 },
             ]
         );
@@ -487,6 +496,7 @@ mod tests {
                     agent_type: Some("general".into()),
                     doing: Some("Tailing the logs".into()),
                     elapsed: Some("12s".into()),
+                    view: None,
                 },
                 JobLine {
                     id: "task_explore".into(),
@@ -494,6 +504,7 @@ mod tests {
                     agent_type: Some("explorer".into()),
                     doing: Some("brain_search (brain)".into()),
                     elapsed: Some("12s".into()),
+                    view: None,
                 },
                 JobLine {
                     id: "task_monitor".into(),
@@ -501,6 +512,7 @@ mod tests {
                     agent_type: None,
                     doing: None,
                     elapsed: Some("12s".into()),
+                    view: None,
                 },
             ],
             "agents come before other tasks; the summary wins over the last tool"
@@ -515,6 +527,43 @@ mod tests {
         let ids: Vec<&str> = five.agents.iter().map(|agent| agent.id.as_str()).collect();
         assert_eq!(ids, ["task_1", "task_2", "task_3", "task_4"]);
         assert_eq!(five.more_agents, 1);
+    }
+
+    #[test]
+    fn only_agent_jobs_can_be_viewed() {
+        let started = |kind, tool_use_id: Option<&str>| Job {
+            tool_use_id: tool_use_id.map(Into::into),
+            ..job("task_job", kind, "Look around")
+        };
+        // (the job, the tool use id its View opens, what it is)
+        let cases = [
+            (
+                started(JobKind::Agent, Some("toolu_a")),
+                Some("toolu_a"),
+                "a subagent",
+            ),
+            (
+                started(JobKind::Agent, None),
+                None,
+                "a subagent without a call",
+            ),
+            (started(JobKind::Agent, Some("")), None, "an empty call id"),
+            (
+                started(JobKind::Other, Some("toolu_m")),
+                None,
+                "another task",
+            ),
+        ];
+        for (job, view, what) in cases {
+            let panel = panel(vec![job]);
+            assert_eq!(panel.agents[0].view.as_deref(), view, "{what}");
+        }
+        let flow = workflow(Some("flow"), 1, vec![running("agent", Some(NOW), None)]);
+        assert_eq!(
+            panel(vec![flow]).workflows[0].agents[0].view,
+            None,
+            "an agent of a workflow"
+        );
     }
 
     #[test]
