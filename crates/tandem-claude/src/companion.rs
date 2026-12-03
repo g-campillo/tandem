@@ -5,6 +5,7 @@
 //! lives in `guided.rs` and takeovers in `takeover.rs`.
 
 use crate::client::{HelperClient, Received};
+use crate::gate::GateTicket;
 use crate::guided::{self, TurnProgress};
 use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
@@ -26,8 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tandem_core::chat::{
-    ActivityKind, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode, NEW_TASK_TITLE,
-    PermissionMode, Phase, Plan, TaskSummary, ToolResult,
+    ActivityKind, Builder, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode,
+    NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult,
 };
 use tandem_core::{Project, Store, new_id, normalized_relative, now_ms};
 
@@ -72,6 +73,31 @@ const COMMIT_AND_PUSH: &str = "Commit and push the changes";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
 const NO_PLAN_TO_COMMIT: &str = "Cannot commit: this task has no plan.";
 const TASK_CLOSED: &str = "Task closed.";
+/// The banner for a guided command (a step's guidance, "Check my work", a takeover) in a
+/// conversation where Claude builds.
+pub(crate) const CLAUDE_BUILDS: &str =
+    "Claude builds in this conversation. Set Who builds to Me to use the plan and its steps.";
+/// The answer to `propose_plan` during an agent turn.
+const AGENT_NO_PLAN: &str =
+    "Claude builds in this conversation, so there is no plan to propose. Do the work directly.";
+
+/// The kind and policy of a chat turn in `task`.
+pub(crate) fn chat_turn(task: &ChatTask) -> (TurnKind, Policy) {
+    match (task.builder, task.phase) {
+        (Builder::Claude, _) => (TurnKind::Agent, Policy::Agent),
+        (Builder::Me, Phase::Discuss | Phase::Plan) => (TurnKind::Chat, Policy::Discuss),
+        (Builder::Me, Phase::Build | Phase::Done) => (TurnKind::Chat, Policy::Guided),
+    }
+}
+
+/// What a Claude session is launched with: Use my Claude Code setup, and Bypass. A session
+/// takes a change to either only when it opens again.
+fn session_launch(prefs: &ChatPrefs) -> (bool, bool) {
+    (
+        prefs.use_my_setup,
+        prefs.permission_mode == PermissionMode::Bypass,
+    )
+}
 
 /// The UI's handle on the controller thread.
 pub struct Companion {
@@ -122,6 +148,14 @@ impl Companion {
         let _ = self.inbox.send(Inbound::Command(command));
     }
 
+    /// A handle that reads the state and sends commands, for as long as the companion runs.
+    pub fn link(&self) -> CompanionLink {
+        CompanionLink {
+            inbox: self.inbox.clone(),
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
     /// Sends Shutdown and waits up to about 4 s for the controller to end.
     pub fn shutdown(mut self) {
         let _ = self.inbox.send(Inbound::Command(Command::Shutdown));
@@ -142,6 +176,25 @@ impl Companion {
 impl Drop for Companion {
     fn drop(&mut self) {
         let _ = self.inbox.send(Inbound::Command(Command::Shutdown));
+    }
+}
+
+/// Reads the state of a companion and sends it commands, without owning it: dropping a
+/// link does not shut the companion down.
+#[derive(Clone)]
+pub struct CompanionLink {
+    inbox: Sender<Inbound>,
+    shared: Arc<Mutex<Arc<ChatState>>>,
+}
+
+impl CompanionLink {
+    /// The latest snapshot; cheap, it clones an `Arc`.
+    pub fn state(&self) -> Arc<ChatState> {
+        Arc::clone(&lock(&self.shared))
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.inbox.send(Inbound::Command(command));
     }
 }
 
@@ -205,6 +258,8 @@ fn run(
                 progress: TurnProgress::default(),
                 tool_items: HashMap::new(),
                 naming: HashMap::new(),
+                claim: None,
+                opened_with: None,
             };
             controller.connect();
             controller.serve();
@@ -225,18 +280,31 @@ fn run(
     }
 }
 
-/// Opens the project, settles takeovers that Tandem closed during, and loads the
-/// preferences, the task list and the selected task (a new one when the project has none)
-/// with its items and change sets.
+/// Opens the project, settles takeovers that Tandem closed during when `config.recover` is
+/// set, and loads the preferences, the task list and the task with its items and change
+/// sets. The task is `config.task`, which must belong to the project, or else the selected
+/// task (a new one when the project has none).
 fn load(config: &CompanionConfig) -> Result<(Project, ChatState)> {
     let project = Project::open(&config.project)?;
-    let recovery_problem = takeover::recover(&project, &config.store);
+    let recovery_problem = if config.recover {
+        takeover::recover(&project, &config.store)
+    } else {
+        None
+    };
     let key = project.key().to_owned();
     let mut store = lock(&config.store);
     let prefs = store.chat_prefs()?;
-    let selected = match store.selected_chat_task(&key)? {
-        Some(id) => store.chat_task(&id)?,
-        None => None,
+    let selected = match &config.task {
+        Some(id) => Some(
+            store
+                .chat_task(id)?
+                .filter(|task| task.project == key)
+                .ok_or_else(|| anyhow!("That conversation no longer exists."))?,
+        ),
+        None => match store.selected_chat_task(&key)? {
+            Some(id) => store.chat_task(&id)?,
+            None => None,
+        },
     };
     let task = match selected {
         Some(task) => task,
@@ -248,7 +316,12 @@ fn load(config: &CompanionConfig) -> Result<(Project, ChatState)> {
                 store.select_chat_task(&key, &task.id)?;
                 task
             }
-            None => store.create_chat_task(&key)?,
+            None => {
+                let mut task = store.create_chat_task(&key)?;
+                task.builder = prefs.last_builder;
+                store.save_chat_task(&task)?;
+                task
+            }
         },
     };
     let items = store.chat_items(&task.id)?;
@@ -349,6 +422,11 @@ pub(crate) struct Controller {
     tool_items: HashMap<String, i64>,
     /// Names asked of Claude and not answered yet, by the id of their `name_task` command.
     naming: HashMap<u64, PendingName>,
+    /// The active task's claim on the project's `TurnGate`, held from just before a turn
+    /// (or a takeover's snapshot) until the turn ends.
+    pub(crate) claim: Option<GateTicket>,
+    /// What the open session was launched with (`session_launch`); `None` without a helper.
+    opened_with: Option<(bool, bool)>,
 }
 
 impl Controller {
@@ -367,6 +445,45 @@ impl Controller {
 
     pub(crate) fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
         work(&mut lock(&self.config.store))
+    }
+
+    /// The saved preferences. Another conversation may have changed them since this
+    /// controller's snapshot, so every change starts from these, never from the snapshot.
+    pub(crate) fn fresh_prefs(&self) -> ChatPrefs {
+        self.with_store(|store| store.chat_prefs())
+            .unwrap_or_else(|_| self.snapshot().prefs.clone())
+    }
+
+    /// Shows the saved preferences when they differ from the shown ones, and returns them.
+    fn refresh_prefs(&self) -> ChatPrefs {
+        let prefs = self.fresh_prefs();
+        if self.snapshot().prefs != prefs {
+            let shown = prefs.clone();
+            self.update(|state| state.prefs = shown);
+        }
+        prefs
+    }
+
+    /// Claims the project's gate for a turn of the active task and holds the claim in
+    /// `self.claim`; `false` when the gate refuses it (the banner says why). A turn keeps a
+    /// claim that is already held; a `handover` (a takeover) always claims anew.
+    pub(crate) fn claim_turn(&mut self, handover: bool) -> bool {
+        if self.claim.is_some() && !handover {
+            return true;
+        }
+        let Some(task) = self.snapshot().task.as_ref().map(|task| task.id.clone()) else {
+            return false;
+        };
+        match self.config.gate.claim(&task, handover) {
+            Ok(ticket) => {
+                self.claim = Some(ticket);
+                true
+            }
+            Err(message) => {
+                self.set_banner(message);
+                false
+            }
+        }
     }
 
     fn serve(&mut self) {
@@ -406,6 +523,7 @@ impl Controller {
             Command::SetEffort(value) => self.set_effort(value),
             Command::SetUseMySetup(value) => self.set_use_my_setup(value),
             Command::SetPermissionMode(mode) => self.set_permission_mode(mode),
+            Command::SetBuilder(builder) => self.set_builder(builder),
             Command::ChooseGuided => self.choose_guided(),
             Command::GuideStep => self.guide_step(),
             Command::CheckMyWork => self.check_my_work(),
@@ -416,11 +534,15 @@ impl Controller {
             Command::CommitWork { push } => self.commit_work(push),
             Command::CloseTask => self.close_task(),
             Command::RefreshUsage => self.refresh_usage(),
+            Command::RefreshPrefs => {
+                self.refresh_prefs();
+            }
             Command::Reconnect => {
                 if self.snapshot().turn.is_none() {
                     self.connect();
                 }
             }
+            Command::Suspend => self.suspend(),
             // `serve` ends the loop on Shutdown before it gets here.
             Command::Shutdown => {}
         }
@@ -530,6 +652,7 @@ impl Controller {
             } else {
                 (Some(task.session_id.clone()), None)
             };
+            let launched = session_launch(&state.prefs);
             let open = OpenSession {
                 cwd: self.project.key().to_owned(),
                 session_id,
@@ -541,7 +664,7 @@ impl Controller {
                 system_append: prompts::SYSTEM_APPEND.to_owned(),
             };
             match self.request(|id| Outgoing::OpenSession { id, open }, OPEN_TIMEOUT) {
-                Ok(data) => return self.session_opened(data),
+                Ok(data) => return self.session_opened(data, launched),
                 Err(error) if error.code.as_deref() == Some("resume_failed") && !retried => {
                     retried = true;
                     let mut task = task;
@@ -554,10 +677,12 @@ impl Controller {
         }
     }
 
-    fn session_opened(&mut self, data: Value) {
+    /// `launched` is what the session was opened with (`session_launch`).
+    fn session_opened(&mut self, data: Value, launched: (bool, bool)) {
         let Ok(session) = serde_json::from_value::<SessionData>(data) else {
             return self.fail(UNEXPECTED_REPLY.into());
         };
+        self.opened_with = Some(launched);
         if !session.auth.ok {
             let connection = if session.auth.reason.as_deref() == Some("signed_out") {
                 Connection::SignedOut {
@@ -585,7 +710,7 @@ impl Controller {
             .account
             .subscription
             .unwrap_or_else(|| "Claude subscription".into());
-        let mut prefs = self.snapshot().prefs.clone();
+        let mut prefs = self.fresh_prefs();
         let stale = prefs.model != DEFAULT_MODEL
             && !session
                 .models
@@ -618,6 +743,21 @@ impl Controller {
         // Opening a session replaces any open one, so a failed close changes nothing.
         let _ = self.request(|id| Outgoing::CloseSession { id }, COMMAND_TIMEOUT);
         self.open_session();
+    }
+
+    /// Closes the session and the helper of an idle conversation; `Reconnect` resumes it.
+    /// A conversation that runs, waits for a permission or prepares a takeover stays open.
+    fn suspend(&mut self) {
+        let state = self.snapshot();
+        if state.turn.is_some() || state.pending_permission.is_some() || state.preparing_takeover {
+            return;
+        }
+        if let Some(client) = &self.client {
+            let _ = client.command(|id| Outgoing::CloseSession { id });
+            let _ = client.command(|id| Outgoing::Shutdown { id });
+        }
+        self.drop_client();
+        self.update(|state| state.connection = Connection::Suspended);
     }
 
     /// Asks the helper to fetch the plan's usage now. The reply is not waited for, so the
@@ -655,6 +795,7 @@ impl Controller {
         // Whatever the old helper still sends is ignored.
         self.generation += 1;
         self.hello = None;
+        self.opened_with = None;
         // The next helper numbers its commands from 1 again, so the names asked of this one
         // are forgotten.
         self.naming.clear();
@@ -983,6 +1124,7 @@ impl Controller {
     /// permission card denied and appends `notice` when given. Tool calls still waiting for
     /// a result keep none.
     fn end_turn(&mut self, notice: Option<String>) {
+        self.claim = None;
         self.deny_permissions(false);
         let item = notice.and_then(|text| self.store_item(ItemKind::Notice { text }));
         self.update(|state| {
@@ -1029,6 +1171,9 @@ impl Controller {
 
     fn propose_plan(&mut self, input: Value) -> (bool, String) {
         let state = self.snapshot();
+        if state.turn == Some(TurnKind::Agent) {
+            return (false, AGENT_NO_PLAN.into());
+        }
         let Some(mut task) = state.task.clone() else {
             return (false, PLAN_LOCKED.into());
         };
@@ -1214,6 +1359,9 @@ impl Controller {
     // ----- Commands -----
 
     fn send_message(&mut self, text: &str) {
+        // The message tells Claude what the permission mode allows, so it follows the
+        // saved mode, as the turn does.
+        self.refresh_prefs();
         let state = self.snapshot();
         let text = text.trim();
         let problem = if !matches!(state.connection, Connection::Ready { .. }) {
@@ -1239,13 +1387,16 @@ impl Controller {
             // Claude paused a takeover of the remaining steps to ask something.
             return self.continue_takeover(text);
         }
-        let prompt = prompts::with_permissions(
-            prompts::chat(&task, &state.items, text, self.recap),
-            state.prefs.permission_mode,
-        );
-        let policy = match task.phase {
-            Phase::Discuss | Phase::Plan => Policy::Discuss,
-            Phase::Build | Phase::Done => Policy::Guided,
+        if !self.claim_turn(false) {
+            return;
+        }
+        let (kind, policy) = chat_turn(&task);
+        let prompt = match kind {
+            TurnKind::Agent => prompts::agent(&task, &state.items, text, self.recap),
+            _ => prompts::with_permissions(
+                prompts::chat(&task, &state.items, text, self.recap),
+                state.prefs.permission_mode,
+            ),
         };
         self.append_item(ItemKind::User {
             text: text.to_owned(),
@@ -1259,7 +1410,7 @@ impl Controller {
             });
             self.save_task(task);
         }
-        self.start_turn(TurnKind::Chat, prompt, policy);
+        self.start_turn(kind, prompt, policy);
         if let Some(pending) = naming {
             self.request_name(pending, text);
         }
@@ -1374,9 +1525,24 @@ impl Controller {
         });
     }
 
-    /// Starts a turn; `false` when the helper refused it (the banner says why).
+    /// Starts a turn; `false` when the project's gate or the helper refused it (the banner
+    /// says why). The turn holds the task's claim on the gate, which it keeps when one is
+    /// held already, as a takeover's is.
     pub(crate) fn start_turn(&mut self, kind: TurnKind, text: String, policy: Policy) -> bool {
-        let prefs = self.snapshot().prefs.clone();
+        if !self.claim_turn(false) {
+            return false;
+        }
+        let mut prefs = self.refresh_prefs();
+        // Another conversation switched Use my Claude Code setup, or switched to or from
+        // Bypass: the session follows the saved prefs before the turn.
+        if self
+            .opened_with
+            .is_some_and(|launched| launched != session_launch(&prefs))
+        {
+            self.reopen_session();
+            // The reopened session may have replaced a model it no longer offers.
+            prefs = self.snapshot().prefs.clone();
+        }
         self.turn_mode = prefs.permission_mode;
         let turn = Turn {
             text,
@@ -1404,6 +1570,7 @@ impl Controller {
                 true
             }
             Err(error) => {
+                self.claim = None;
                 self.set_banner(error.message);
                 false
             }
@@ -1433,8 +1600,11 @@ impl Controller {
             return;
         }
         let key = self.project.key().to_owned();
+        let builder = state.prefs.last_builder;
         let created = self.with_store(|store| {
-            let task = store.create_chat_task(&key)?;
+            let mut task = store.create_chat_task(&key)?;
+            task.builder = builder;
+            store.save_chat_task(&task)?;
             Ok((task, store.chat_tasks(&key)?))
         });
         match created {
@@ -1485,7 +1655,7 @@ impl Controller {
         if value != DEFAULT_MODEL && model.is_none() {
             return self.set_banner(MODEL_UNAVAILABLE);
         }
-        let mut prefs = state.prefs.clone();
+        let mut prefs = self.fresh_prefs();
         let effort_fits = prefs
             .effort
             .as_ref()
@@ -1499,49 +1669,71 @@ impl Controller {
     }
 
     fn set_effort(&mut self, value: Option<String>) {
-        let state = self.snapshot();
+        let mut prefs = self.fresh_prefs();
         if let Some(effort) = &value {
-            let listed = state
+            let listed = self
+                .snapshot()
                 .models
                 .iter()
-                .find(|model| model.value == state.prefs.model)
+                .find(|model| model.value == prefs.model)
                 .is_some_and(|model| model.efforts.contains(effort));
             if !listed {
                 return self.set_banner(EFFORT_UNAVAILABLE);
             }
         }
-        let mut prefs = state.prefs.clone();
         prefs.effort = value;
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
     }
 
     fn set_use_my_setup(&mut self, value: bool) {
-        let state = self.snapshot();
-        if state.turn.is_some() {
+        if self.snapshot().turn.is_some() {
             return;
         }
-        let mut prefs = state.prefs.clone();
+        let mut prefs = self.fresh_prefs();
         prefs.use_my_setup = value;
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
-        self.reopen_session();
+        if self
+            .opened_with
+            .is_some_and(|(use_my_setup, _)| use_my_setup != value)
+        {
+            self.reopen_session();
+        }
+    }
+
+    /// Who builds in the active task, from its next message; a running turn keeps its kind.
+    /// The choice is also saved as the builder that new tasks start with.
+    fn set_builder(&mut self, builder: Builder) {
+        let state = self.snapshot();
+        if let Some(task) = state.task.as_ref().filter(|task| task.builder != builder) {
+            let mut task = task.clone();
+            task.builder = builder;
+            self.save_task(task);
+        }
+        let mut prefs = self.fresh_prefs();
+        if prefs.last_builder != builder {
+            prefs.last_builder = builder;
+            self.save_prefs(&prefs);
+            self.update(|state| state.prefs = prefs);
+        }
     }
 
     /// Saves the permission mode; it rides on the next turn. Claude Code accepts its bypass
-    /// mode only in a session launched for it, so crossing into or out of Bypass reopens
-    /// the session (resumed), which has to wait until Claude is idle.
+    /// mode only in a session launched for it, so crossing into or out of Bypass, compared
+    /// with the open session, reopens the session (resumed), which has to wait until Claude
+    /// is idle.
     fn set_permission_mode(&mut self, mode: PermissionMode) {
-        let state = self.snapshot();
-        let current = state.prefs.permission_mode;
-        if mode == current {
+        let mut prefs = self.fresh_prefs();
+        let reopens = self
+            .opened_with
+            .is_some_and(|(_, bypass)| bypass != (mode == PermissionMode::Bypass));
+        if mode == prefs.permission_mode && !reopens {
             return;
         }
-        let reopens = (mode == PermissionMode::Bypass) != (current == PermissionMode::Bypass);
-        if reopens && state.turn.is_some() {
+        if reopens && self.snapshot().turn.is_some() {
             return self.set_banner(BYPASS_WHILE_WORKING);
         }
-        let mut prefs = state.prefs.clone();
         prefs.permission_mode = mode;
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
@@ -1554,7 +1746,7 @@ impl Controller {
     /// user chooses again.
     fn permission_mode_fallback(&mut self, wanted: PermissionMode, reason: &str) {
         self.turn_mode = PermissionMode::Ask;
-        let mut prefs = self.snapshot().prefs.clone();
+        let mut prefs = self.fresh_prefs();
         if prefs.permission_mode == wanted {
             prefs.permission_mode = PermissionMode::Ask;
             self.save_prefs(&prefs);
@@ -1671,4 +1863,39 @@ fn title_from(text: &str) -> String {
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_turn_follows_who_builds_and_the_phase() {
+        let cases = [
+            (
+                Builder::Claude,
+                Phase::Discuss,
+                TurnKind::Agent,
+                Policy::Agent,
+            ),
+            (Builder::Claude, Phase::Plan, TurnKind::Agent, Policy::Agent),
+            (
+                Builder::Claude,
+                Phase::Build,
+                TurnKind::Agent,
+                Policy::Agent,
+            ),
+            (Builder::Claude, Phase::Done, TurnKind::Agent, Policy::Agent),
+            (Builder::Me, Phase::Discuss, TurnKind::Chat, Policy::Discuss),
+            (Builder::Me, Phase::Plan, TurnKind::Chat, Policy::Discuss),
+            (Builder::Me, Phase::Build, TurnKind::Chat, Policy::Guided),
+            (Builder::Me, Phase::Done, TurnKind::Chat, Policy::Guided),
+        ];
+        for (builder, phase, kind, policy) in cases {
+            let mut task = ChatTask::new("/project");
+            task.builder = builder;
+            task.phase = phase;
+            assert_eq!(chat_turn(&task), (kind, policy), "{builder:?} {phase:?}");
+        }
+    }
 }

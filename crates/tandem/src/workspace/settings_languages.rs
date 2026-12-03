@@ -24,6 +24,20 @@ fn kind_keywords(kind: ToolKind) -> Vec<&'static str> {
     vec![kind.label(), kind.key(), "language server", "lsp", "trust"]
 }
 
+/// The page's one row while the Workspace has no project: the window's selected project
+/// has no editor until its Code view shows. A search for the tools of any language finds it.
+fn no_project_row() -> SettingItem {
+    let keywords: Vec<&'static str> = TOOLS_KEYWORDS
+        .iter()
+        .copied()
+        .chain(ToolKind::ALL.iter().copied().flat_map(kind_keywords))
+        .collect();
+    text_row(
+        "Show the Code view of a project to choose its language tools.",
+        &keywords,
+    )
+}
+
 /// What enabling the tools of `kind` runs, shown until the project trusts them.
 pub(super) fn trust_notice(kind: ToolKind) -> &'static str {
     match kind {
@@ -65,8 +79,15 @@ pub(super) fn project_kinds<'a>(files: impl IntoIterator<Item = &'a str>) -> BTr
 impl Workspace {
     /// Settings → Language tools: rechecking the installed tools, then a card for Rust, one
     /// for Python, and one for each other tool group the project trusts, has files for or
-    /// has open in a tab.
+    /// has open in a tab. Without a project, one row says how to get them.
     pub(super) fn language_page(&self, cx: &mut Context<Self>) -> SettingPage {
+        let page = settings_page("Language tools", Lucide::Wrench);
+        if self.project.is_none() {
+            return page.groups([SettingGroup::new()
+                .title("Tools")
+                .description(LANGUAGE_TOOLS_NOTE)
+                .item(no_project_row())]);
+        }
         let weak = cx.entity().downgrade();
         let mut groups = vec![
             self.installed_tools_group(&weak),
@@ -79,7 +100,7 @@ impl Workspace {
                 .into_iter()
                 .map(|kind| self.kind_group(kind, &weak)),
         );
-        settings_page("Language tools", Lucide::Wrench).groups(groups)
+        page.groups(groups)
     }
 
     /// The registry kinds Settings shows a card for (trusted, with files in the project or
@@ -410,7 +431,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{project_kinds, trust_notice};
+    use super::{no_project_row, project_kinds, trust_notice};
+    use gpui_kit::component::setting::SettingItem;
     use std::collections::BTreeSet;
     use tandem_core::ToolKind;
 
@@ -421,6 +443,24 @@ mod tests {
             BTreeSet::from([ToolKind::Swift, ToolKind::TypeScript, ToolKind::Web])
         );
         assert!(project_kinds([]).is_empty());
+    }
+
+    #[test]
+    fn without_a_project_editor_the_row_is_found_by_every_language_and_its_text() {
+        let SettingItem::Element { keywords, .. } = no_project_row() else {
+            panic!("expected a row drawn by its own code");
+        };
+        let found = |query: &str| {
+            keywords
+                .iter()
+                .any(|keyword| keyword.to_lowercase().contains(&query.to_lowercase()))
+        };
+        for query in ["language server", "rust", "python", "show the code view"] {
+            assert!(found(query), "{query}");
+        }
+        for kind in ToolKind::ALL {
+            assert!(found(kind.label()), "{kind:?}");
+        }
     }
 
     #[test]

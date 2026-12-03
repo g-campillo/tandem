@@ -17,6 +17,18 @@ pub(super) struct PaneUi {
     saved: PaneLayout,
 }
 
+/// The pane layout every Workspace shows: the last one a Workspace changed. A Workspace
+/// publishes its change here, and the others adopt it.
+pub(crate) struct SharedPanes(pub PaneLayout);
+
+impl Global for SharedPanes {}
+
+/// The layout a Workspace showing `current` takes on when `shared` is published: `None`
+/// when they are equal, so nothing changes.
+fn adopted_layout(current: PaneLayout, shared: PaneLayout) -> Option<PaneLayout> {
+    (current != shared).then_some(shared)
+}
+
 impl PaneUi {
     /// The saved layout, or the default one when none was saved or it cannot be read.
     pub fn load(store: &Store) -> Self {
@@ -94,14 +106,28 @@ impl Workspace {
         }
     }
 
-    /// Writes the layout to the store when it differs from what the store holds. A failure
-    /// is reported once and not retried until the layout changes again.
+    /// Takes on the layout another Workspace published. The Workspace that made the change
+    /// saves it, so this one does not save it again.
+    pub(super) fn adopt_panes(&mut self, cx: &mut Context<Self>) {
+        let Some(layout) = adopted_layout(self.panes.layout, cx.global::<SharedPanes>().0) else {
+            return;
+        };
+        self.panes.layout = layout;
+        self.panes.saved = layout;
+        cx.notify();
+    }
+
+    /// Writes the layout to the store and publishes it to the other Workspaces when it
+    /// differs from what the store holds: after a swap, a reset width, or the end of a
+    /// divider drag. A failure to save is reported once and not retried until the layout
+    /// changes again.
     pub(super) fn persist_layout(&mut self, cx: &mut Context<Self>) {
         let layout = self.panes.layout;
         if layout == self.panes.saved {
             return;
         }
         self.panes.saved = layout;
+        cx.set_global(SharedPanes(layout));
         let result = self
             .store
             .lock()
@@ -163,5 +189,33 @@ impl Workspace {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adopted_layout;
+    use tandem_core::layout::PaneLayout;
+
+    #[test]
+    fn a_shared_layout_equal_to_the_one_on_screen_is_not_adopted() {
+        let layout = PaneLayout {
+            swapped: true,
+            files_width: Some(240.),
+            chat_width: None,
+        };
+        assert_eq!(adopted_layout(layout, layout), None);
+    }
+
+    #[test]
+    fn a_shared_layout_that_differs_is_adopted_whole() {
+        let current = PaneLayout::default();
+        let shared = PaneLayout {
+            swapped: true,
+            files_width: None,
+            chat_width: Some(420.),
+        };
+        assert_eq!(adopted_layout(current, shared), Some(shared));
+        assert_eq!(adopted_layout(shared, current), Some(current));
     }
 }

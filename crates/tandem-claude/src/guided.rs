@@ -4,7 +4,7 @@
 //! `report_check` tools and every finished turn here. A takeover of the remaining steps
 //! also ends with `report_check` (see `takeover.rs`).
 
-use crate::companion::Controller;
+use crate::companion::{CLAUDE_BUILDS, Controller};
 use crate::prompts;
 use crate::protocol::{Policy, TurnStatus};
 use crate::state::{ChatState, Connection, HostAnswer, HostQuestion, TurnKind};
@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use tandem_core::Store;
 use tandem_core::chat::{
-    BreakdownItem, ChatPrefs, ChatTask, CheckResult, EditLocation, Finding, Guidance, HelpLevel,
-    ItemKind, Mode, Phase, PlanStep, StepKind, TakeoverScope, normalize_language,
+    BreakdownItem, Builder, ChatPrefs, ChatTask, CheckResult, EditLocation, Finding, Guidance,
+    HelpLevel, ItemKind, Mode, Phase, PlanStep, StepKind, TakeoverScope, normalize_language,
 };
 
 const BUILDING: &str = "You are building this. Claude guides each step.";
@@ -161,6 +161,14 @@ fn guidance_from(
 }
 
 impl Controller {
+    /// Claude builds in the active task, so the guided commands do not apply.
+    pub(crate) fn claude_builds(&self) -> bool {
+        self.snapshot()
+            .task
+            .as_ref()
+            .is_some_and(|task| task.builder == Builder::Claude)
+    }
+
     /// Publishes the stored guidance for the active step at the current help level.
     pub(crate) fn refresh_guidance(&self) {
         let state = self.snapshot();
@@ -212,6 +220,9 @@ impl Controller {
 
     /// "I'll write it": starts the guided build at step 1.
     pub(crate) fn choose_guided(&mut self) {
+        if self.claude_builds() {
+            return self.set_banner(CLAUDE_BUILDS);
+        }
         let state = self.snapshot();
         let Some(task) = state.task.as_ref().filter(|task| {
             task.phase == Phase::Plan && task.plan.is_some() && idle_and_ready(&state)
@@ -231,6 +242,9 @@ impl Controller {
 
     /// "Guide me through this step": forgets the stored guidance and asks again.
     pub(crate) fn guide_step(&mut self) {
+        if self.claude_builds() {
+            return self.set_banner(CLAUDE_BUILDS);
+        }
         let state = self.snapshot();
         let Some(task) = state.task.as_ref().filter(|_| idle_and_ready(&state)) else {
             return;
@@ -252,7 +266,7 @@ impl Controller {
     pub(crate) fn set_help_level(&mut self, language: &str, level: HelpLevel) {
         let language = normalize_language(language);
         let state = self.snapshot();
-        let mut prefs = state.prefs.clone();
+        let mut prefs = self.fresh_prefs();
         prefs.help_levels.insert(language.clone(), level);
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
@@ -273,6 +287,9 @@ impl Controller {
 
     /// "Check my work": checks the active step, or the whole task once every step is done.
     pub(crate) fn check_my_work(&mut self) {
+        if self.claude_builds() {
+            return self.set_banner(CLAUDE_BUILDS);
+        }
         let state = self.snapshot();
         let Some(task) = state.task.as_ref().filter(|task| {
             task.phase == Phase::Build && task.mode == Mode::Guided && idle_and_ready(&state)

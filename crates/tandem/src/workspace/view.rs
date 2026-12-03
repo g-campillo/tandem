@@ -410,24 +410,24 @@ impl Workspace {
             "Recovered unsaved draft · Review before saving."
         };
         let face = self.look.fonts.editor.clone();
-        let recent = self
-            .recent
-            .iter()
-            .take(if self.project.is_none() { 5 } else { 0 })
-            .enumerate()
-            .map(|(index, root)| {
-                let path = PathBuf::from(root);
-                navigation_button(
-                    path_button(Button::new(("recent", index)), root.clone(), cx),
-                    false,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_project(path.clone(), window, cx)
-                }))
-                .into_any_element()
-            })
-            .collect::<Vec<_>>();
+        let recent =
+            self.recent
+                .iter()
+                .take(if self.project.is_none() { 5 } else { 0 })
+                .enumerate()
+                .map(|(index, root)| {
+                    let path = PathBuf::from(root);
+                    navigation_button(
+                        path_button(Button::new(("recent", index)), root.clone(), cx),
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(WorkspaceEvent::OpenFolder(path.clone()))
+                    }))
+                    .into_any_element()
+                })
+                .collect::<Vec<_>>();
         let empty = div()
             .id("welcome-content")
             .size_full()
@@ -460,9 +460,9 @@ impl Workspace {
                             compact_button(Button::new("welcome-open-folder"), "Open Folder…", cx)
                                 .icon(IconName::FolderOpen)
                                 .primary()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.choose_project(window, cx)
-                                })),
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(OpenProject), cx)
+                                }),
                         )
                     })
                     .child("⌘P opens files · ⌘N creates a file · ⌘S saves")
@@ -733,7 +733,11 @@ impl Render for Workspace {
             self.pane_frame(Pane::Files, geometry.sidebar, files, cx)
         });
         let chat = shown.chat.then(|| {
-            let chat = self.chat_panel(window, cx);
+            let chat = self
+                .chat
+                .view
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element);
             self.pane_frame(Pane::Chat, geometry.utility, chat, cx)
         });
         // The activity bar sits on the window's edge beside the file tree.
@@ -781,8 +785,10 @@ impl Render for Workspace {
                                 cx,
                             )
                             .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.open_project(path.clone(), window, cx)
+                                move |this, _, _, cx| {
+                                    this.show_recent = false;
+                                    cx.emit(WorkspaceEvent::OpenFolder(path.clone()));
+                                    cx.notify();
                                 },
                             ))
                         })),

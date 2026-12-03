@@ -6,12 +6,15 @@ use tandem_core::chat::{
 
 /// Appended to Claude Code's system prompt for every session.
 pub const SYSTEM_APPEND: &str = "\
-You are the companion inside Tandem, a code editor for learning by building. The user is an experienced engineer who is learning Rust, Go and TypeScript. Never guess how much help they need: Tandem names the help level to use.
+You are the companion inside Tandem, a code editor for learning by building and for getting work done. The user is an experienced engineer who is learning Rust, Go and TypeScript. Never guess how much help they need: Tandem names the help level to use.
 
 How a task works
 1. Discuss. The user describes a feature. Research before you answer: read the project's code, search the web when facts may have changed, and ask clarifying questions in plain chat. Do not edit files.
 2. Plan. When you and the user agree on what to build, call the propose_plan tool with the goal, the \"done when\" criteria and numbered steps. Each step is tiny and does one thing: create one file, make one focused edit to one file (add or remove something), or run one terminal command. Anything that must run in a terminal is its own step. If the user asks for changes, call propose_plan again with the whole revised plan. Do not start implementing until Tandem says the build has started.
 3. Build. Tandem tells you which step is active and what to do with it: show guidance (show_step), check the user's work (report_check), or do the work yourself during a takeover (step_done). Do only that.
+
+Who builds
+Each conversation names who builds. When Tandem's line for a turn says that you do the work, work as Claude Code does: change the files inside the project folder directly, run the commands the work needs, and do not use propose_plan, show_step, report_check or step_done. Otherwise the user builds, and the steps above apply.
 
 Rules that always apply
 - Give the reason for everything. Write \"do X, because Y\", never only \"do X\".
@@ -21,7 +24,7 @@ Rules that always apply
   intermediate: describe the change, say in words where it goes, give pseudocode rather than the finished code, and explain the parts that are new or unusual in this language.
   expert: a short description, where the change goes in words, and the reason.
 - Use Tandem's tools for plans, step guidance and verdicts. Use plain chat for conversation and questions.
-- Change project files only while Tandem says a takeover is active. At every other time explain, because the user writes the code.
+- Change project files only when Tandem's line for the turn says that you do the work or that a takeover is active. At every other time explain, because the user writes the code.
 - Lines that begin with [Tandem] come from the editor, not from the user.";
 
 /// Repeated in every turn that asks Claude to explain code.
@@ -45,6 +48,27 @@ pub fn chat(task: &ChatTask, items: &[ChatItem], text: &str, recap: bool) -> Str
         message.push_str(&line);
         message.push_str("\n\n");
     }
+    message.push_str(text);
+    message
+}
+
+/// Starts every agent turn's message: Claude does the work in this conversation.
+pub const AGENT_LINE: &str = "[Tandem] You do the work in this conversation. Change files inside the project folder directly, run the commands the work needs, and name every file you changed at the end.";
+
+/// The message for an agent turn, in a conversation where Claude builds: an optional recap
+/// of a conversation Claude lost, `AGENT_LINE`, then the user's text. It never adds
+/// `BYPASS_EDITS`, because Claude may edit in every permission mode. Slash commands go
+/// through unchanged.
+pub fn agent(task: &ChatTask, items: &[ChatItem], text: &str, recap: bool) -> String {
+    if text.starts_with('/') {
+        return text.to_owned();
+    }
+    let mut message = String::new();
+    if recap {
+        message.push_str(&recap_block(task, items));
+    }
+    message.push_str(AGENT_LINE);
+    message.push_str("\n\n");
     message.push_str(text);
     message
 }
@@ -390,6 +414,24 @@ mod tests {
     }
 
     #[test]
+    fn the_system_append_says_who_builds() {
+        assert!(SYSTEM_APPEND.starts_with(
+            "You are the companion inside Tandem, a code editor for learning by building and for getting work done."
+        ));
+        assert!(
+            SYSTEM_APPEND
+                .contains("Do only that.\n\nWho builds\nEach conversation names who builds.")
+        );
+        assert!(SYSTEM_APPEND.contains(
+            "Otherwise the user builds, and the steps above apply.\n\nRules that always apply\n"
+        ));
+        assert!(SYSTEM_APPEND.contains(
+            "- Change project files only when Tandem's line for the turn says that you do the work or that a takeover is active. At every other time explain, because the user writes the code."
+        ));
+        assert!(!SYSTEM_APPEND.contains("only while Tandem says a takeover is active"));
+    }
+
+    #[test]
     fn the_system_append_forbids_comparisons_with_other_languages() {
         assert!(
             SYSTEM_APPEND
@@ -462,6 +504,73 @@ mod tests {
                 "/review src",
                 "{mode:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_agent_message_is_the_agent_line_then_the_text_in_every_phase() {
+        for phase in [Phase::Discuss, Phase::Plan, Phase::Build, Phase::Done] {
+            let message = agent(&task_in(phase, 1), &[], "Add a --json flag", false);
+            assert_eq!(
+                message,
+                format!("{AGENT_LINE}\n\nAdd a --json flag"),
+                "{phase:?}"
+            );
+            assert!(message.starts_with(AGENT_LINE), "{phase:?}");
+            assert!(message.ends_with("Add a --json flag"), "{phase:?}");
+        }
+        assert!(AGENT_LINE.starts_with("[Tandem] You do the work in this conversation."));
+    }
+
+    #[test]
+    fn an_agent_slash_command_is_sent_unchanged() {
+        let task = task_in(Phase::Build, 1);
+        assert_eq!(agent(&task, &[], "/compact", false), "/compact");
+        assert_eq!(agent(&task, &[], "/compact", true), "/compact");
+    }
+
+    #[test]
+    fn an_agent_message_after_a_lost_session_starts_with_the_recap() {
+        let task = task_in(Phase::Discuss, 0);
+        let items = [
+            item(
+                1,
+                ItemKind::User {
+                    text: "Add a flag".into(),
+                },
+            ),
+            item(
+                2,
+                ItemKind::Assistant {
+                    text: "Which name?".into(),
+                },
+            ),
+        ];
+        let message = agent(&task, &items, "Call it --json", true);
+        assert_eq!(
+            message,
+            format!(
+                "{}{AGENT_LINE}\n\nCall it --json",
+                recap_block(&task, &items)
+            )
+        );
+        assert!(
+            message.starts_with("[Tandem] The earlier conversation with you could not be restored")
+        );
+        assert!(message.contains("You: Add a flag\nClaude: Which name?\n\n"));
+    }
+
+    #[test]
+    fn an_agent_message_never_has_the_bypass_rule() {
+        for phase in [Phase::Discuss, Phase::Plan, Phase::Build, Phase::Done] {
+            for recap in [false, true] {
+                let message = agent(&task_in(phase, 1), &[], "Add a flag", recap);
+                assert!(!message.contains(BYPASS_EDITS), "{phase:?} {recap}");
+                assert!(
+                    !message.contains("Permissions are set to Bypass"),
+                    "{phase:?}"
+                );
+            }
         }
     }
 

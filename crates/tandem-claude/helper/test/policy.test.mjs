@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AGENT_TOOL_MESSAGE,
   EDIT_TOOLS,
   GUIDED_EDIT_MESSAGE,
   OUTSIDE_PROJECT_MESSAGE,
@@ -15,7 +16,7 @@ import {
   mayEdit,
 } from '../src/policy.mjs';
 
-const POLICIES = ['discuss', 'guided', 'check', 'takeover'];
+const POLICIES = ['discuss', 'guided', 'check', 'takeover', 'agent'];
 const MODES = ['ask', 'auto', 'bypass'];
 
 const CLASSIFY_CASES = [
@@ -429,8 +430,14 @@ test('Bash read commands are allowed in every policy', () => {
   }
 });
 
-test('Bash build commands are allowed in check and takeover and asked otherwise', () => {
-  const expected = { discuss: 'ask', guided: 'ask', check: 'allow', takeover: 'allow' };
+test('Bash build commands are allowed in check, takeover and agent and asked otherwise', () => {
+  const expected = {
+    discuss: 'ask',
+    guided: 'ask',
+    check: 'allow',
+    takeover: 'allow',
+    agent: 'allow',
+  };
   for (const policy of POLICIES) {
     assert.deepEqual(
       decide({ policy, tool: 'Bash', input: { command: 'cargo test' }, cwd: project }),
@@ -440,8 +447,14 @@ test('Bash build commands are allowed in check and takeover and asked otherwise'
   }
 });
 
-test('other Bash commands are asked, except during takeover where they pass', () => {
-  const expected = { discuss: 'ask', guided: 'ask', check: 'ask', takeover: 'pass' };
+test('other Bash commands are asked, except in takeover and agent where they pass', () => {
+  const expected = {
+    discuss: 'ask',
+    guided: 'ask',
+    check: 'ask',
+    takeover: 'pass',
+    agent: 'pass',
+  };
   for (const policy of POLICIES) {
     assert.deepEqual(
       decide({ policy, tool: 'Bash', input: { command: 'npm install left-pad' }, cwd: project }),
@@ -458,11 +471,13 @@ test('Bash without a command is asked', () => {
 });
 
 test('Tandem tools are allowed and other tools pass', () => {
-  for (const policy of POLICIES) {
+  for (const policy of POLICIES.filter((policy) => policy !== 'agent')) {
     assert.deepEqual(
       decide({ policy, tool: 'mcp__tandem__show_step', input: { step: 1 }, cwd: project }),
       { decision: 'allow' },
     );
+  }
+  for (const policy of POLICIES) {
     assert.deepEqual(
       decide({ policy, tool: 'Read', input: { file_path: '/etc/hosts' }, cwd: project }),
       { decision: 'pass' },
@@ -474,13 +489,37 @@ test('Tandem tools are allowed and other tools pass', () => {
   }
 });
 
+test('in an agent turn the guided tools are denied and the other Tandem tools are allowed', () => {
+  for (const mode of MODES) {
+    for (const tool of [
+      'mcp__tandem__propose_plan',
+      'mcp__tandem__show_step',
+      'mcp__tandem__report_check',
+      'mcp__tandem__step_done',
+    ]) {
+      assert.deepEqual(
+        decide({ policy: 'agent', mode, tool, input: {}, cwd: project }),
+        { decision: 'deny', reason: AGENT_TOOL_MESSAGE },
+        `${tool} in ${mode}`,
+      );
+    }
+    const tool = 'mcp__tandem__read_editor_buffer';
+    assert.deepEqual(
+      decide({ policy: 'agent', mode, tool, input: {}, cwd: project }),
+      { decision: 'allow' },
+      `${tool} in ${mode}`,
+    );
+  }
+});
+
 test('PERMISSION_MODES', () => {
   assert.deepEqual([...PERMISSION_MODES].sort(), ['ask', 'auto', 'bypass']);
 });
 
-test('mayEdit allows edits during a takeover and in every bypass turn', () => {
+test('mayEdit allows edits during a takeover, in an agent turn and in every bypass turn', () => {
   for (const mode of MODES) {
     assert.equal(mayEdit('takeover', mode), true, `takeover in ${mode}`);
+    assert.equal(mayEdit('agent', mode), true, `agent in ${mode}`);
   }
   for (const policy of POLICIES) {
     assert.equal(mayEdit(policy, 'bypass'), true, `${policy} in bypass`);
@@ -497,8 +536,9 @@ const ASK = { decision: 'ask' };
 const PASS = { decision: 'pass' };
 const DENY_GUIDED = { decision: 'deny', reason: GUIDED_EDIT_MESSAGE };
 const DENY_OUTSIDE = { decision: 'deny', reason: OUTSIDE_PROJECT_MESSAGE };
+const DENY_AGENT_TOOL = { decision: 'deny', reason: AGENT_TOOL_MESSAGE };
 
-/** The same result in discuss, guided, check and takeover. */
+/** The same result in discuss, guided, check, takeover and agent. */
 function everyPolicy(result) {
   return POLICIES.map(() => result);
 }
@@ -528,7 +568,7 @@ function hookTable() {
       tool: 'Bash',
       input: { command: 'cargo test' },
       expected: {
-        ask: [ASK, ASK, ALLOW, ALLOW],
+        ask: [ASK, ASK, ALLOW, ALLOW, ALLOW],
         auto: everyPolicy(ALLOW),
         bypass: everyPolicy(ALLOW),
       },
@@ -537,13 +577,21 @@ function hookTable() {
       label: 'Bash npm install left-pad',
       tool: 'Bash',
       input: { command: 'npm install left-pad' },
-      expected: { ask: [ASK, ASK, ASK, PASS], auto: everyPolicy(PASS), bypass: everyPolicy(PASS) },
+      expected: {
+        ask: [ASK, ASK, ASK, PASS, PASS],
+        auto: everyPolicy(PASS),
+        bypass: everyPolicy(PASS),
+      },
     },
     {
       label: 'mcp__tandem__show_step',
       tool: 'mcp__tandem__show_step',
       input: { step: 1 },
-      expected: { ask: everyPolicy(ALLOW), auto: everyPolicy(ALLOW), bypass: everyPolicy(ALLOW) },
+      expected: {
+        ask: [ALLOW, ALLOW, ALLOW, ALLOW, DENY_AGENT_TOOL],
+        auto: [ALLOW, ALLOW, ALLOW, ALLOW, DENY_AGENT_TOOL],
+        bypass: [ALLOW, ALLOW, ALLOW, ALLOW, DENY_AGENT_TOOL],
+      },
     },
     {
       label: 'Read',
@@ -568,7 +616,7 @@ function hookTable() {
   ];
   for (const tool of EDIT_TOOLS) {
     const inside = tool === 'NotebookEdit' ? 'notebooks/a.ipynb' : 'src/main.rs';
-    const refusedOutsideTakeover = [DENY_GUIDED, DENY_GUIDED, DENY_GUIDED, PASS];
+    const refusedOutsideTakeover = [DENY_GUIDED, DENY_GUIDED, DENY_GUIDED, PASS, PASS];
     rows.push({
       label: `${tool} ${inside}`,
       tool,
@@ -580,7 +628,7 @@ function hookTable() {
       },
     });
     for (const target of outsideOrMissing) {
-      const refused = [DENY_GUIDED, DENY_GUIDED, DENY_GUIDED, DENY_OUTSIDE];
+      const refused = [DENY_GUIDED, DENY_GUIDED, DENY_GUIDED, DENY_OUTSIDE, DENY_OUTSIDE];
       rows.push({
         label: `${tool} ${target ?? 'without a path'}`,
         tool,
@@ -691,5 +739,9 @@ test('messages', () => {
   assert.equal(
     OUTSIDE_PROJECT_MESSAGE,
     'Tandem only lets Claude change files inside the project folder.',
+  );
+  assert.equal(
+    AGENT_TOOL_MESSAGE,
+    'Claude builds in this conversation, so it has no guided plan or steps. Do the work directly, then say what you changed.',
   );
 });

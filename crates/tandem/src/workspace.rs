@@ -8,6 +8,7 @@ mod chrome;
 mod chrome_logic;
 mod code_view;
 pub mod commands;
+mod conversation;
 pub(crate) mod fonts;
 mod hover;
 mod ide;
@@ -19,19 +20,25 @@ mod provider;
 mod settings;
 mod settings_languages;
 mod settings_look;
-mod settings_window;
+pub(crate) mod settings_window;
 mod tools;
 mod usage_rings;
 mod view;
 use chat::ChatUi;
 use chat_logic::{BottomTab, PanelFocus, next_bottom, panel_focus};
+pub(crate) use chrome_logic::tooltip;
+pub(crate) use conversation::{ConversationLayout, ConversationRequest, ConversationView};
+pub(crate) use ide::EditorPrefsVersion;
 use look::LookUi;
+pub(crate) use look::{SharedLook, apply_look_to_window};
 use panes::PaneUi;
+pub(crate) use panes::SharedPanes;
 pub use panes::SwapPanes;
 use settings::SettingsUi;
 pub use settings::runtime_status;
 use tools::Development;
 
+use crate::routing::{self, Target};
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::component::input::{
     EditorState, InputEditsEvent, InputEvent, InputState, Position, TabSize,
@@ -82,98 +89,59 @@ actions!(
 /// Claude edits the files on disk during a takeover, so the editor writes none of them.
 const TAKEOVER_SAVE_PAUSED: &str = "Claude is editing files; saving is paused.";
 
+/// What a Workspace asks of the Shell that shows it.
+pub(crate) enum WorkspaceEvent {
+    /// Open the project folder at this path: a recent project was picked.
+    OpenFolder(PathBuf),
+    /// Open the Settings window.
+    OpenSettings,
+}
+
+impl EventEmitter<WorkspaceEvent> for Workspace {}
+
 /// Menu/shortcut commands must work even when the old editor focus handle is
-/// temporarily absent from the view tree (for example while showing a diff).
-pub fn install_actions(cx: &mut App, window: AnyWindowHandle, view: WeakEntity<Workspace>) {
-    fn route<A: Action>(
-        cx: &mut App,
-        window: AnyWindowHandle,
-        view: WeakEntity<Workspace>,
-        handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-    ) {
-        cx.on_action(move |_: &A, cx| {
-            // A shortcut or menu command used while another window (Settings) is in front is
-            // not for this one.
-            if cx.active_window().is_some_and(|active| active != window) {
-                return;
-            }
-            let view = view.clone();
-            // Dispatch runs while GPUI has borrowed the window. Defer the
-            // update until that borrow is released instead of losing the action.
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, cx| {
-                    view.update(cx, |view, cx| handler(view, window, cx))
-                });
-            });
-        });
-    }
-    route::<Settings>(cx, window, view.clone(), |v, _, cx| v.open_settings(cx));
-    route::<OpenProject>(cx, window, view.clone(), |v, w, c| v.choose_project(w, c));
-    route::<ShowRecent>(cx, window, view.clone(), |v, _, c| {
+/// temporarily absent from the view tree (for example while showing a diff). The Shell
+/// installs the commands that also work in the Agents view (`shell::install_actions`).
+pub fn install_actions(cx: &mut App) {
+    routing::on_workspace::<ShowRecent>(cx, |v, _, c| {
         v.show_recent = !v.show_recent;
         c.notify();
     });
-    route::<Save>(cx, window, view.clone(), |v, w, c| v.save_formatted(w, c));
-    route::<SaveAll>(cx, window, view.clone(), |v, _, c| v.save_all(c));
-    route::<SaveCopy>(cx, window, view.clone(), |v, w, c| v.save_copy(w, c));
-    route::<QuickOpen>(cx, window, view.clone(), |v, w, c| v.open_center("", w, c));
-    route::<ProjectSearch>(cx, window, view.clone(), |v, w, c| {
-        v.set_sidebar(Sidebar::Search, w, c)
-    });
-    route::<FindInFile>(cx, window, view.clone(), |v, w, c| {
-        v.find_in_file(false, w, c)
-    });
-    route::<ReplaceInFile>(cx, window, view.clone(), |v, w, c| {
-        v.find_in_file(true, w, c)
-    });
-    route::<NewFile>(cx, window, view.clone(), |v, w, c| {
-        v.set_sidebar(Sidebar::New, w, c)
-    });
-    route::<CloseFile>(cx, window, view.clone(), |v, w, c| {
-        v.close_file(false, w, c)
-    });
-    // ⌘W with the Settings window in front closes it. Otherwise the action goes on to
-    // the Close File handler above: GPUI runs the newest app-wide handler of an action
-    // first and stops there unless it propagates.
-    let settings_of = view.clone();
-    cx.on_action(move |_: &CloseFile, cx| {
-        let settings = settings_of
-            .upgrade()
-            .and_then(|view| view.read(cx).settings.window);
-        match settings {
-            Some(settings) if cx.active_window() == Some(settings) => cx.defer(move |cx| {
-                let _ = settings.update(cx, |_, window, _| window.remove_window());
-            }),
-            _ => cx.propagate(),
+    routing::on_workspace::<Save>(cx, |v, w, c| v.save_formatted(w, c));
+    routing::on_workspace::<SaveAll>(cx, |v, _, c| v.save_all(c));
+    routing::on_workspace::<SaveCopy>(cx, |v, w, c| v.save_copy(w, c));
+    routing::on_workspace::<QuickOpen>(cx, |v, w, c| v.open_center("", w, c));
+    routing::on_workspace::<ProjectSearch>(cx, |v, w, c| v.set_sidebar(Sidebar::Search, w, c));
+    routing::on_workspace::<FindInFile>(cx, |v, w, c| v.find_in_file(false, w, c));
+    routing::on_workspace::<ReplaceInFile>(cx, |v, w, c| v.find_in_file(true, w, c));
+    routing::on_workspace::<NewFile>(cx, |v, w, c| v.set_sidebar(Sidebar::New, w, c));
+    // ⌘W closes the Settings window when it is in front, and the active file otherwise.
+    cx.on_action(|_: &CloseFile, cx| match routing::action_target(cx) {
+        Target::Settings(settings) => cx.defer(move |cx| {
+            let _ = settings.update(cx, |_, window, _| window.remove_window());
+        }),
+        Target::Root(handle) => {
+            routing::defer_on_workspace(handle, |v, w, c| v.close_file(false, w, c), cx)
         }
+        Target::Nothing => {}
     });
-    route::<Changes>(cx, window, view.clone(), |v, w, c| v.show_diff(w, c));
-    route::<ToggleTerminal>(cx, window, view.clone(), |v, w, c| v.toggle_terminal(w, c));
-    route::<ZoomIn>(cx, window, view.clone(), |v, w, c| v.zoom(1.0, w, c));
-    route::<ZoomOut>(cx, window, view.clone(), |v, w, c| v.zoom(-1.0, w, c));
-    route::<ToggleChat>(cx, window, view.clone(), |v, _, c| {
+    routing::on_workspace::<Changes>(cx, |v, w, c| v.show_diff(w, c));
+    routing::on_workspace::<ToggleTerminal>(cx, |v, w, c| v.toggle_terminal(w, c));
+    routing::on_workspace::<ZoomIn>(cx, |v, w, c| v.zoom(1.0, w, c));
+    routing::on_workspace::<ZoomOut>(cx, |v, w, c| v.zoom(-1.0, w, c));
+    routing::on_workspace::<ToggleChat>(cx, |v, _, c| {
         v.chat.visible = !v.chat.visible;
         c.notify();
     });
-    route::<SwapPanes>(cx, window, view.clone(), |v, _, c| v.swap_panes(c));
-    route::<FocusChat>(cx, window, view.clone(), |v, w, c| v.focus_chat(w, c));
-    route::<FormatFile>(cx, window, view.clone(), |v, w, c| v.format_document(w, c));
-    route::<References>(cx, window, view.clone(), |v, w, c| {
+    routing::on_workspace::<SwapPanes>(cx, |v, _, c| v.swap_panes(c));
+    routing::on_workspace::<FormatFile>(cx, |v, w, c| v.format_document(w, c));
+    routing::on_workspace::<References>(cx, |v, w, c| {
         v.language_action("textDocument/references", w, c)
     });
-    route::<Symbols>(cx, window, view.clone(), |v, w, c| {
+    routing::on_workspace::<Symbols>(cx, |v, w, c| {
         v.language_action("textDocument/documentSymbol", w, c)
     });
-    route::<NewTask>(cx, window, view.clone(), |v, _, _| {
-        v.chat_command(Command::NewTask)
-    });
-    route::<StopClaude>(cx, window, view.clone(), |v, _, _| {
-        v.chat_command(Command::Stop)
-    });
-    route::<CheckMyWork>(cx, window, view.clone(), |v, _, _| {
-        v.chat_command(Command::CheckMyWork)
-    });
-    route::<ShowProblems>(cx, window, view, |v, _, c| {
+    routing::on_workspace::<ShowProblems>(cx, |v, _, c| {
         v.bottom = Some(BottomTab::Problems);
         c.notify();
     });
@@ -231,6 +199,8 @@ pub struct Workspace {
     last_index: Instant,
     epoch: u64,
     loading: bool,
+    /// What waits for the project to finish opening (`when_loaded`).
+    after_load: Vec<AfterLoad>,
     copy_inflight: bool,
     disk_events: Arc<AtomicBool>,
     source_generation: Arc<AtomicU64>,
@@ -249,7 +219,13 @@ pub struct Workspace {
     commands: commands::CommandsUi,
 }
 
+/// Something the Shell asked of a Workspace whose project is still opening.
+type AfterLoad = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
 impl Workspace {
+    /// The editor of the project at `initial`, or the welcome view without one. The Shell
+    /// that owns the window sets its theme, title and look, and gives the Workspace its
+    /// conversation view (`set_conversation`).
     pub fn new(
         store: Arc<Mutex<Store>>,
         initial: Option<PathBuf>,
@@ -257,8 +233,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         ide::register_language_rules(cx);
-        let appearance = crate::appearance::install(window, cx);
-        window.set_window_title("Tandem");
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files · ⇧⌘E"));
         let subscription = cx.subscribe_in(
             &query,
@@ -288,6 +262,15 @@ impl Workspace {
         let look = LookUi::load(&store.lock().unwrap(), installed);
         let look_controls =
             settings_look::LookControls::new(&look.prefs, &look.installed, window, cx);
+        // A change to the look, the pane layout or the editor settings made in one Workspace
+        // holds in every Workspace.
+        let shared = [
+            cx.observe_global_in::<SharedLook>(window, |this, window, cx| {
+                this.adopt_look(window, cx)
+            }),
+            cx.observe_global::<SharedPanes>(|this, cx| this.adopt_panes(cx)),
+            cx.observe_global::<EditorPrefsVersion>(|this, _| this.forget_editor_prefs()),
+        ];
         let mut view = Self {
             chat: ChatUi::new(window, cx),
             settings: SettingsUi::default(),
@@ -320,11 +303,12 @@ impl Workspace {
             last_index: Instant::now(),
             epoch: 0,
             loading: false,
+            after_load: Vec::new(),
             copy_inflight: false,
             disk_events: Arc::new(AtomicBool::new(false)),
             source_generation: Arc::new(AtomicU64::new(0)),
             _watcher: None,
-            _subscriptions: vec![appearance, subscription],
+            _subscriptions: [subscription].into_iter().chain(shared).collect(),
             terminal: None,
             bottom: None,
             diff: None,
@@ -369,7 +353,32 @@ impl Workspace {
         view
     }
 
-    fn message(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+    /// Runs `then` once the project has opened, or now when it is not opening. What the
+    /// Shell asks of a Workspace it has just created waits for the project's files and tabs.
+    pub(crate) fn when_loaded(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loading {
+            self.after_load.push(Box::new(then));
+        } else {
+            then(self, window, cx);
+        }
+    }
+
+    /// Runs what waited for the project to open (`when_loaded`).
+    fn run_after_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        for then in std::mem::take(&mut self.after_load) {
+            then(self, window, cx);
+        }
+    }
+
+    pub(crate) fn message(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         self.status = text.into();
         self.error = error;
         cx.notify();
@@ -427,15 +436,9 @@ impl Workspace {
         }
         Ok(())
     }
+    /// Saves the drafts and the layout before the window closes. Refuses, with the reason in
+    /// the status bar, while a file operation runs.
     pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.chat_turn_running() {
-            self.message(
-                "Claude is still working. Stop it (⌘.) before closing.",
-                true,
-                cx,
-            );
-            return false;
-        }
         if self.tabs.iter().any(|t| t.saving) || self.loading || self.copy_inflight {
             self.message(
                 "Wait for the current file operation before closing.",
@@ -490,38 +493,12 @@ impl Workspace {
         .detach();
     }
 
-    fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_inflight {
-            self.message("Finish the file-copy operation first.", false, cx);
-            return;
-        }
-        let selected = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open project folder".into()),
-        });
-        let weak = cx.entity().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let result = selected.await;
-                let _ = weak.update_in(cx, |view, window, cx| match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            view.open_project(path, window, cx);
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    _ => view.message("Could not open the folder picker.", true, cx),
-                });
-            })
-            .detach();
-    }
-
+    /// Opens the project at `path`, once, when the Workspace is created: the Shell shows
+    /// another project in a Workspace of its own.
     fn open_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat_turn_running() {
+        if self.chat.running_here {
             self.message(
-                "Claude is still working. Stop it (⌘.) before switching projects.",
+                "Claude is still working in this project. Stop it (⌘.) before switching projects.",
                 true,
                 cx,
             );
@@ -586,13 +563,12 @@ impl Workspace {
                             return;
                         }
                         view.stop_language(cx);
+                        view.clear_chat_host(cx);
                         view.tabs.clear(); view.active = None; view.diff = None; view.close_pending = false; view.branch = None;
                         view.terminal = None; view.bottom = None; view._watcher = None;
                         view.project = Some(loaded.project.clone()); view.index = loaded.index; view.show_recent = false;
                         view.dev.reset(loaded.tools, window, cx);
-                        view.start_chat(window, cx);
-                        let name = loaded.project.root.file_name().map(|name| name.to_string_lossy()).unwrap_or_else(|| "Project".into());
-                        window.set_window_title(&format!("{name} — Tandem"));
+                        view.host_conversations(cx);
                         view.expanded.clear(); view.search_hits.clear();
                         view.set_sidebar(Sidebar::Files, window, cx);
                         for document in loaded.documents { view.add_tab(document, window, cx); }
@@ -609,6 +585,7 @@ impl Workspace {
                     }
                 }
             });
+            let _ = weak.update_in(cx, |view, window, cx| view.run_after_load(window, cx));
         }).detach();
     }
 
@@ -665,7 +642,7 @@ impl Workspace {
         self.changed(cx);
         self.sync_language(cx);
     }
-    fn open_file(
+    pub(crate) fn open_file(
         &mut self,
         path: String,
         new: bool,
@@ -1045,6 +1022,7 @@ impl Workspace {
                         view.branch = branch;
                         changed = true;
                     }
+                    view.share_branch(cx);
                     if let Some(index) = index {
                         let files_changed = view.index.files != index.files;
                         changed |= files_changed || view.index.truncated != index.truncated;

@@ -94,6 +94,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS project_tools(root TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS chat_task(id TEXT PRIMARY KEY, root TEXT NOT NULL, updated INTEGER NOT NULL, data TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS chat_task_root_updated ON chat_task(root, updated);
             CREATE TABLE IF NOT EXISTS chat_selection(root TEXT PRIMARY KEY, task_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS chat_item(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS chat_item_task ON chat_item(task_id, id);
@@ -113,6 +114,18 @@ impl Store {
             .connection
             .prepare("SELECT root FROM workspace ORDER BY opened DESC LIMIT 12")?
             .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Every project's latest activity in milliseconds: opened in the editor (`workspace.opened`)
+    /// or a conversation updated (`chat_task.updated`). Newest first, ties by root.
+    pub fn project_activity(&self) -> Result<Vec<(String, i64)>> {
+        Ok(self
+            .connection
+            .prepare(
+                "SELECT root, MAX(at) FROM (SELECT root, opened AS at FROM workspace UNION ALL SELECT root, updated AS at FROM chat_task) GROUP BY root ORDER BY 2 DESC, root",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -185,6 +198,22 @@ impl Store {
     /// Closed drafts not supplied remain available until explicitly saved/discarded.
     pub fn checkpoint(&mut self, workspace: &WorkspaceState, documents: &[Document]) -> Result<()> {
         let transaction = self.connection.transaction()?;
+        // A late checkpoint of this project must not replace a newer one. Other projects count
+        // their own sequences, so only this project's row decides.
+        let stored: Option<u64> = transaction
+            .query_row(
+                "SELECT data FROM workspace WHERE root=?1",
+                [&workspace.root],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|data| serde_json::from_str::<WorkspaceState>(&data).ok())
+            .map(|state| state.sequence);
+        if stored.is_some_and(|sequence| sequence > workspace.sequence) {
+            return Ok(());
+        }
+        // The global key keeps the highest sequence of all projects: a new Workspace starts
+        // its count there, and an older release compares its own writes with it.
         let previous: Option<String> = transaction
             .query_row(
                 "SELECT value FROM settings WHERE key='checkpoint_sequence'",
@@ -192,18 +221,15 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        if previous
+        let previous = previous
             .as_deref()
             .map(str::parse::<u64>)
             .transpose()?
-            .is_some_and(|sequence| sequence > workspace.sequence)
-        {
-            return Ok(());
-        }
+            .unwrap_or(0);
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
         transaction.execute("INSERT INTO workspace(root,data,opened) VALUES(?1,?2,?3) ON CONFLICT(root) DO UPDATE SET data=excluded.data,opened=excluded.opened", params![workspace.root, serde_json::to_string(workspace)?, now])?;
         transaction.execute("INSERT INTO settings(key,value) VALUES('last_project',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&workspace.root])?;
-        transaction.execute("INSERT INTO settings(key,value) VALUES('checkpoint_sequence',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [workspace.sequence.to_string()])?;
+        transaction.execute("INSERT INTO settings(key,value) VALUES('checkpoint_sequence',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [previous.max(workspace.sequence).to_string()])?;
         for document in documents {
             if document.dirty() {
                 transaction.execute("INSERT INTO draft(root,path,data) VALUES(?1,?2,?3) ON CONFLICT(root,path) DO UPDATE SET data=excluded.data", params![workspace.root, document.path, serde_json::to_string(document)?])?;

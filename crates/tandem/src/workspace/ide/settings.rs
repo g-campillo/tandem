@@ -11,6 +11,12 @@ const FORMAT_ON_SAVE_NOTE: &str =
     "⌘S formats the file with its language server first. Save All does not format.";
 const SNIPPETS_NOTE: &str = "VS Code's format: one file per language id, such as rust.json, or all.json for every language.";
 
+/// Counts the saved changes to the editor settings. Each Workspace observes it and reads
+/// the settings from the store again, so a change made in one project holds in all of them.
+pub(crate) struct EditorPrefsVersion(pub u64);
+
+impl Global for EditorPrefsVersion {}
+
 impl Workspace {
     /// The editor settings, read from the store the first time they are needed; damaged
     /// or unreadable settings give the defaults.
@@ -24,14 +30,27 @@ impl Workspace {
         })
     }
 
-    /// Changes the editor settings with `change` and saves them; the change holds for
-    /// this session even when it could not be saved, which the status bar then says.
+    /// Forgets the editor settings read so far, so their next use reads them from the
+    /// store again: a Workspace changed them.
+    pub(in crate::workspace) fn forget_editor_prefs(&mut self) {
+        self.ide.prefs = OnceCell::new();
+    }
+
+    /// Changes the editor settings with `change` and saves them, then tells every
+    /// Workspace to read them again. The change applies to the settings the store holds
+    /// now, so a change made in another Workspace is not lost. It holds for this session
+    /// even when it could not be saved, which the status bar then says.
     fn change_editor_prefs(
         &mut self,
         change: impl FnOnce(&mut EditorPrefs),
         cx: &mut Context<Self>,
     ) {
-        let mut prefs = self.editor_prefs();
+        let stored = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.editor_prefs().ok());
+        let mut prefs = stored.unwrap_or_else(|| self.editor_prefs());
         change(&mut prefs);
         self.ide.prefs = OnceCell::from(prefs);
         let saved = self
@@ -39,12 +58,20 @@ impl Workspace {
             .lock()
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_editor_prefs(&prefs));
-        if let Err(error) = saved {
-            self.message(
+        match saved {
+            // Only saved settings can be read again, so a failure keeps them in this
+            // Workspace alone.
+            Ok(()) => {
+                let version = cx
+                    .try_global::<EditorPrefsVersion>()
+                    .map_or(0, |version| version.0);
+                cx.set_global(EditorPrefsVersion(version.wrapping_add(1)));
+            }
+            Err(error) => self.message(
                 format!("Could not save the editor settings: {error:#}"),
                 true,
                 cx,
-            );
+            ),
         }
         cx.notify();
     }

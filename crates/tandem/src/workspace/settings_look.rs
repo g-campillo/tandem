@@ -1,7 +1,8 @@
 //! Settings → Appearance and Settings → Fonts: the window's opacity and blur, which side
-//! the panes are on, the text and code default fonts, and each area's own font, size and
-//! ligatures. Everything applies at once; a slider's value is saved when it is let go, the
-//! rest by the next `persist_look`.
+//! the panes and the Agents view's sidebar are on, the text and code default fonts, and each
+//! area's own font, size and ligatures. Everything applies at once; a slider's value is saved
+//! when it is let go, the sidebar side when it is picked, the rest by the next
+//! `persist_look`.
 use super::fonts::{FontArea, FontChoice, followed_family};
 use super::look::{
     AreaFieldChange, BlurBackend, FieldChange, FontChange, area_family_entry, area_family_of_entry,
@@ -11,6 +12,7 @@ use super::look::{
 use super::settings::{Choice, menu_field, notice_row, settings_page, switch_field, wide_item};
 use super::*;
 use crate::appearance::palette;
+use crate::shell::SidebarSideGlobal;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
@@ -21,6 +23,7 @@ use gpui_kit::prelude::FluentBuilder;
 use tandem_core::appearance::{
     AppearancePrefs, FontPrefs, family_of_label, font_choices, font_label,
 };
+use tandem_core::windows::SidebarSide;
 
 const DEFAULTS_NOTE: &str = "Fonts apply to every project. Every area below follows one of these until you change it there.";
 const LIGATURES_NOTE: &str = "Draws pairs such as -> and != as one sign in fonts that have them.";
@@ -28,6 +31,7 @@ const OPACITY_NOTE: &str =
     "Fades the whole window, text included, so you can see what is behind it. It stops at 30%.";
 const BLUR_NOTE: &str = "Softens what shows through the window. 0 turns it off.";
 const BLUR_FALLBACK_NOTE: &str = "This Mac does not let Tandem set the blur strength, so Tandem uses the standard macOS blur: any strength above 0 turns it on.";
+const SIDEBAR_NOTE: &str = "The side of the Agents view's list of projects and conversations.";
 const LAYOUT_NOTE: &str = "View → Swap File Tree and Chat does the same. Drag a divider to resize a pane, and double-click it for the default width.";
 
 /// The width of a font list or a slider in a row beside its title.
@@ -341,8 +345,8 @@ impl LookControls {
 }
 
 impl Workspace {
-    /// Settings → Appearance: the window's opacity and background blur, and which side the
-    /// file tree and the chat are on.
+    /// Settings → Appearance: the window's opacity and background blur, which side the file
+    /// tree and the chat are on, and which side the Agents view's sidebar is on.
     pub(super) fn appearance_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let controls = &self.look_controls;
         let (opacity, opacity_value) = (
@@ -376,6 +380,7 @@ impl Workspace {
             ));
         }
         let weak = cx.entity().downgrade();
+        let sidebar_weak = weak.clone();
         let layout = SettingItem::new(
             "Chat on the left, file tree on the right",
             switch_field(
@@ -392,13 +397,64 @@ impl Workspace {
         )
         .description(LAYOUT_NOTE)
         .keywords(["swap", "panes", "side", "file tree", "chat", "layout"]);
+        let sidebar = SettingItem::new(
+            "Agents sidebar",
+            menu_field(
+                "Agents sidebar",
+                vec![
+                    Choice::new(SidebarSide::Left, "Left"),
+                    Choice::new(SidebarSide::Right, "Right"),
+                ],
+                cx.global::<SidebarSideGlobal>().0,
+                move |side, _, cx| {
+                    let _ = sidebar_weak.update(cx, |view, cx| view.set_sidebar_side(side, cx));
+                },
+            ),
+        )
+        .description(SIDEBAR_NOTE)
+        .keywords([
+            "agents",
+            "sidebar",
+            "projects",
+            "conversations",
+            "side",
+            "left",
+            "right",
+            "layout",
+        ]);
         settings_page("Appearance", Lucide::Palette).groups([
             SettingGroup::new()
                 .title("Window")
                 .description("Applies to every project.")
                 .items(window_items),
-            SettingGroup::new().title("Layout").item(layout),
+            SettingGroup::new()
+                .title("Layout")
+                .item(layout)
+                .item(sidebar),
         ])
+    }
+
+    /// Moves the Agents view's sidebar to `side` in every window, and saves it. A failed
+    /// save shows the error.
+    fn set_sidebar_side(&mut self, side: SidebarSide, cx: &mut Context<Self>) {
+        if cx.global::<SidebarSideGlobal>().0 == side {
+            return;
+        }
+        cx.set_global(SidebarSideGlobal(side));
+        let result = self
+            .store
+            .lock()
+            .map_err(|_| anyhow!("Recovery store unavailable"))
+            .and_then(|mut store| store.save_sidebar_side(side));
+        if let Err(error) = result {
+            self.message(
+                format!("Could not save the sidebar side: {error:#}"),
+                true,
+                cx,
+            );
+        }
+        // The Settings window draws this Workspace's settings, so its menu shows the new side.
+        cx.notify();
     }
 
     /// Settings → Fonts: the text and code defaults, then a card for each area with its

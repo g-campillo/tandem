@@ -42,6 +42,8 @@ pub enum Policy {
     Guided,
     Check,
     Takeover,
+    /// Claude does the work in a conversation where Claude builds.
+    Agent,
 }
 
 /// Frames Tandem writes to the helper.
@@ -516,6 +518,23 @@ mod tests {
                 assert_eq!(line["permission_mode"], wire, "{line}");
             }
         }
+    }
+
+    #[test]
+    fn the_agent_policy_is_agent_on_the_wire() {
+        assert_eq!(serde_json::to_value(Policy::Agent).unwrap(), json!("agent"));
+        let turn = Outgoing::Turn {
+            id: 3,
+            turn: Turn {
+                text: "hi".into(),
+                policy: Policy::Agent,
+                model: "default".into(),
+                effort: None,
+                permission_mode: PermissionMode::Ask,
+            },
+        };
+        let line: Value = serde_json::from_slice(&encode(&turn).unwrap()).unwrap();
+        assert_eq!(line["policy"], "agent", "{line}");
     }
 
     fn event(line: &str) -> Event {

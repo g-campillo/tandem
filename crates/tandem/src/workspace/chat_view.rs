@@ -8,13 +8,15 @@ use super::chat_timeline::{
 use super::chat_tools::{claude_header, timeline_row};
 use super::chrome_logic::tooltip;
 use super::commands::shortcut;
+use super::conversation::{ConversationRequest, ConversationView};
 use super::fonts::FaceStyle as _;
 use super::panels::code_note;
 use super::*;
 use crate::appearance::{
     Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, navigation_button,
-    palette, panel_error, path_button, solid_section, truncating_button,
+    palette, panel_error, path_button, solid_section, truncating_button, ui_fonts,
 };
+use crate::conversations::conversations;
 use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
@@ -33,21 +35,33 @@ use tandem_claude::view::{
 };
 use tandem_claude::{ChatState, TakeoverRequest};
 use tandem_core::chat::{
-    ChangeKind, ChatItem, CheckResult, DEFAULT_MODEL, Decision, Finding, Guidance, HelpLevel,
-    ItemKind, Plan, StepKind,
+    Builder, ChangeKind, ChatItem, CheckResult, DEFAULT_MODEL, Decision, Finding, Guidance,
+    HelpLevel, ItemKind, Plan, StepKind,
 };
 
 const NO_PROJECT: &str = "Open a folder to start a task with Claude.";
 const IGNORED_NOT_TRACKED: &str = "Files in ignored folders (like target/ or node_modules/) aren't tracked, so Undo can't restore them.";
+const WHO_BUILDS: &str = "Claude builds: Claude edits the project's files directly. Me: you write the code with Claude's guidance.";
 
 /// A menu item handler that sends `command` to the companion.
 fn on_command(
-    weak: &WeakEntity<Workspace>,
+    weak: &WeakEntity<ConversationView>,
     command: Command,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let weak = weak.clone();
     move |_, _, cx| {
-        let _ = weak.update(cx, |view, _| view.chat_command(command.clone()));
+        let _ = weak.update(cx, |view, _| view.send(command.clone()));
+    }
+}
+
+/// A menu item handler that calls `action` on the conversation view.
+fn on_view(
+    weak: &WeakEntity<ConversationView>,
+    action: impl Fn(&mut ConversationView, &mut Window, &mut Context<ConversationView>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let weak = weak.clone();
+    move |_, window, cx| {
+        let _ = weak.update(cx, |view, cx| action(view, window, cx));
     }
 }
 
@@ -147,7 +161,7 @@ pub(super) fn help_level_menu(
     language: String,
     level: HelpLevel,
     enabled: bool,
-    weak: &WeakEntity<Workspace>,
+    weak: &WeakEntity<ConversationView>,
     cx: &App,
 ) -> AnyElement {
     let button = compact_button(Button::new(id), label, cx)
@@ -183,7 +197,7 @@ fn tab_button(
     icon: Lucide,
     tab: ChatTab,
     shown: ChatTab,
-    cx: &mut Context<Workspace>,
+    cx: &mut Context<ConversationView>,
 ) -> Button {
     navigation_button(
         compact_button(Button::new(id), label, cx).icon(icon),
@@ -206,7 +220,7 @@ fn speaker(name: &'static str, p: Palette, small: Pixels) -> Div {
 /// first line starts.
 const CARD_TEXT_TOP: f32 = 13.;
 
-impl Workspace {
+impl ConversationView {
     /// A Copy button of `size` for `text`, which is the button `key`; after a click it shows
     /// a check mark, with "Copied" on its `side`, for a moment.
     pub(super) fn copy_button(
@@ -218,7 +232,7 @@ impl Workspace {
         side: CopiedSide,
         cx: &Context<Self>,
     ) -> Div {
-        let confirmed = self.chat.copied.shows(&key);
+        let confirmed = self.copied.shows(&key);
         let weak = cx.entity().downgrade();
         copy_control(
             id,
@@ -243,7 +257,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> TextView {
         let id = id.into();
-        let (chat, code) = (&self.look.fonts.chat, &self.look.fonts.chat_code);
+        let fonts = ui_fonts(cx);
+        let (chat, code) = (&fonts.chat, &fonts.chat_code);
         let p = palette(cx.theme().mode);
         let code_font = || {
             StyleRefinement::default()
@@ -294,7 +309,7 @@ impl Workspace {
     ) -> impl Fn(&CodeBlock, &mut Window, &mut App) -> Div + Send + Sync + 'static {
         let view = view.to_string();
         // The block of this view whose Copy button shows that it copied, by its offset.
-        let confirmed = match self.chat.copied.shown() {
+        let confirmed = match self.copied.shown() {
             Some(CopyKey::Block {
                 view: shown,
                 offset,
@@ -303,7 +318,7 @@ impl Workspace {
         };
         let weak = cx.entity().downgrade();
         let p = palette(cx.theme().mode);
-        let line = self.look.fonts.chat_code.line_height();
+        let line = ui_fonts(cx).chat_code.line_height();
         move |block, window, cx| {
             let offset = block.span.map_or(0, |span| span.start);
             let key = CopyKey::Block {
@@ -371,21 +386,21 @@ impl Workspace {
 
     /// The chat's text size, its small print (speaker names, notes, hints: one pixel
     /// less) and its badges (two less); none below 10.
-    fn chat_sizes(&self) -> (Pixels, Pixels, Pixels) {
-        let size = self.look.fonts.chat.size;
+    fn chat_sizes(&self, cx: &App) -> (Pixels, Pixels, Pixels) {
+        let size = ui_fonts(cx).chat.size;
         (px(size), px((size - 1.).max(10.)), px((size - 2.).max(10.)))
     }
 
     /// The height of a line of the transcript: one and a half times the chat's text
     /// size, so a row's dot can be centred on its first line.
-    fn chat_line_height(&self) -> f32 {
-        (self.look.fonts.chat.size * 1.5).round()
+    fn chat_line_height(&self, cx: &App) -> f32 {
+        (ui_fonts(cx).chat.size * 1.5).round()
     }
 
     /// How far down a row its dot sits: centred on its first line, which is `inset`
     /// pixels below the row's top.
-    fn dot_top(&self, inset: f32) -> f32 {
-        inset + (self.chat_line_height() - 8.) / 2.
+    fn dot_top(&self, inset: f32, cx: &App) -> f32 {
+        inset + (self.chat_line_height(cx) - 8.) / 2.
     }
 
     /// The chat panel. While the task has a build card, the Chat and Step tabs under the
@@ -393,21 +408,23 @@ impl Workspace {
     /// stays under both.
     pub(super) fn chat_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let state = self.chat_state();
+        let state = self.state();
         let panel = div()
             .v_flex()
-            .face(&self.look.fonts.chat)
+            .face(&ui_fonts(cx).chat)
             .size_full()
             .min_w_0()
             .min_h_0()
-            .child(self.chat_header(state.as_deref(), cx));
+            .when(self.shows_header(), |panel| {
+                panel.child(self.chat_header(state.as_deref(), cx))
+            });
         match state {
             Some(state) => {
-                // The status bar's branch is how the workspace knows the project is in git.
+                // The project's branch is how the view knows the project is in git.
                 let card = view::build_card(&state, self.branch.is_some());
                 // Without a card there are no tabs, and the chat is its transcript.
                 let tab = if card.is_some() {
-                    self.chat.tab_memory.tab
+                    self.tab_memory.tab
                 } else {
                     ChatTab::Chat
                 };
@@ -427,6 +444,7 @@ impl Workspace {
                     .children(tabs)
                     .children(notice)
                     .child(content)
+                    .children(self.builder_choice(&state, cx))
                     .child(self.chat_composer(&state, bar, window, cx))
             }
             None => panel.child(
@@ -443,7 +461,7 @@ impl Workspace {
 
     fn chat_header(&self, state: Option<&ChatState>, cx: &mut Context<Self>) -> AnyElement {
         let task_menu = state.map(|state| self.task_menu(state, cx));
-        let interface = &self.look.fonts.interface;
+        let interface = &ui_fonts(cx).interface;
         div()
             // Controls, so in the interface font rather than the chat's that the panel sets.
             .face(interface)
@@ -472,7 +490,9 @@ impl Workspace {
                     .small()
                     .accessibility_label("Settings")
                     .tooltip(tooltip("Settings", shortcut("Settings…")))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                    .on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(ConversationRequest::OpenSettings)),
+                    ),
             )
             .into_any_element()
     }
@@ -499,7 +519,7 @@ impl Workspace {
         );
         div()
             // Controls, so in the interface font rather than the chat's that the panel sets.
-            .face(&self.look.fonts.interface)
+            .face(&ui_fonts(cx).interface)
             .h_flex()
             .flex_shrink_0()
             .items_center()
@@ -514,9 +534,9 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The active task's title, with a menu to start a task or switch to another.
+    /// The shown conversation's title, with a menu to start a conversation or show another
+    /// of the project's. Each row says whether Claude works or waits for you there.
     fn task_menu(&self, state: &ChatState, cx: &mut Context<Self>) -> AnyElement {
-        let busy = state.turn.is_some();
         let active = state.task.as_ref().map(|task| task.id.clone());
         let title = state
             .task
@@ -528,17 +548,29 @@ impl Workspace {
                 .as_ref()
                 .map(|task| (task.title.as_str(), task.phase, task.closed)),
         );
-        let tasks: Vec<(String, String, bool)> = state
-            .tasks
-            .iter()
-            .map(|task| {
-                (
-                    task.id.clone(),
-                    task_menu_label(&task.title, task.phase, task.closed),
-                    active.as_deref() == Some(task.id.as_str()),
-                )
-            })
-            .collect();
+        let can_create = self.project.is_some();
+        let tasks: Vec<(String, String, bool)> = {
+            let registry = conversations(cx);
+            let registry = registry.read(cx);
+            self.project
+                .as_ref()
+                .map(|project| registry.summaries(&project.to_string_lossy()))
+                .unwrap_or_default()
+                .iter()
+                .map(|task| {
+                    (
+                        task.id.clone(),
+                        task_menu_label(
+                            &task.title,
+                            task.phase,
+                            task.closed,
+                            registry.activity(&task.id),
+                        ),
+                        active.as_deref() == Some(task.id.as_str()),
+                    )
+                })
+                .collect()
+        };
         let weak = cx.entity().downgrade();
         // The default variant's border and fill and the caret make it read as a button
         // that opens a menu, not as text.
@@ -548,18 +580,25 @@ impl Workspace {
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu
                     .item(
-                        PopupMenuItem::new("New task")
-                            .disabled(busy)
-                            .on_click(on_command(&weak, Command::NewTask)),
+                        PopupMenuItem::new("New conversation")
+                            .disabled(!can_create)
+                            .on_click(on_view(&weak, |_, _, cx| {
+                                cx.emit(ConversationRequest::NewConversation)
+                            })),
                     )
                     .separator();
                 tasks.iter().fold(menu, |menu, (id, label, active)| {
-                    menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(*active)
-                            .disabled(busy)
-                            .on_click(on_command(&weak, Command::SelectTask(id.clone()))),
-                    )
+                    let row = PopupMenuItem::new(label.clone()).checked(*active);
+                    // The shown conversation stays as it is.
+                    let row = if *active {
+                        row
+                    } else {
+                        let id = id.clone();
+                        row.on_click(on_view(&weak, move |_, _, cx| {
+                            cx.emit(ConversationRequest::SelectConversation(id.clone()))
+                        }))
+                    };
+                    menu.item(row)
                 })
             });
         // The menu puts the button in a box as wide as the whole title. This box may
@@ -578,7 +617,7 @@ impl Workspace {
         // card, a taller message box) is laid out with the transcript at its end again. The
         // handle applies this after layout, with the new end. Scrolled up even slightly, the
         // transcript stays where the user left it until they scroll back to the end.
-        let scroll = &self.chat.scroll;
+        let scroll = &self.scroll;
         if super::chat_logic::scrolled_to_bottom(
             f32::from(scroll.offset().y),
             f32::from(scroll.max_offset().y),
@@ -608,14 +647,14 @@ impl Workspace {
             .child(
                 div()
                     .id("chat-transcript")
-                    .track_scroll(&self.chat.scroll)
+                    .track_scroll(&self.scroll)
                     .v_flex()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
                     .vertical_only()
                     .p_3()
-                    .line_height(px(self.chat_line_height()))
+                    .line_height(px(self.chat_line_height(cx)))
                     .children(rows),
             )
             .into_any_element()
@@ -625,7 +664,7 @@ impl Workspace {
     /// Claude's timeline on the left.
     fn you_row(&self, item: &ChatItem, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
+        let (_, small, _) = self.chat_sizes(cx);
         let text = match &item.kind {
             ItemKind::User { text } => text.clone(),
             _ => String::new(),
@@ -658,7 +697,7 @@ impl Workspace {
             return row.into_any_element();
         }
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
+        let (_, small, _) = self.chat_sizes(cx);
         div()
             .v_flex()
             .min_w_0()
@@ -678,11 +717,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
-        let code = &self.look.fonts.chat_code;
+        let (_, small, _) = self.chat_sizes(cx);
+        let code = ui_fonts(cx).chat_code.clone();
         let id = item.id as usize;
         let dot = dot_state(&item.kind, in_running_turn(item, state.turn_started_ms));
-        let card = |content: AnyElement| (content, self.dot_top(CARD_TEXT_TOP), 12.);
+        let card_top = self.dot_top(CARD_TEXT_TOP, cx);
+        let card = |content: AnyElement| (content, card_top, 12.);
         let (content, dot_top, gap) = match &item.kind {
             ItemKind::User { text } | ItemKind::Notice { text } => (
                 div()
@@ -691,18 +731,18 @@ impl Workspace {
                     .text_color(p.secondary_foreground)
                     .child(text.clone())
                     .into_any_element(),
-                self.dot_top(0.),
+                self.dot_top(0., cx),
                 12.,
             ),
             ItemKind::Assistant { text } => (
                 self.chat_markdown(("chat-text", id), view::display_markdown(text), cx)
                     .into_any_element(),
-                self.dot_top(0.),
+                self.dot_top(0., cx),
                 12.,
             ),
             ItemKind::Activity { .. } => (
                 self.tool_content(state, item, nested, cx),
-                self.dot_top(0.),
+                self.dot_top(0., cx),
                 8.,
             ),
             ItemKind::Plan { plan } => card(self.plan_card(state, item.id, plan, cx)),
@@ -725,7 +765,7 @@ impl Workspace {
                         .when(!detail.is_empty(), |d| d.child(div().child(detail.clone())))
                         .when_some(command.clone(), |d, command| {
                             d.child(
-                                code_note(("chat-permission-command", id), command, cx).face(code),
+                                code_note(("chat-permission-command", id), command, cx).face(&code),
                             )
                         })
                         .when(pending, |d| {
@@ -744,9 +784,7 @@ impl Workspace {
                                         .primary()
                                         .on_click(
                                             cx.listener(|this, _, _, _| {
-                                                this.chat_command(Command::Permission {
-                                                    allow: true,
-                                                })
+                                                this.send(Command::Permission { allow: true })
                                             }),
                                         ),
                                     )
@@ -754,9 +792,7 @@ impl Workspace {
                                         compact_button(Button::new(("chat-deny", id)), "Deny", cx)
                                             .icon(IconName::Ban)
                                             .on_click(cx.listener(|this, _, _, _| {
-                                                this.chat_command(Command::Permission {
-                                                    allow: false,
-                                                })
+                                                this.send(Command::Permission { allow: false })
                                             })),
                                     ),
                             )
@@ -781,7 +817,7 @@ impl Workspace {
                         .text_color(p.secondary_foreground)
                         .child("Changed files")
                         .into_any_element(),
-                    self.dot_top(0.),
+                    self.dot_top(0., cx),
                     12.,
                 ),
             },
@@ -804,7 +840,7 @@ impl Workspace {
             "chat-streaming-dot",
             DotState::Working,
             gutter,
-            self.dot_top(0.),
+            self.dot_top(0., cx),
             12.,
             self.chat_markdown("chat-streaming-text", view::display_markdown(&text), cx),
             p,
@@ -821,7 +857,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
+        let (_, small, _) = self.chat_sizes(cx);
         let (label, elapsed) = working.map_or_else(
             || ("Working…".to_owned(), None),
             |working| (working.label.clone(), working.elapsed.clone()),
@@ -839,7 +875,7 @@ impl Workspace {
             "chat-working-dot",
             DotState::Working,
             gutter,
-            self.dot_top(0.),
+            self.dot_top(0., cx),
             4.,
             content,
             p,
@@ -855,8 +891,8 @@ impl Workspace {
     ) -> AnyElement {
         let command = notice.command.clone();
         let can_retry = notice.can_retry;
-        let (size, _, _) = self.chat_sizes();
-        let code = &self.look.fonts.chat_code;
+        let (size, _, _) = self.chat_sizes(cx);
+        let code = &ui_fonts(cx).chat_code;
         solid_section(div(), cx)
             .v_flex()
             .flex_shrink_0()
@@ -886,9 +922,7 @@ impl Workspace {
                     compact_button(Button::new("chat-reconnect"), "Reconnect", cx)
                         .icon(IconName::RefreshCw)
                         .disabled(busy)
-                        .on_click(
-                            cx.listener(|this, _, _, _| this.chat_command(Command::Reconnect)),
-                        ),
+                        .on_click(cx.listener(|this, _, _, _| this.send(Command::Reconnect))),
                 )
             })
             .into_any_element()
@@ -939,9 +973,7 @@ impl Workspace {
                             .icon(Lucide::Pencil)
                             .primary()
                             .on_click(
-                                cx.listener(|this, _, _, _| {
-                                    this.chat_command(Command::ChooseGuided)
-                                }),
+                                cx.listener(|this, _, _, _| this.send(Command::ChooseGuided)),
                             ),
                         )
                         .child(
@@ -951,11 +983,9 @@ impl Workspace {
                                 cx,
                             )
                             .icon(IconName::Bot)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.begin_takeover(TakeoverRequest::Rest, window, cx)
-                                },
-                            )),
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ConversationRequest::BeginTakeover(TakeoverRequest::Rest))
+                            })),
                         ),
                 )
             })
@@ -970,7 +1000,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
+        let (_, small, _) = self.chat_sizes(cx);
         let can_act = card.can_act;
         let rows: Vec<AnyElement> = card
             .rows
@@ -994,7 +1024,7 @@ impl Workspace {
                 IconName::Undo2
             })
             .disabled(!can_act)
-            .on_click(cx.listener(move |this, _, _, _| this.chat_command(command.clone())))
+            .on_click(cx.listener(move |this, _, _, _| this.send(command.clone())))
         };
         let footer = (card.undecided > 0).then(|| {
             div()
@@ -1040,7 +1070,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, badge_size) = self.chat_sizes();
+        let (_, small, badge_size) = self.chat_sizes(cx);
         let id = |part: &str| SharedString::from(format!("chat-change-{item_id}-{index}-{part}"));
         let (badge, colour, surface) = match row.kind {
             ChangeKind::Created => ("Created", p.success, p.success_surface),
@@ -1066,8 +1096,11 @@ impl Workspace {
                     path_button(Button::new(id("open")), row.path.clone(), cx)
                         .ghost()
                         .disabled(!can_act)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_file(open.clone(), false, None, window, cx)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ConversationRequest::OpenFile {
+                                path: open.clone(),
+                                line: None,
+                            })
                         })),
                 )
                 .into_any_element()
@@ -1092,9 +1125,7 @@ impl Workspace {
                         compact_button(Button::new(id("keep")), "Keep", cx)
                             .icon(IconName::Check)
                             .disabled(!can_act)
-                            .on_click(
-                                cx.listener(move |this, _, _, _| this.chat_command(keep.clone())),
-                            ),
+                            .on_click(cx.listener(move |this, _, _, _| this.send(keep.clone()))),
                     )
                     .child(
                         compact_button(Button::new(id("undo")), "Undo", cx)
@@ -1103,9 +1134,7 @@ impl Workspace {
                             .when(!row.undoable, |button| {
                                 button.tooltip("Too large to restore")
                             })
-                            .on_click(
-                                cx.listener(move |this, _, _, _| this.chat_command(undo.clone())),
-                            ),
+                            .on_click(cx.listener(move |this, _, _, _| this.send(undo.clone()))),
                     )
                     .into_any_element()
             }
@@ -1191,7 +1220,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
+        let (_, small, _) = self.chat_sizes(cx);
         let label = finding_label(finding);
         let head = match finding.path.clone() {
             Some(path) => {
@@ -1204,8 +1233,11 @@ impl Workspace {
                     cx,
                 )
                 .ghost()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_file(path.clone(), false, line, window, cx)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ConversationRequest::OpenFile {
+                        path: path.clone(),
+                        line,
+                    })
                 }))
                 .into_any_element()
             }
@@ -1282,7 +1314,7 @@ impl Workspace {
                 .icon(IconName::Check)
                 .primary()
                 .disabled(!bar.can_act)
-                .on_click(cx.listener(|this, _, _, _| this.chat_command(Command::CheckMyWork)))
+                .on_click(cx.listener(|this, _, _, _| this.send(Command::CheckMyWork)))
         });
         solid_section(div(), cx)
             .h_flex()
@@ -1336,7 +1368,7 @@ impl Workspace {
             .child(
                 div()
                     .id(("chat-step-body", index))
-                    .track_scroll(&self.chat.step_scroll)
+                    .track_scroll(&self.step_scroll)
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
@@ -1353,9 +1385,7 @@ impl Workspace {
                         d.child(
                             compact_button(Button::new(("chat-step-open", index)), "Open file", cx)
                                 .icon(Lucide::FileCode)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_step_file(window, cx)
-                                })),
+                                .on_click(cx.listener(|this, _, _, cx| this.open_step_file(cx))),
                         )
                     })
                     .child(
@@ -1367,16 +1397,14 @@ impl Workspace {
                         .icon(IconName::Check)
                         .primary()
                         .disabled(!can_act)
-                        .on_click(
-                            cx.listener(|this, _, _, _| this.chat_command(Command::CheckMyWork)),
-                        ),
+                        .on_click(cx.listener(|this, _, _, _| this.send(Command::CheckMyWork))),
                     )
                     .child(
                         compact_button(Button::new(("chat-step-do-it", index)), "Do it for me", cx)
                             .icon(Lucide::Play)
                             .disabled(!can_act)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.begin_takeover(TakeoverRequest::Step, window, cx)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ConversationRequest::BeginTakeover(TakeoverRequest::Step))
                             })),
                     )
                     .child(
@@ -1387,8 +1415,8 @@ impl Workspace {
                         )
                         .icon(Lucide::ListChecks)
                         .disabled(!can_act)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.begin_takeover(TakeoverRequest::Rest, window, cx)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(ConversationRequest::BeginTakeover(TakeoverRequest::Rest))
                         })),
                     ),
             )
@@ -1402,8 +1430,8 @@ impl Workspace {
         let index = card.index;
         let blocks = view::step_blocks(guidance, &card.language);
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
-        let code = &self.look.fonts.chat_code;
+        let (_, small, _) = self.chat_sizes(cx);
+        let code = &ui_fonts(cx).chat_code;
         let unmatched = (!blocks.unmatched.is_empty()).then(|| {
             // The part's name on its own line, its explanation under it.
             let rows = blocks.unmatched.iter().map(|item| {
@@ -1473,7 +1501,7 @@ impl Workspace {
     /// commands.
     fn step_block(&self, index: usize, block: &StepBlock, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
+        let (_, small, _) = self.chat_sizes(cx);
         let code = self.code_view(index, block, cx);
         let hint = (!block.parts.is_empty()).then(|| {
             div()
@@ -1525,7 +1553,7 @@ impl Workspace {
                         )
                         .icon(IconName::SquareTerminal)
                         .on_click(
-                            cx.listener(|this, _, window, cx| this.show_terminal(window, cx)),
+                            cx.listener(|_, _, _, cx| cx.emit(ConversationRequest::ShowTerminal)),
                         ),
                     ),
             ),
@@ -1537,7 +1565,7 @@ impl Workspace {
     /// Claude is preparing it or a button to ask for it.
     fn unguided_view(&self, card: &StepCard, cx: &mut Context<Self>) -> Div {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
+        let (_, small, _) = self.chat_sizes(cx);
         div()
             .v_flex()
             .min_w_0()
@@ -1561,7 +1589,7 @@ impl Workspace {
                 )
                 .icon(Lucide::Sparkles)
                 .disabled(!card.can_act)
-                .on_click(cx.listener(|this, _, _, _| this.chat_command(Command::GuideStep)))
+                .on_click(cx.listener(|this, _, _, _| this.send(Command::GuideStep)))
                 .into_any_element()
             })
     }
@@ -1569,7 +1597,7 @@ impl Workspace {
     /// Every step is finished: Claude checks the "done when" criteria.
     fn final_card(&self, can_act: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
+        let (_, small, _) = self.chat_sizes(cx);
         solid_section(div().id("chat-final-card"), cx)
             .v_flex()
             .min_w_0()
@@ -1602,18 +1630,14 @@ impl Workspace {
                             .icon(IconName::Check)
                             .primary()
                             .disabled(!can_act)
-                            .on_click(
-                                cx.listener(|this, _, _, _| {
-                                    this.chat_command(Command::CheckMyWork)
-                                }),
-                            ),
+                            .on_click(cx.listener(|this, _, _, _| this.send(Command::CheckMyWork))),
                     )
                     .child(
                         compact_button(Button::new("chat-fix-it"), "Fix it for me", cx)
                             .icon(Lucide::Wrench)
                             .disabled(!can_act)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.begin_takeover(TakeoverRequest::Rest, window, cx)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ConversationRequest::BeginTakeover(TakeoverRequest::Rest))
                             })),
                     ),
             )
@@ -1625,26 +1649,23 @@ impl Workspace {
     /// timeline with a green dot, like the cards in the transcript.
     fn done_card(&self, card: DoneCard, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let (_, small, _) = self.chat_sizes();
-        let commit =
-            |id: &'static str, label: &'static str, push: bool, tip: &'static str| {
-                compact_button(Button::new(id), label, cx)
-                    .icon(if push {
-                        Lucide::Upload
-                    } else {
-                        Lucide::GitCommitHorizontal
-                    })
-                    .tooltip(tip)
-                    .disabled(!card.can_act)
-                    .on_click(cx.listener(move |this, _, _, _| {
-                        this.chat_command(Command::CommitWork { push })
-                    }))
-            };
+        let (_, small, _) = self.chat_sizes(cx);
+        let commit = |id: &'static str, label: &'static str, push: bool, tip: &'static str| {
+            compact_button(Button::new(id), label, cx)
+                .icon(if push {
+                    Lucide::Upload
+                } else {
+                    Lucide::GitCommitHorizontal
+                })
+                .tooltip(tip)
+                .disabled(!card.can_act)
+                .on_click(cx.listener(move |this, _, _, _| this.send(Command::CommitWork { push })))
+        };
         let close = compact_button(Button::new("chat-close-task"), "Close task", cx)
             .icon(Lucide::CircleCheckBig)
             .tooltip("Mark the task closed. Its chat stays open.")
             .disabled(!card.can_close)
-            .on_click(cx.listener(|this, _, _, _| this.chat_command(Command::CloseTask)));
+            .on_click(cx.listener(|this, _, _, _| this.send(Command::CloseTask)));
         let buttons = div()
             .h_flex()
             .flex_wrap()
@@ -1696,7 +1717,7 @@ impl Workspace {
             "chat-done-dot",
             DotState::Done,
             Gutter::default(),
-            self.dot_top(CARD_TEXT_TOP),
+            self.dot_top(CARD_TEXT_TOP, cx),
             0.,
             content,
             p,
@@ -1716,11 +1737,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let draft_is_empty = self.chat.composer.read(cx).value().trim().is_empty();
+        let draft_is_empty = self.composer.read(cx).value().trim().is_empty();
         let mode = view::composer_mode(state, draft_is_empty);
         let weak = cx.entity().downgrade();
         let efforts = view::effort_choices(state);
-        let focused = self.chat.composer.focus_handle(cx).is_focused(window);
+        let focused = self.composer.focus_handle(cx).is_focused(window);
         // The box draws the field's border, fill and focus ring, so the button sits inside
         // them, beside the message at its bottom right: the box is one line tall while the
         // message is, and grows with it up to eight lines.
@@ -1736,18 +1757,16 @@ impl Workspace {
             // A click anywhere in the box, such as beside the button, goes to the message.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.chat.composer.focus_handle(cx).focus(window, cx)
-                }),
+                cx.listener(|this, _, window, cx| this.composer.focus_handle(cx).focus(window, cx)),
             )
             .child(
                 // The field fills its frame, so a column of its own gives it the width
                 // left of the button.
                 div().v_flex().flex_1().min_w_0().child(
-                    Textarea::new(&self.chat.composer)
+                    Textarea::new(&self.composer)
                         .appearance(false)
                         .aria_label("Message Claude")
-                        .face(&self.look.fonts.chat),
+                        .face(&ui_fonts(cx).chat),
                 ),
             )
             .child(
@@ -1792,13 +1811,14 @@ impl Workspace {
                         state,
                         &weak,
                     ))
+                    .child(builder_menu(state, &weak, cx))
                     .child(
                         // Pushed to the right, and onto a row of its own when narrow.
                         div()
                             .h_flex()
                             .items_center()
                             .ml_auto()
-                            .child(self.chat.rings.clone()),
+                            .child(self.rings.clone()),
                     ),
             )
             .into_any_element()
@@ -1819,7 +1839,7 @@ impl Workspace {
                 .small()
                 .accessibility_label("Stop")
                 .tooltip(tooltip("Stop Claude", shortcut("Stop Claude")))
-                .on_click(cx.listener(|this, _, _, _| this.chat_command(Command::Stop))),
+                .on_click(cx.listener(|this, _, _, _| this.send(Command::Stop))),
             ComposerMode::Stopping => Button::new("chat-stopping")
                 .icon(Spinner::new())
                 .small()
@@ -1839,7 +1859,7 @@ impl Workspace {
 }
 
 /// The model picker: Default plus every model Claude Code offers.
-fn model_menu(state: &ChatState, weak: &WeakEntity<Workspace>, cx: &App) -> AnyElement {
+fn model_menu(state: &ChatState, weak: &WeakEntity<ConversationView>, cx: &App) -> AnyElement {
     let selected = state.prefs.model.clone();
     // "Default" already stands for the listed default model.
     let choices: Vec<(String, String)> =
@@ -1868,11 +1888,43 @@ fn model_menu(state: &ChatState, weak: &WeakEntity<Workspace>, cx: &App) -> AnyE
         .into_any_element()
 }
 
+/// The Who builds picker: Claude, who edits the project's files directly, or Me, the guided
+/// flow.
+fn builder_menu(state: &ChatState, weak: &WeakEntity<ConversationView>, cx: &App) -> AnyElement {
+    let builder = state
+        .task
+        .as_ref()
+        .map_or(state.prefs.last_builder, |task| task.builder);
+    let icon = match builder {
+        Builder::Claude => Lucide::Bot,
+        Builder::Me => Lucide::Hammer,
+    };
+    let weak = weak.clone();
+    compact_button(
+        Button::new("chat-builder").icon(icon),
+        format!("Who builds: {}", builder.label()),
+        cx,
+    )
+    .ghost()
+    .accessibility_label("Who builds")
+    .tooltip(WHO_BUILDS)
+    .dropdown_menu(move |menu, _, _| {
+        Builder::ALL.iter().fold(menu, |menu, choice| {
+            menu.item(
+                PopupMenuItem::new(choice.label())
+                    .checked(*choice == builder)
+                    .on_click(on_command(&weak, Command::SetBuilder(*choice))),
+            )
+        })
+    })
+    .into_any_element()
+}
+
 /// The effort picker for the selected model: Default plus each effort level it offers.
 fn effort_menu(
     state: &ChatState,
     efforts: Vec<String>,
-    weak: &WeakEntity<Workspace>,
+    weak: &WeakEntity<ConversationView>,
     cx: &App,
 ) -> AnyElement {
     let selected = state.prefs.effort.clone();
@@ -1904,7 +1956,7 @@ fn effort_menu(
 pub(super) fn permission_menu_with(
     button: impl FnOnce(String) -> Button,
     state: &ChatState,
-    weak: &WeakEntity<Workspace>,
+    weak: &WeakEntity<ConversationView>,
 ) -> AnyElement {
     let picker = view::permission_picker(state);
     let button = button(picker.label.clone()).tooltip(picker.tooltip);

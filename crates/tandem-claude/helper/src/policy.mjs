@@ -1,6 +1,6 @@
-// Tool-permission policy for the four turn kinds: discuss, guided, check and takeover.
-// Claude may change files only during a takeover turn, or in any turn when the permission
-// mode is bypass, and never outside the project folder.
+// Tool-permission policy for the five turn kinds: discuss, guided, check, takeover and agent.
+// Claude may change files during a takeover turn, in an agent turn, or in any turn when the
+// permission mode is bypass, and never outside the project folder.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,9 +9,15 @@ export const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
 
 export const PERMISSION_MODES = new Set(['ask', 'auto', 'bypass']);
 
-/** True when Claude's edit tools may run: during a takeover, and in every turn in bypass. */
+/** The policies whose turns let Claude change files in every permission mode. */
+export const EDITING_POLICIES = new Set(['takeover', 'agent']);
+
+/**
+ * True when Claude's edit tools may run: during a takeover, in an agent turn, and in every
+ * turn in bypass.
+ */
 export function mayEdit(policy, mode) {
-  return policy === 'takeover' || mode === 'bypass';
+  return EDITING_POLICIES.has(policy) || mode === 'bypass';
 }
 
 export const GUIDED_EDIT_MESSAGE =
@@ -20,6 +26,13 @@ export const OUTSIDE_PROJECT_MESSAGE =
   'Tandem only lets Claude change files inside the project folder.';
 
 const TANDEM_TOOL_PREFIX = 'mcp__tandem__';
+
+/** The Tandem tools of the guided flow, which an agent turn may not use. */
+export const GUIDED_TOOLS = new Set(
+  ['propose_plan', 'show_step', 'report_check', 'step_done'].map((name) => TANDEM_TOOL_PREFIX + name),
+);
+export const AGENT_TOOL_MESSAGE =
+  'Claude builds in this conversation, so it has no guided plan or steps. Do the work directly, then say what you changed.';
 
 /** Real path of `target`, following symlinks in the part that exists. */
 function realpathOfPossiblyMissing(target) {
@@ -405,6 +418,9 @@ export function classifyBash(command) {
 export function decide({ policy, mode = 'ask', tool, input, cwd }) {
   const args = input ?? {};
   if (tool.startsWith(TANDEM_TOOL_PREFIX)) {
+    if (policy === 'agent' && GUIDED_TOOLS.has(tool)) {
+      return { decision: 'deny', reason: AGENT_TOOL_MESSAGE };
+    }
     return { decision: 'allow' };
   }
   if (EDIT_TOOLS.has(tool)) {
@@ -424,10 +440,10 @@ export function decide({ policy, mode = 'ask', tool, input, cwd }) {
     }
     // Only ask adds prompts of Tandem's own; any value but auto and bypass counts as ask.
     const relaxed = mode === 'auto' || mode === 'bypass';
-    if (kind === 'build' && (relaxed || policy === 'check' || policy === 'takeover')) {
+    if (kind === 'build' && (relaxed || policy === 'check' || EDITING_POLICIES.has(policy))) {
       return { decision: 'allow' };
     }
-    if (relaxed || policy === 'takeover') {
+    if (relaxed || EDITING_POLICIES.has(policy)) {
       return { decision: 'pass' };
     }
     return { decision: 'ask' };

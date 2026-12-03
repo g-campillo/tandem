@@ -11,9 +11,11 @@ pub mod git;
 pub mod languages;
 pub use languages::ToolKind;
 pub mod layout;
+pub mod sidebar;
 pub mod takeover;
 mod tools;
 pub use tools::*;
+pub mod windows;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};

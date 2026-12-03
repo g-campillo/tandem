@@ -10,7 +10,7 @@ use tandem_core::appearance::{
 
 /// How the blur behind the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BlurBackend {
+pub(crate) enum BlurBackend {
     /// The window server's blur, at the radius the user chose.
     WindowServer,
     /// GPUI's built-in blur, which has one strength: this system has no call for the radius.
@@ -29,6 +29,18 @@ pub(super) struct LookUi {
     pub installed: Vec<String>,
     /// The fonts on screen.
     pub fonts: Fonts,
+}
+
+/// The appearance every Workspace shows: the last one a Workspace changed. A Workspace
+/// publishes its change here, and the others adopt it.
+pub(crate) struct SharedLook(pub AppearancePrefs);
+
+impl Global for SharedLook {}
+
+/// The appearance a Workspace showing `current` takes on when `shared` is published:
+/// `None` when they are equal, so nothing changes.
+fn adopted(current: &AppearancePrefs, shared: &AppearancePrefs) -> Option<AppearancePrefs> {
+    (current != shared).then(|| shared.clone())
 }
 
 impl LookUi {
@@ -54,6 +66,28 @@ pub(super) fn window_background(backend: BlurBackend, blur: u8) -> WindowBackgro
         BlurBackend::BuiltIn if blur > 0 => WindowBackgroundAppearance::Blurred,
         _ => WindowBackgroundAppearance::Transparent,
     }
+}
+
+/// Applies the window opacity and blur of `prefs` to `window`; returns the blur backend
+/// used. `background` remembers the last background set, so it is set only on change.
+pub(crate) fn apply_look_to_window(
+    prefs: &AppearancePrefs,
+    window: &mut Window,
+    background: &mut Option<WindowBackgroundAppearance>,
+) -> BlurBackend {
+    let (opacity, blur) = (prefs.opacity, prefs.blur);
+    native_window::set_content_opacity(window, window_alpha(opacity));
+    let backend = if native_window::set_blur_radius(window, blur_radius(blur)) {
+        BlurBackend::WindowServer
+    } else {
+        BlurBackend::BuiltIn
+    };
+    let next = window_background(backend, blur);
+    if *background != Some(next) {
+        window.set_background_appearance(next);
+        *background = Some(next);
+    }
+    backend
 }
 
 /// The terminal area of `fonts` as the terminal view takes it: its family, size and
@@ -218,8 +252,8 @@ pub(super) fn blur_label(blur: u8) -> String {
 }
 
 impl Workspace {
-    /// Sets the window opacity to the slider's `percent` and applies it. Saving is left to
-    /// `persist_look`.
+    /// Sets the window opacity to the slider's `percent`, applies it and publishes it to the
+    /// other Workspaces. Saving is left to `persist_look`.
     pub(super) fn set_opacity(
         &mut self,
         percent: f32,
@@ -233,10 +267,11 @@ impl Workspace {
         self.look.prefs.opacity = opacity;
         self.apply_window_look(window);
         cx.notify();
+        cx.set_global(SharedLook(self.look.prefs.clone()));
     }
 
-    /// Sets the blur strength to the slider's `strength` and applies it. Saving is left to
-    /// `persist_look`.
+    /// Sets the blur strength to the slider's `strength`, applies it and publishes it to the
+    /// other Workspaces. Saving is left to `persist_look`.
     pub(super) fn set_blur(&mut self, strength: f32, window: &mut Window, cx: &mut Context<Self>) {
         let blur = (strength.round() as u8).min(BLUR_MAX);
         if blur == self.look.prefs.blur {
@@ -245,22 +280,27 @@ impl Workspace {
         self.look.prefs.blur = blur;
         self.apply_window_look(window);
         cx.notify();
+        cx.set_global(SharedLook(self.look.prefs.clone()));
     }
 
     /// Applies the opacity and blur of `self.look.prefs` to the window.
     pub(super) fn apply_window_look(&mut self, window: &mut Window) {
-        let (opacity, blur) = (self.look.prefs.opacity, self.look.prefs.blur);
-        native_window::set_content_opacity(window, window_alpha(opacity));
-        self.look.blur = if native_window::set_blur_radius(window, blur_radius(blur)) {
-            BlurBackend::WindowServer
-        } else {
-            BlurBackend::BuiltIn
+        self.look.blur = apply_look_to_window(&self.look.prefs, window, &mut self.look.background);
+    }
+
+    /// Takes on the appearance another Workspace published: the window, the fonts and the
+    /// font lists of Settings follow it. The Workspace that made the change saves it, so
+    /// this one does not save it again.
+    pub(super) fn adopt_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prefs) = adopted(&self.look.prefs, &cx.global::<SharedLook>().0) else {
+            return;
         };
-        let background = window_background(self.look.blur, blur);
-        if self.look.background != Some(background) {
-            window.set_background_appearance(background);
-            self.look.background = Some(background);
-        }
+        self.look.saved = prefs.clone();
+        self.look.prefs = prefs;
+        self.apply_window_look(window);
+        self.apply_fonts(cx);
+        self.look_controls
+            .sync(&self.look.prefs, &self.look.installed, window, cx);
     }
 
     /// Resolves the saved fonts against the installed families and puts them on screen.
@@ -278,8 +318,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Applies a font change made in Settings or with ⌘= and ⌘−, and moves Settings'
-    /// controls to it. Saving is left to `persist_look`.
+    /// Applies a font change made in Settings or with ⌘= and ⌘−, moves Settings' controls
+    /// to it and publishes it to the other Workspaces. Saving is left to `persist_look`.
     pub(super) fn change_font(
         &mut self,
         change: FontChange,
@@ -294,6 +334,7 @@ impl Workspace {
         self.apply_fonts(cx);
         self.look_controls
             .sync(&self.look.prefs, &self.look.installed, window, cx);
+        cx.set_global(SharedLook(self.look.prefs.clone()));
     }
 
     /// The terminal's font as the terminal view takes it.
@@ -326,7 +367,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        AreaFieldChange, BlurBackend, FieldChange, FontChange, area_family_entry,
+        AreaFieldChange, BlurBackend, FieldChange, FontChange, adopted, area_family_entry,
         area_family_of_entry, area_ligature_choices, area_size_choices, blur_label, default_entry,
         default_size_choices, font_size_label, opacity_label, terminal_font, window_background,
         with_font_change, zoom_change,
@@ -620,6 +661,27 @@ mod tests {
                 WindowBackgroundAppearance::Transparent
             );
         }
+    }
+
+    #[test]
+    fn a_shared_look_equal_to_the_one_on_screen_is_not_adopted() {
+        let mut prefs = AppearancePrefs {
+            opacity: 70,
+            ..AppearancePrefs::default()
+        };
+        prefs.fonts.editor.size = Some(15.);
+        assert_eq!(adopted(&prefs, &prefs.clone()), None);
+    }
+
+    #[test]
+    fn a_shared_look_that_differs_is_adopted_whole() {
+        let current = AppearancePrefs::default();
+        let mut shared = current.clone();
+        shared.opacity = 60;
+        shared.blur = 0;
+        shared.fonts.terminal.size = Some(16.);
+        assert_eq!(adopted(&current, &shared), Some(shared.clone()));
+        assert_eq!(adopted(&shared, &current), Some(current));
     }
 
     #[test]

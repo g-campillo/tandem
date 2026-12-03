@@ -1,9 +1,10 @@
 //! Code in the chat panel: syntax colours from the editor's highlight theme, and the
 //! explanation of the part of a step's code under the pointer.
 use super::chat_logic::hover_after;
+use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::*;
-use crate::appearance::{palette, panel_code};
+use crate::appearance::{palette, panel_code, ui_fonts};
 use crate::scrolling::side_scroll;
 use gpui_kit::component::highlighter::{
     GrammarConfig, HighlightTheme, LanguageRegistry, SyntaxHighlighter,
@@ -244,7 +245,7 @@ fn cached_syntax_runs(
     })
 }
 
-impl Workspace {
+impl ConversationView {
     /// One code block of the step card.
     pub(super) fn code_view(
         &self,
@@ -266,7 +267,6 @@ impl Workspace {
             Vec::new()
         };
         let hovered = self
-            .chat
             .hover
             .as_ref()
             .filter(|hover| hover.step == step && hover.block == block.kind)
@@ -275,7 +275,7 @@ impl Workspace {
         let painted = painted_runs(&runs, &marked, p.secondary_foreground, hovered, p.selected);
         let id = step * 4 + block.kind as usize;
         let kind = block.kind;
-        let face = self.look.fonts.chat_code.clone();
+        let face = ui_fonts(cx).chat_code.clone();
         let mut code = InteractiveText::new(
             ("chat-code-text", id),
             StyledText::new(text).with_highlights(painted),
@@ -285,8 +285,8 @@ impl Workspace {
             let weak = cx.entity().downgrade();
             code = code.on_hover(move |index, event, _, cx| {
                 let part = index.and_then(|index| view::part_at(&parts, index));
-                let _ = weak.update(cx, |workspace, cx| {
-                    workspace.code_hovered(step, kind, part, event.position, cx)
+                let _ = weak.update(cx, |view, cx| {
+                    view.code_hovered(step, kind, part, event.position, cx)
                 });
             });
         }
@@ -334,14 +334,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(next) = hover_after(
-            self.chat.hover.as_ref(),
+            self.hover.as_ref(),
             step,
             block,
             part,
             f32::from(position.x),
             f32::from(position.y),
         ) {
-            self.chat.hover = next;
+            self.hover = next;
             cx.notify();
         }
     }
@@ -354,7 +354,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let hover = self
-            .chat
             .hover
             .as_ref()
             .filter(|hover| hover.step == card.index)?;
@@ -367,7 +366,8 @@ impl Workspace {
             .parts
             .get(hover.part)?;
         let (explanation, code) = view::inline_code(&part.explanation);
-        let (chat, face) = (&self.look.fonts.chat, &self.look.fonts.chat_code);
+        let fonts = ui_fonts(cx);
+        let (chat, face) = (&fonts.chat, &fonts.chat_code);
         let p = palette(cx.theme().mode);
         let code_style = HighlightStyle {
             background_color: Some(p.hover()),

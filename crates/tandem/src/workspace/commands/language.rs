@@ -65,14 +65,14 @@ pub(super) fn code_specs() -> Vec<CommandSpec> {
 }
 
 /// Routes the language commands to the workspace.
-pub(super) fn install(cx: &mut App, window: AnyWindowHandle, view: &WeakEntity<Workspace>) {
-    route::<InsertSnippet>(cx, window, view, |v, w, c| v.insert_snippet(w, c));
-    route::<TriggerParameterHints>(cx, window, view, |v, w, c| v.trigger_signature_help(w, c));
-    route::<RenameSymbol>(cx, window, view, |v, w, c| v.rename_symbol(w, c));
-    route::<OrganizeImports>(cx, window, view, |v, w, c| v.organize_imports(w, c));
-    route::<ShowOutline>(cx, window, view, |v, w, c| v.show_outline(w, c));
-    route::<GoToSymbolInWorkspace>(cx, window, view, |v, w, c| v.open_center("#", w, c));
-    route::<GoToTypeDefinition>(cx, window, view, |v, w, c| {
+pub(super) fn install(cx: &mut App) {
+    routing::on_workspace::<InsertSnippet>(cx, |v, w, c| v.insert_snippet(w, c));
+    routing::on_workspace::<TriggerParameterHints>(cx, |v, w, c| v.trigger_signature_help(w, c));
+    routing::on_workspace::<RenameSymbol>(cx, |v, w, c| v.rename_symbol(w, c));
+    routing::on_workspace::<OrganizeImports>(cx, |v, w, c| v.organize_imports(w, c));
+    routing::on_workspace::<ShowOutline>(cx, |v, w, c| v.show_outline(w, c));
+    routing::on_workspace::<GoToSymbolInWorkspace>(cx, |v, w, c| v.open_center("#", w, c));
+    routing::on_workspace::<GoToTypeDefinition>(cx, |v, w, c| {
         v.go_to_locations(
             "textDocument/typeDefinition",
             "typeDefinitionProvider",
@@ -81,7 +81,7 @@ pub(super) fn install(cx: &mut App, window: AnyWindowHandle, view: &WeakEntity<W
             c,
         )
     });
-    route::<GoToImplementation>(cx, window, view, |v, w, c| {
+    routing::on_workspace::<GoToImplementation>(cx, |v, w, c| {
         v.go_to_locations(
             "textDocument/implementation",
             "implementationProvider",
@@ -90,10 +90,10 @@ pub(super) fn install(cx: &mut App, window: AnyWindowHandle, view: &WeakEntity<W
             c,
         )
     });
-    route::<ShowCallHierarchy>(cx, window, view, |v, w, c| {
+    routing::on_workspace::<ShowCallHierarchy>(cx, |v, w, c| {
         v.show_call_hierarchy(CallDirection::Incoming, w, c)
     });
-    route::<ShowOutgoingCalls>(cx, window, view, |v, w, c| {
+    routing::on_workspace::<ShowOutgoingCalls>(cx, |v, w, c| {
         v.show_call_hierarchy(CallDirection::Outgoing, w, c)
     });
 }

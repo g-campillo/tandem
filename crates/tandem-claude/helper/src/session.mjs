@@ -1,10 +1,11 @@
 // One long-lived Claude Agent SDK session per task. Turns are pushed into a streaming input
-// queue so the same session serves discuss, guided, check and takeover turns.
+// queue so the same session serves discuss, guided, check, takeover and agent turns.
 
 import { checkAccount, checkInit } from './auth.mjs';
 import { activityFor, toolDetail, toolOutput } from './activity.mjs';
 import { scrubEnv } from './env.mjs';
 import {
+  EDITING_POLICIES,
   EDIT_TOOLS,
   GUIDED_EDIT_MESSAGE,
   OUTSIDE_PROJECT_MESSAGE,
@@ -25,7 +26,7 @@ import {
   percentOf,
 } from './usage.mjs';
 
-const POLICIES = new Set(['discuss', 'guided', 'check', 'takeover']);
+const POLICIES = new Set(['discuss', 'guided', 'check', 'takeover', 'agent']);
 const HOOK_FAILURE_MESSAGE = 'Tandem could not check this action.';
 const DECLINED_MESSAGE = 'The user declined this in Tandem.';
 const STOPPED_MESSAGE = 'Claude Code stopped.';
@@ -121,7 +122,7 @@ function sdkMode(mode, policy) {
   if (mode === 'auto') {
     return 'auto';
   }
-  return policy === 'takeover' ? 'acceptEdits' : 'default';
+  return EDITING_POLICIES.has(policy) ? 'acceptEdits' : 'default';
 }
 
 export function createSession({ sdk, emit, askHost, open: openFrame, env }) {

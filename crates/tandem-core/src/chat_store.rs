@@ -88,17 +88,18 @@ impl Store {
             .prepare("SELECT data FROM chat_task WHERE root=?1 ORDER BY updated DESC,rowid DESC")?
             .query_map([project], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.iter()
-            .map(|data| {
-                let task: ChatTask = decode(data, "Chat task is damaged")?;
-                Ok(TaskSummary {
-                    id: task.id,
-                    title: task.title,
-                    phase: task.phase,
-                    updated_at_ms: task.updated_at_ms,
-                    closed: task.closed,
-                })
-            })
+        rows.iter().map(|data| task_summary(data)).collect()
+    }
+
+    /// Every project's tasks with their project roots, most recently updated first.
+    pub fn all_chat_tasks(&self) -> Result<Vec<(String, TaskSummary)>> {
+        let rows = self
+            .connection
+            .prepare("SELECT root,data FROM chat_task ORDER BY updated DESC,rowid DESC")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(root, data)| Ok((root, task_summary(&data)?)))
             .collect()
     }
 
@@ -257,6 +258,17 @@ impl Store {
 
 fn decode<T: DeserializeOwned>(data: &str, damaged: &'static str) -> Result<T> {
     serde_json::from_str(data).context(damaged)
+}
+
+fn task_summary(data: &str) -> Result<TaskSummary> {
+    let task: ChatTask = decode(data, "Chat task is damaged")?;
+    Ok(TaskSummary {
+        id: task.id,
+        title: task.title,
+        phase: task.phase,
+        updated_at_ms: task.updated_at_ms,
+        closed: task.closed,
+    })
 }
 
 fn chat_task_root(connection: &Connection, id: &str) -> Result<Option<String>> {

@@ -1,13 +1,16 @@
 mod appearance;
+mod conversations;
 mod native_window;
+mod routing;
 mod scrolling;
+mod shell;
 mod workspace;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tandem_core::Store;
+use tandem_core::{Project, Store};
 use workspace::*;
 
 fn main() -> Result<()> {
@@ -48,14 +51,47 @@ fn main() -> Result<()> {
             }
         }
     }
+    // The folder argument opens as a project, by its canonical path.
+    let folder = match project.map(|path| Project::open(&path)).transpose() {
+        Ok(project) => project.map(|project| project.key().to_owned()),
+        Err(error) => {
+            eprintln!("Cannot open project: {error:#}");
+            std::process::exit(1);
+        }
+    };
     let store = Arc::new(Mutex::new(Store::open(&state_dir)?));
-    if project.is_none() && restore {
-        project = store.lock().unwrap().last_project()?.map(PathBuf::from);
-    }
+    // The windows open at the last quit. Damaged saved windows count as none.
+    let windows = {
+        let store = store.lock().unwrap();
+        routing::launch_windows(
+            store.open_windows().unwrap_or_default(),
+            folder,
+            !restore,
+            store.last_project().unwrap_or_default(),
+            |root| Path::new(root).is_dir(),
+        )
+    };
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            conversations::install(
+                store.clone(),
+                std::env::var_os("TANDEM_CLAUDE_OFFLINE").is_some_and(|value| value == "1"),
+                cx,
+            );
+            routing::install(store.clone(), cx);
+            // Every Workspace starts from the saved look, layout and editor settings, and
+            // adopts what another Workspace changes.
+            {
+                let store = store.lock().unwrap();
+                cx.set_global(SharedLook(store.appearance_prefs().unwrap_or_default()));
+                cx.set_global(SharedPanes(store.pane_layout().unwrap_or_default()));
+                cx.set_global(shell::SidebarSideGlobal(
+                    store.sidebar_side().unwrap_or_default(),
+                ));
+            }
+            cx.set_global(EditorPrefsVersion(0));
             cx.bind_keys([
                 KeyBinding::new("cmd-,", Settings, None),
                 KeyBinding::new("cmd-o", OpenProject, None),
@@ -100,6 +136,8 @@ fn main() -> Result<()> {
                 ]),
                 Menu::new("File").items([
                     MenuItem::action("Open Folder…", OpenProject),
+                    MenuItem::action("New Window", routing::NewWindow),
+                    MenuItem::action("Open Folder in New Window…", routing::OpenFolderInNewWindow),
                     MenuItem::action("Recent Projects", ShowRecent),
                     MenuItem::action("New File", NewFile),
                     MenuItem::action("Save", Save),
@@ -134,75 +172,108 @@ fn main() -> Result<()> {
                 ]),
                 Menu::new("Chat").items([
                     MenuItem::action("Focus Chat", FocusChat),
-                    MenuItem::action("New Task", NewTask),
+                    MenuItem::action("New Conversation", NewTask),
                     MenuItem::action("Stop Claude", StopClaude),
                     MenuItem::action("Check My Work", CheckMyWork),
                 ]),
             ]));
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    shut_down_and_quit(cx);
                 }
             })
             .detach();
-            let handle = gpui_kit::open_window(
-                WindowOptions {
-                    // The workspace sets the blur behind this transparent window.
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    window_min_size: Some(size(px(900.0), px(600.0))),
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1280.0), px(820.0)),
-                        cx,
-                    ))),
-                    ..gpui_kit::component::TitleBar::window_options()
-                },
-                cx,
-                move |window, cx| {
-                    let view = cx.new(|cx| Workspace::new(store.clone(), project, window, cx));
-                    let closing = view.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        closing
-                            .update(cx, |view, cx| {
-                                let close = view.flush_for_close(cx);
-                                // Settings belongs to this window, and the app quits
-                                // once no window is left.
-                                if close {
-                                    view.close_settings(cx);
-                                }
-                                close
-                            })
-                            .unwrap_or(true)
-                    });
-                    view
-                },
-            )
-            .expect("open Tandem window");
-            // The component RootPlugin supplies an opaque background by default.
-            // Override only this root so app chrome can expose the native material;
-            // component/editor/popover surfaces keep their opaque theme colors.
-            #[cfg(target_os = "macos")]
-            handle
-                .0
-                .update(cx, |_, window, cx| {
-                    gpui_kit::base::Root::update(window, cx, |root, _, cx| {
-                        root.style().background = Some(Hsla::transparent_black().into());
-                        cx.notify();
-                    });
-                })
-                .expect("set Tandem root material");
-            install_actions(cx, handle.0, handle.1.downgrade());
-            commands::install(cx, handle.0, handle.1.downgrade());
-            let quitting = handle.1.downgrade();
-            cx.on_action(move |_: &Quit, cx| {
-                if quitting
-                    .update(cx, |root, cx| root.flush_for_close(cx))
-                    .unwrap_or(true)
-                {
-                    cx.quit();
-                }
-            });
+            // Each app-wide action has one listener, which finds its window when it runs.
+            install_actions(cx);
+            shell::install_actions(cx);
+            commands::install(cx);
+            cx.on_action(|_: &Quit, cx| ask_to_quit(cx));
+            let mut first = None;
+            for window in windows {
+                let handle = routing::open_shell_window(window.kind.clone(), Some(window), cx)
+                    .expect("open Tandem window");
+                first.get_or_insert(handle);
+            }
+            if let Some(first) = first {
+                let _ = first.update(cx, |_, window, _| window.activate_window());
+            }
             cx.activate(true);
         });
     Ok(())
+}
+
+/// The question before Quit is on screen, so a second Quit does not ask again.
+#[derive(Default)]
+struct QuitQuestion(bool);
+
+impl Global for QuitQuestion {}
+
+/// Quit. While Claude works in a conversation, it first asks in the window that a shortcut
+/// reaches, and "Stop and Quit" quits.
+fn ask_to_quit(cx: &mut App) {
+    let running = conversations::conversations(cx).read(cx).running_count();
+    let Some((question, answers)) = shell::stop_question(running, true) else {
+        quit(cx);
+        return;
+    };
+    if cx.default_global::<QuitQuestion>().0 {
+        return;
+    }
+    let target = match routing::action_target(cx) {
+        routing::Target::Root(handle) | routing::Target::Settings(handle) => Some(handle),
+        routing::Target::Nothing => routing::window_kinds(cx).first().map(|(handle, _)| *handle),
+    };
+    let Some(handle) = target else {
+        quit(cx);
+        return;
+    };
+    cx.default_global::<QuitQuestion>().0 = true;
+    // The window that dispatched Quit is busy until the action ends.
+    cx.defer(move |cx| {
+        let answer = handle.update(cx, |_, window, cx| {
+            window.prompt(PromptLevel::Warning, &question, None, &answers, cx)
+        });
+        let Ok(answer) = answer else {
+            cx.default_global::<QuitQuestion>().0 = false;
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let stop = matches!(answer.await, Ok(0));
+            cx.update(|cx| {
+                cx.default_global::<QuitQuestion>().0 = false;
+                if stop {
+                    quit(cx);
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+/// Saves every window and the list of open windows, then quits once every Claude session has
+/// shut down. Stops when a window cannot close now; that window says why.
+fn quit(cx: &mut App) {
+    // Every window flushes, so each one says why it cannot close.
+    let mut close = true;
+    for shell in routing::shells(cx) {
+        close &= shell
+            .update(cx, |shell, cx| shell.flush_for_close(cx))
+            .unwrap_or(true);
+    }
+    if close {
+        routing::save_windows_for_quit(cx);
+        shut_down_and_quit(cx);
+    }
+}
+
+/// Quits once the companion of every conversation has shut down. Each interrupts a running
+/// turn, so the app quits within about 4 s.
+fn shut_down_and_quit(cx: &mut App) {
+    let shutdown =
+        conversations::conversations(cx).update(cx, |registry, cx| registry.shutdown_all(cx));
+    cx.spawn(async move |cx| {
+        shutdown.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }

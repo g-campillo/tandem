@@ -4,7 +4,7 @@
 //! or undoes each file. These are methods of the companion controller; `companion.rs`
 //! routes the commands, the `step_done` tool and every ending takeover turn here.
 
-use crate::companion::{Controller, lock};
+use crate::companion::{CLAUDE_BUILDS, Controller, lock};
 use crate::guided::FollowUp;
 use crate::prompts;
 use crate::protocol::{Policy, TurnStatus};
@@ -269,6 +269,9 @@ impl Controller {
     /// "Do it for me" (`Step`), "Build the rest for me" and the plan card's "You do it"
     /// (`Rest`). `saved` lists the files the UI saved just before.
     pub(crate) fn take_over(&mut self, request: TakeoverRequest, saved: &[String]) {
+        if self.claude_builds() {
+            return self.set_banner(CLAUDE_BUILDS);
+        }
         let state = self.snapshot();
         if state.turn.is_some() || !matches!(state.connection, Connection::Ready { .. }) {
             return;
@@ -295,6 +298,10 @@ impl Controller {
                 "Save or close these files first: {}",
                 dirty.join(", ")
             ));
+        }
+        // Before the task changes: a refused handover leaves it as it was.
+        if !self.claim_turn(true) {
+            return;
         }
         if task.phase == Phase::Plan {
             task.phase = Phase::Build;
@@ -355,6 +362,10 @@ impl Controller {
                 return self.set_banner(format!("Could not load Claude's changes: {error:#}"));
             }
         };
+        // A refused handover adds nothing to the transcript.
+        if !self.claim_turn(true) {
+            return;
+        }
         self.append_item(ItemKind::User {
             text: text.to_owned(),
         });
@@ -418,7 +429,10 @@ impl Controller {
             Some(set) => set,
             None => match self.capture(scope) {
                 Some(set) => set,
-                None => return self.update(|state| state.preparing_takeover = false),
+                None => {
+                    self.claim = None;
+                    return self.update(|state| state.preparing_takeover = false);
+                }
             },
         };
         let kind = TurnKind::Takeover {
@@ -427,6 +441,9 @@ impl Controller {
         };
         let started = self.start_turn(kind.clone(), text, Policy::Takeover);
         self.update(|state| state.preparing_takeover = false);
+        if !started {
+            self.claim = None;
+        }
         if !started && created {
             // Nothing ran; the new set resolves without files.
             self.settle_takeover(&kind, TurnStatus::Error);

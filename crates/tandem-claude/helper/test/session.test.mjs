@@ -521,7 +521,7 @@ test('a setting that cannot be applied becomes a notice and the turn still runs'
 
 // --- permission modes ------------------------------------------------------------------
 
-const POLICY_ORDER = ['discuss', 'guided', 'check', 'takeover'];
+const POLICY_ORDER = ['discuss', 'guided', 'check', 'takeover', 'agent'];
 const DISALLOWED_TOOLS = [
   'AskUserQuestion',
   'EnterPlanMode',
@@ -656,6 +656,15 @@ test('each mode sets its Claude Code permission mode', async () => {
   for (const h of [ask, auto, bypass, mixed]) {
     assert.ok(!h.frames.some(isEvent('permission_mode_fallback')));
   }
+});
+
+test('an agent turn runs in acceptEdits in ask', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const id = h.turn('hello', 'agent');
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  assert.deepEqual(settingCalls(query), [['setPermissionMode', 'acceptEdits']]);
+  assert.equal(h.frames.find(isReply(id)).ok, true);
 });
 
 test('auto that Claude Code refuses falls back to ask and tells Tandem', async () => {
@@ -840,57 +849,58 @@ async function checkMatrix(mode, expected) {
   return h;
 }
 
-function four(outcome) {
-  return [outcome, outcome, outcome, outcome];
+/** The same outcome in every policy of POLICY_ORDER. */
+function everyPolicy(outcome) {
+  return POLICY_ORDER.map(() => outcome);
 }
 
-/** The same outcome in discuss, guided and check, and another in takeover. */
-function untilTakeover(outcome, takeover) {
-  return [outcome, outcome, outcome, takeover];
+/** The same outcome in discuss, guided and check, and another in takeover and agent. */
+function untilTakeover(outcome, editing) {
+  return [outcome, outcome, outcome, editing, editing];
 }
 
 test('ask: cards and refusals are as before in every policy', async () => {
   await checkMatrix('ask', {
-    'hook: Bash git status': four('allow'),
-    'hook: Bash cargo test': ['ask', 'ask', 'allow', 'allow'],
+    'hook: Bash git status': everyPolicy('allow'),
+    'hook: Bash cargo test': ['ask', 'ask', 'allow', 'allow', 'allow'],
     'hook: Bash npm install': untilTakeover('ask', 'pass'),
     'hook: Write inside': untilTakeover('guided', 'pass'),
     'hook: Write outside': untilTakeover('guided', 'outside'),
     'canUseTool: Write inside': untilTakeover('guided', 'card'),
     'canUseTool: Write outside': untilTakeover('guided', 'outside'),
     'canUseTool: Edit with a blocked path outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Bash npm install': four('card'),
-    'canUseTool: mcp__brain__search': four('card'),
+    'canUseTool: Bash npm install': everyPolicy('card'),
+    'canUseTool: mcp__brain__search': everyPolicy('card'),
   });
 });
 
 test('auto: Tandem adds no card of its own', async () => {
   await checkMatrix('auto', {
-    'hook: Bash git status': four('allow'),
-    'hook: Bash cargo test': four('allow'),
-    'hook: Bash npm install': four('pass'),
+    'hook: Bash git status': everyPolicy('allow'),
+    'hook: Bash cargo test': everyPolicy('allow'),
+    'hook: Bash npm install': everyPolicy('pass'),
     'hook: Write inside': untilTakeover('guided', 'pass'),
     'hook: Write outside': untilTakeover('guided', 'outside'),
     'canUseTool: Write inside': untilTakeover('guided', 'card'),
     'canUseTool: Write outside': untilTakeover('guided', 'outside'),
     'canUseTool: Edit with a blocked path outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Bash npm install': four('card'),
-    'canUseTool: mcp__brain__search': four('card'),
+    'canUseTool: Bash npm install': everyPolicy('card'),
+    'canUseTool: mcp__brain__search': everyPolicy('card'),
   });
 });
 
 test('bypass: nothing reaches Tandem as a permission request in any policy', async () => {
   const h = await checkMatrix('bypass', {
-    'hook: Bash git status': four('allow'),
-    'hook: Bash cargo test': four('allow'),
-    'hook: Bash npm install': four('pass'),
-    'hook: Write inside': four('pass'),
-    'hook: Write outside': four('outside'),
-    'canUseTool: Write inside': four('allow'),
-    'canUseTool: Write outside': four('outside'),
-    'canUseTool: Edit with a blocked path outside': four('outside'),
-    'canUseTool: Bash npm install': four('allow'),
-    'canUseTool: mcp__brain__search': four('allow'),
+    'hook: Bash git status': everyPolicy('allow'),
+    'hook: Bash cargo test': everyPolicy('allow'),
+    'hook: Bash npm install': everyPolicy('pass'),
+    'hook: Write inside': everyPolicy('pass'),
+    'hook: Write outside': everyPolicy('outside'),
+    'canUseTool: Write inside': everyPolicy('allow'),
+    'canUseTool: Write outside': everyPolicy('outside'),
+    'canUseTool: Edit with a blocked path outside': everyPolicy('outside'),
+    'canUseTool: Bash npm install': everyPolicy('allow'),
+    'canUseTool: mcp__brain__search': everyPolicy('allow'),
   });
   assert.deepEqual(h.frames.filter(isRequest('permission')), []);
 });

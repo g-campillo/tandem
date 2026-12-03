@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod companion;
+pub mod gate;
 mod guided;
 pub mod install;
 pub mod prompts;
@@ -12,7 +13,8 @@ mod takeover;
 pub mod view;
 
 pub use client::*;
-pub use companion::Companion;
+pub use companion::{Companion, CompanionLink};
+pub use gate::TurnGate;
 pub use install::*;
 pub use protocol::*;
 pub use state::*;

@@ -11,7 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tandem_claude::companion::Companion;
 use tandem_claude::{
-    ChatState, Command, CompanionConfig, Connection, HostAnswer, HostQuestion, Signal, TurnKind,
+    ChatState, Command, CompanionConfig, Connection, HostAnswer, HostQuestion, Signal, TurnGate,
+    TurnKind,
 };
 use tandem_core::Store;
 use tandem_core::chat::{ChatPrefs, ItemKind};
@@ -50,6 +51,9 @@ fn real_claude_turn_round_trips() {
         launch: None,
         offline: false,
         name_tasks: true,
+        task: None,
+        recover: true,
+        gate: TurnGate::default(),
     });
     // The editor has no open buffers: the host thread ends with the controller.
     thread::spawn(move || {

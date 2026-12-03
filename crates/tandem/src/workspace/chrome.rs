@@ -12,11 +12,12 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_core::layout::{Pane, PaneSide};
+use tandem_core::windows::ViewKind;
 
 impl Workspace {
-    /// The title bar: the traffic lights' space, the command center in the middle and, on
-    /// the right, the takeover notice and the switches for the explorer, the panel below
-    /// the editor and the chat.
+    /// The title bar: the traffic lights' space and the Agents | Code switch, the command
+    /// center in the middle and, on the right, the takeover notice and the switches for the
+    /// explorer, the panel below the editor and the chat.
     pub(super) fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx.theme().mode);
         let face = self.look.fonts.interface.clone();
@@ -121,7 +122,14 @@ impl Workspace {
         TitleBar::new()
             .bg(Hsla::transparent_black())
             .border_color(Hsla::transparent_black())
-            .child(div().flex_1().min_w_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_flex()
+                    .items_center()
+                    .child(crate::shell::view_switch(ViewKind::Code)),
+            )
             .child(center)
             .child(
                 div()
@@ -150,13 +158,13 @@ impl Workspace {
     }
 
     /// What the window shows, as far as the activity bar cares.
-    fn shown(&self) -> Shown {
+    fn shown(&self, cx: &App) -> Shown {
         Shown {
             explorer: self.commands.explorer_visible,
             searching: self.sidebar == Sidebar::Search,
             chat: self.chat.visible,
             bottom: self.bottom,
-            settings: self.settings.window.is_some(),
+            settings: routing::settings_window(cx).is_some(),
         }
     }
 
@@ -165,14 +173,14 @@ impl Workspace {
     fn activity_click(&mut self, activity: Activity, window: &mut Window, cx: &mut Context<Self>) {
         match activity {
             Activity::Explorer => {
-                if activity_selected(Activity::Explorer, self.shown()) {
+                if activity_selected(Activity::Explorer, self.shown(cx)) {
                     self.toggle_explorer(window, cx);
                 } else {
                     self.set_sidebar(Sidebar::Files, window, cx);
                 }
             }
             Activity::Search => {
-                if activity_selected(Activity::Search, self.shown()) {
+                if activity_selected(Activity::Search, self.shown(cx)) {
                     self.toggle_explorer(window, cx);
                 } else {
                     self.set_sidebar(Sidebar::Search, window, cx);
@@ -194,7 +202,7 @@ impl Workspace {
     /// The activity bar: Explorer, Search, Chat, Problems and Terminal at the top and
     /// Settings at the bottom, each drawn as active while what it opens is on screen.
     pub(super) fn activity_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.shown();
+        let shown = self.shown(cx);
         let mut button = |activity: Activity| {
             let (id, icon) = match activity {
                 Activity::Explorer => ("activity-explorer", Icon::new(Lucide::Files)),

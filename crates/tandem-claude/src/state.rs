@@ -1,5 +1,6 @@
 //! What the companion controller publishes for the UI, and what the UI sends it.
 
+use crate::gate::TurnGate;
 use crate::install::Launch;
 use crate::protocol::{ModelChoice, ProgressState, WireLimit};
 use std::path::PathBuf;
@@ -7,8 +8,8 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use tandem_core::Store;
 use tandem_core::chat::{
-    ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel, PermissionMode, TakeoverScope,
-    TaskSummary,
+    Builder, ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel, PermissionMode,
+    TakeoverScope, TaskSummary,
 };
 
 /// How far Tandem got in reaching Claude.
@@ -36,6 +37,9 @@ pub enum Connection {
     Failed {
         message: String,
     },
+    /// The helper is closed because nobody shows this conversation; `Command::Reconnect`
+    /// resumes it.
+    Suspended,
 }
 
 /// Which Node and helper the current connection uses.
@@ -51,6 +55,8 @@ pub struct InstallInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnKind {
     Chat,
+    /// Claude does the work in a conversation where Claude builds.
+    Agent,
     /// Claude prepares guidance for `step` at `level`.
     Guidance {
         step: usize,
@@ -266,6 +272,8 @@ pub enum Command {
     SetEffort(Option<String>),
     SetUseMySetup(bool),
     SetPermissionMode(PermissionMode),
+    /// Who builds in the active task; it applies from the next message.
+    SetBuilder(Builder),
     /// "I'll write it" on the plan card: start the guided build.
     ChooseGuided,
     /// Ask Claude again for guidance on the active step.
@@ -298,9 +306,13 @@ pub enum Command {
     /// "Close task" on the Task complete card: mark the finished task closed.
     CloseTask,
     Reconnect,
+    /// Closes the session and the helper when the conversation is idle.
+    Suspend,
     /// Fetch the plan's usage limits now, as when the window becomes active. Ignored unless
     /// the chat is connected; new figures come as a `limits` event.
     RefreshUsage,
+    /// Another conversation saved preferences: read them again.
+    RefreshPrefs,
     Shutdown,
 }
 
@@ -350,6 +362,15 @@ pub struct CompanionConfig {
     /// scripted tests switch it off, because their helper script lists every frame Tandem
     /// sends.
     pub name_tasks: bool,
+    /// The task to open. `None` opens the project's selected task as before (the newest, or
+    /// a new one, when none is selected). A given task never changes the project's selection.
+    pub task: Option<String>,
+    /// Settle the takeovers that Tandem closed during (`takeover::recover`). Only the first
+    /// companion of a project in a process may do this: a second one would settle the
+    /// takeover that the first one runs.
+    pub recover: bool,
+    /// Shared by the project's companions.
+    pub gate: TurnGate,
 }
 
 #[cfg(test)]

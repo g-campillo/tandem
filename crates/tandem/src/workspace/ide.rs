@@ -28,6 +28,7 @@ mod symbols;
 
 pub(super) use calls::CallDirection;
 pub(super) use rules::register_language_rules;
+pub(crate) use settings::EditorPrefsVersion;
 
 use super::fonts::Face;
 use super::*;

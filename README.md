@@ -1,6 +1,6 @@
 # Tandem
 
-Tandem is a code editor written in Rust with a Claude chat beside the code. The chat walks you through a feature from discussion to plan to build. You can write the code yourself, with Claude's guidance at the help level you choose, or hand one step, or the rest of the plan, to Claude and then keep or undo each file it changed.
+Tandem is a code editor written in Rust with a Claude chat. It has two views: the **Agents view** shows your projects and their conversations beside the chat, and the **Code view** shows the editor with the same chat beside the code. The chat walks you through a feature from discussion to plan to build. Or let Claude do the work: each conversation says who builds, you or Claude. You can write the code yourself, with Claude's guidance at the help level you choose, or hand one step, or the rest of the plan, to Claude and then keep or undo each file it changed.
 
 Claude runs through Claude Code on your own Claude subscription. Tandem never asks for or uses an API key.
 
@@ -24,6 +24,29 @@ Install the Claude helper's packages once (and again whenever `crates/tandem-cla
 
 Tandem keeps its state (open tabs, drafts, chat tasks) in `~/Library/Application Support/Tandem/workspace`, the same folder an installed release uses. This build upgrades that database to schema 6, which older releases cannot open. Add `--state-dir /some/folder` to keep a separate development profile.
 
+## Agents view
+
+Tandem opens in the Agents view. Your projects are on the left, each with its conversations, newest first. The selected conversation is in the middle.
+
+- **Open Folder…** (the folder icon above the projects, or ⌘O) opens a project and shows its conversation. The **+** that shows when you point at a project starts a new conversation in that project.
+- A new conversation asks who builds: **Claude builds** or **I build**. Your last choice is selected.
+- A project lists its newest eight conversations. **Show all** lists the others, and **Show fewer** hides them again.
+- A dot after a conversation shows that Claude works in it (accent colour) or waits for you, for example on a permission card (warning colour).
+- The **Agents | Code** switch in the title bar, or ⌘E, shows the Code view: the editor for the selected conversation's project, with the same conversation in the chat pane. ⌘E again shows the Agents view.
+- **Open file** on a step card switches to the Code view and opens the file.
+- A project whose folder is gone shows `Folder not found`. Its conversations still show, and its Code view says `Folder not found: <path>`.
+- The sidebar is on the left. Settings → **Appearance** → **Layout** → **Agents sidebar** puts it on the right.
+
+The main window shows every project. A project can also have a window of its own, which shows only that project:
+
+- **Open in New Window**, the icon that shows when you point at a project in the main window, opens that project in a window of its own.
+- **File → Open Folder in New Window…** (⌥⌘O) asks for a folder and opens it in a window of its own.
+- A folder argument, as in `cargo run` above or `tandem FOLDER`, opens that project in a window of its own, in the Code view.
+
+A project is in one window at a time. In the main window, a project that has a window of its own shows a window icon after its name, and a click on it brings that window to the front. When that window closes, the mark goes away and the main window shows the project's conversations again. **File → New Window** (⇧⌘N) brings the main window to the front, or opens it when it is closed. Each window has its own view and its own conversation, and ⌘E switches the view of the window in front.
+
+When Tandem starts again, it reopens the windows that were open at quit, each in its view and with its conversation. A start with a folder argument opens only that project's window.
+
 ## How a task works
 
 1. **Discuss.** Describe the feature in the chat. Claude reads your code, searches the web when it needs to, and asks questions. It does not change files, unless Permissions is set to Bypass and you ask it to.
@@ -31,6 +54,8 @@ Tandem keeps its state (open tabs, drafts, chat tasks) in `~/Library/Application
 3. **Build.** The chat's **Step** tab shows the active step with guidance: what to do, why, where, and code or pseudocode you can copy. Point at a part of the code to see what it does. Write it, then press **Check my work** (⌥⌘C); the **Chat** tab keeps the step's title and this button in a bar above the message box. A pass moves on to the next step.
 4. **Hand over when you want.** **Do it for me** lets Claude do the active step; **Build the rest for me** lets it do every remaining step.
 5. **Done.** After the last step, Claude checks the task against its "done when" criteria. When they are met, a **Task complete** card shows the goal and what the task took. In a git project it offers **Commit** and **Commit & push**: Claude reviews the changes, writes the message following the repository's conventions and your `CLAUDE.md`, and runs git, asking first as your Permissions setting says. **Close task** marks the task closed and keeps its chat open.
+
+**Who builds.** The **Who builds** button under the message box chooses **Me** (the steps above) or **Claude**. With Claude, Claude does the work as in Claude Code: it edits the project's files directly and runs commands as your Permissions setting says. There is no plan, no step card and no Keep or Undo; use git to undo its changes. A change applies from the next message.
 
 ## Editor commands
 
@@ -86,11 +111,11 @@ Before Claude takes over, Tandem saves your unsaved files and takes a snapshot o
 
 The **Permissions** button next to Model and Effort decides how often Claude asks before it acts. The choice is saved for all projects.
 
-- **Ask** (the default): an Allow/Deny card for each command Tandem does not allow by itself. Claude edits files only during a takeover.
-- **Auto**: Claude Code's auto mode. Its safety check lets routine commands run and asks only about risky ones. Claude still edits files only during a takeover.
+- **Ask** (the default): an Allow/Deny card for each command Tandem does not allow by itself. Claude edits files only during a takeover, or when Claude builds.
+- **Auto**: Claude Code's auto mode. Its safety check lets routine commands run and asks only about risky ones. Claude still edits files only during a takeover, or when Claude builds.
 - **Bypass**: nothing asks. Every command runs, and Claude may edit project files in any turn when you ask it to. The button is shown in the warning colour.
 
-In every mode Claude's edit tools are refused outside the project folder. Keep and Undo exist only for a takeover: a command that runs in another turn, and in Bypass an edit outside a takeover, has no snapshot and cannot be undone in Tandem. The details are in [docs/tandem/companion.md](docs/tandem/companion.md#what-claude-may-do).
+In every mode Claude's edit tools are refused outside the project folder. Keep and Undo exist only for a takeover: a command that runs in another turn, an edit when Claude builds, and in Bypass an edit outside a takeover have no snapshot and cannot be undone in Tandem. The details are in [docs/tandem/companion.md](docs/tandem/companion.md#what-claude-may-do).
 
 ## Tests
 
@@ -111,10 +136,11 @@ Building, verifying, installing and rolling back a local release are described i
 ## Limits
 
 - UTF-8 text files up to 2 MiB, and at most 32 open tabs.
-- One task and one Claude turn at a time.
+- One Claude turn at a time in each conversation. A takeover waits while another conversation of the project runs.
+- A folder given to `tandem` while Tandem runs is refused, because one Tandem runs at a time.
 - The plan is fixed once Build starts; a different plan needs a new task.
 - Undo does not cover ignored files (for example anything in `target/` or `node_modules/`), and cannot restore files over 2 MiB.
-- Keep and Undo cover takeovers only. Commands Claude runs in other turns, and its edits outside a takeover in Bypass, cannot be undone in Tandem.
+- Keep and Undo cover takeovers only. Commands Claude runs in other turns, its edits when Claude builds, and its edits outside a takeover in Bypass cannot be undone in Tandem.
 - A packaged Tandem is a local ad hoc build for your own Mac: it is not notarized, and it contains Anthropic's proprietary Claude Code binary, so it must not be redistributed.
 
 ## More

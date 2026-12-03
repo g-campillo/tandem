@@ -55,10 +55,6 @@ const ABOUT_KEYWORDS: &[&str] = &["about", "version", "release", "helper", "node
 
 #[derive(Default)]
 pub(super) struct SettingsUi {
-    /// The Settings window while it is open.
-    pub window: Option<AnyWindowHandle>,
-    /// Set from asking for the window until it has opened, so it opens once.
-    opening: bool,
     pub busy: bool,
     pub lines: Vec<String>,
     /// The app bundle's `Contents/Resources` folder when the helper is bundled.
@@ -531,47 +527,14 @@ fn no_folder_help_level_row() -> SettingItem {
 }
 
 impl Workspace {
-    /// Opens the Settings window, or brings it to the front when it is open. Either way
-    /// the status lines are checked again.
+    /// Asks the Shell to open the Settings window, or to bring it to the front when it is
+    /// open (`Shell::open_settings`).
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.refresh_settings(cx);
-        if let Some(handle) = self.settings.window
-            && cx.windows().contains(&handle)
-        {
-            // Fails only while that window is busy handling the click that got here, and
-            // then it is already in front.
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
-            return;
-        }
-        if self.settings.opening {
-            return;
-        }
-        self.settings.opening = true;
-        let workspace = cx.entity();
-        // The new window renders from this view, so it opens once this update is over.
-        cx.defer(move |cx| {
-            let opened = super::settings_window::open(workspace.clone(), cx);
-            workspace.update(cx, |view, cx| {
-                view.settings.opening = false;
-                match opened {
-                    Ok(handle) => view.settings.window = Some(handle),
-                    Err(error) => {
-                        view.message(format!("Could not open Settings: {error:#}"), true, cx)
-                    }
-                }
-                cx.notify();
-            });
-        });
+        cx.emit(WorkspaceEvent::OpenSettings);
     }
 
-    /// Closes the Settings window when it is open.
-    pub fn close_settings(&mut self, cx: &mut App) {
-        if let Some(handle) = self.settings.window.take() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
-    }
-
-    pub(super) fn refresh_settings(&mut self, cx: &mut Context<Self>) {
+    /// Checks the status lines at the top of About again.
+    pub(crate) fn refresh_settings(&mut self, cx: &mut Context<Self>) {
         if self.settings.busy {
             return;
         }
@@ -629,7 +592,7 @@ impl Workspace {
         let help = SettingGroup::new()
             .title("Help level")
             .description(HELP_LEVEL_NOTE);
-        let Some(state) = self.chat_state() else {
+        let Some(state) = self.chat_state(cx) else {
             return page.groups([
                 account.item(
                     SettingItem::new("Connection", no_field())
@@ -650,7 +613,7 @@ impl Workspace {
                     Some(Lucide::RefreshCw),
                     &weak,
                     |view, _, cx| {
-                        view.chat_command(Command::Reconnect);
+                        view.chat_command(Command::Reconnect, cx);
                         view.refresh_settings(cx);
                     },
                 ),
@@ -691,8 +654,9 @@ impl Workspace {
             SettingItem::new(
                 USE_MY_SETUP,
                 switch_field(USE_MY_SETUP, state.prefs.use_my_setup, move |on, _, cx| {
-                    let _ = setup_weak
-                        .update(cx, |view, _| view.chat_command(Command::SetUseMySetup(on)));
+                    let _ = setup_weak.update(cx, |view, cx| {
+                        view.chat_command(Command::SetUseMySetup(on), cx)
+                    });
                 }),
             )
             .description(USE_MY_SETUP_NOTE)
@@ -705,8 +669,8 @@ impl Workspace {
                     permissions,
                     state.prefs.permission_mode,
                     move |mode, _, cx| {
-                        let _ = permissions_weak.update(cx, |view, _| {
-                            view.chat_command(Command::SetPermissionMode(mode))
+                        let _ = permissions_weak.update(cx, |view, cx| {
+                            view.chat_command(Command::SetPermissionMode(mode), cx)
                         });
                     },
                 ),
@@ -732,8 +696,8 @@ impl Workspace {
                         level,
                         move |level, _, cx| {
                             let language = language.clone();
-                            let _ = weak.update(cx, |view, _| {
-                                view.chat_command(Command::SetHelpLevel { language, level })
+                            let _ = weak.update(cx, |view, cx| {
+                                view.chat_command(Command::SetHelpLevel { language, level }, cx)
                             });
                         },
                     ),
@@ -958,6 +922,10 @@ mod tests {
     #[test]
     fn any_other_connection_shows_its_notice_title_then_its_explanation() {
         assert_eq!(connection_status(&Connection::Starting), "Starting Claude…");
+        assert_eq!(
+            connection_status(&Connection::Suspended),
+            "Starting Claude…"
+        );
         assert_eq!(
             connection_status(&Connection::SignedOut {
                 hint: "claude auth login".into()
