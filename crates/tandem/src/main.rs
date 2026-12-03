@@ -1,4 +1,5 @@
 mod appearance;
+mod conversations;
 mod native_window;
 mod scrolling;
 mod workspace;
@@ -56,6 +57,11 @@ fn main() -> Result<()> {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            conversations::install(
+                store.clone(),
+                std::env::var_os("TANDEM_CLAUDE_OFFLINE").is_some_and(|value| value == "1"),
+                cx,
+            );
             cx.bind_keys([
                 KeyBinding::new("cmd-,", Settings, None),
                 KeyBinding::new("cmd-o", OpenProject, None),

@@ -519,7 +519,7 @@ impl Workspace {
     }
 
     fn open_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat_turn_running() {
+        if self.chat.running_here {
             self.message(
                 "Claude is still working. Stop it (⌘.) before switching projects.",
                 true,
@@ -586,6 +586,7 @@ impl Workspace {
                             return;
                         }
                         view.stop_language(cx);
+                        view.clear_chat_host(cx);
                         view.tabs.clear(); view.active = None; view.diff = None; view.close_pending = false; view.branch = None;
                         view.terminal = None; view.bottom = None; view._watcher = None;
                         view.project = Some(loaded.project.clone()); view.index = loaded.index; view.show_recent = false;

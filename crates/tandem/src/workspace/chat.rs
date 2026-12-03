@@ -7,14 +7,12 @@ use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
 use super::usage_rings::UsageRings;
 use super::*;
+use crate::conversations::{ConversationEvent, ConversationLink, conversations};
 use gpui_kit::component::input::TextareaState;
 use std::cell::RefCell;
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
-use tandem_claude::{
-    BufferText, ChatState, Companion, CompanionConfig, HostAnswer, HostAsk, HostQuestion, Signal,
-    TakeoverRequest, TurnGate,
-};
-use tandem_core::chat::{ChangeSet, Decision, Mode, Phase};
+use tandem_claude::{BufferText, ChatState, HostAnswer, HostAsk, HostQuestion, TakeoverRequest};
+use tandem_core::chat::{Mode, Phase};
 
 /// How long an "Open file" waits for its file to open before it gives up on moving the
 /// cursor there.
@@ -36,19 +34,20 @@ pub(super) enum PendingAfterSave {
 
 pub(super) struct ChatUi {
     pub visible: bool,
-    pub companion: Option<Companion>,
+    /// The conversation the pane shows.
+    pub link: Option<ConversationLink>,
+    /// Claude edits files in a conversation of the open project (a takeover runs or is
+    /// being prepared), so the editor writes none of them.
+    pub takeover_here: bool,
+    /// A turn runs in a conversation of the open project.
+    pub running_here: bool,
     pub composer: Entity<TextareaState>,
     pub scroll: ScrollHandle,
     /// The task shown at the last state change, so another task opens at its latest
     /// message.
     pub shown_task: Option<String>,
-    /// Whether a turn ran at the last state change, so its end can be noticed.
-    pub was_running: bool,
     /// The chat's tab and what it noted at the last state change to pick it.
     pub tab_memory: TabMemory,
-    /// The decided files of each change set at the last state change, so a Keep or Undo
-    /// (which can restore or remove files) reloads the editor and the file tree.
-    pub decided: Vec<(String, usize)>,
     pub pending: Option<PendingAfterSave>,
     /// The explained part of the step card's code under the pointer.
     pub hover: Option<CodeHover>,
@@ -74,6 +73,8 @@ pub(super) struct ChatUi {
     pub copied: CopyConfirmation,
     pub copied_timer: Option<Task<()>>,
     _composer_events: Subscription,
+    /// The registry's news about the conversations of every project.
+    _conversation_events: Subscription,
 }
 
 impl ChatUi {
@@ -101,15 +102,22 @@ impl ChatUi {
                 this.chat_command(Command::RefreshUsage);
             }
         });
+        let conversation_events = cx.subscribe_in(
+            &conversations(cx),
+            window,
+            |this, _, event: &ConversationEvent, window, cx| {
+                this.on_conversation_event(event, window, cx)
+            },
+        );
         Self {
             visible: true,
-            companion: None,
+            link: None,
+            takeover_here: false,
+            running_here: false,
             composer,
             scroll: ScrollHandle::default(),
             shown_task: None,
-            was_running: false,
             tab_memory: TabMemory::default(),
-            decided: Vec::new(),
             pending: None,
             hover: None,
             step_scroll: ScrollHandle::default(),
@@ -123,37 +131,24 @@ impl ChatUi {
             copied: CopyConfirmation::default(),
             copied_timer: None,
             _composer_events: events,
+            _conversation_events: conversation_events,
         }
     }
 }
 
-/// The number of decided (kept or undone) files of each change set.
-fn decided_files(sets: &[ChangeSet]) -> Vec<(String, usize)> {
-    sets.iter()
-        .map(|set| {
-            let decided = set
-                .files
-                .iter()
-                .filter(|file| file.decision != Decision::Undecided)
-                .count();
-            (set.id.clone(), decided)
-        })
-        .collect()
-}
-
 impl Workspace {
     pub(super) fn chat_state(&self) -> Option<Arc<ChatState>> {
-        self.chat.companion.as_ref().map(Companion::state)
+        self.chat.link.as_ref().map(ConversationLink::state)
     }
 
     pub(super) fn chat_turn_running(&self) -> bool {
         self.chat_state().is_some_and(|state| state.turn.is_some())
     }
 
-    /// Whether Claude is editing the project's files, so the editor must not write them.
+    /// Whether Claude is editing the project's files in any of its conversations, so the
+    /// editor must not write them.
     pub(super) fn takeover_running(&self) -> bool {
-        self.chat_state()
-            .is_some_and(|state| view::takeover_running(&state))
+        self.chat.takeover_here
     }
 
     /// Shows on the Copy button `key` that it copied, for `COPY_CONFIRMATION`, in place of
@@ -182,20 +177,80 @@ impl Workspace {
     }
 
     pub(super) fn chat_command(&self, command: Command) {
-        if let Some(companion) = &self.chat.companion {
-            companion.send(command);
+        if let Some(link) = &self.chat.link {
+            link.send(command);
         }
     }
 
-    /// Starts the companion for the open project, replacing any earlier one.
+    /// Opens a conversation of the newly opened project in the chat pane: the selected one,
+    /// else the newest, else a new one. This window answers the questions of the project's
+    /// conversations about its open buffers.
     pub(super) fn start_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Dropping a companion asks its controller to shut down; its signal loop ends
-        // when the controller does.
-        self.chat.companion = None;
+        let Some((root, key)) = self
+            .project
+            .as_ref()
+            .map(|project| (project.root.clone(), project.key().to_owned()))
+        else {
+            self.reset_chat(cx);
+            return;
+        };
+        let registry = conversations(cx);
+        match registry.read(cx).initial_task(&root) {
+            Ok(task) => {
+                let host = cx.entity().downgrade();
+                registry.update(cx, |registry, _| registry.set_host(&key, host));
+                self.show_conversation(task, window, cx);
+            }
+            Err(error) => {
+                self.reset_chat(cx);
+                self.refresh_project_activity(cx);
+                self.message(
+                    format!("Could not open the project's conversation: {error:#}"),
+                    true,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Stops answering the questions of the open project's conversations, before another
+    /// project opens in this window.
+    pub(super) fn clear_chat_host(&self, cx: &mut Context<Self>) {
+        let Some(key) = self
+            .project
+            .as_ref()
+            .map(|project| project.key().to_owned())
+        else {
+            return;
+        };
+        let host = cx.entity().downgrade();
+        conversations(cx).update(cx, |registry, _| registry.clear_host(&key, &host));
+    }
+
+    /// Shows conversation `task` of the open project in the chat pane, in place of the one
+    /// shown.
+    pub(super) fn show_conversation(
+        &mut self,
+        task: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_chat(cx);
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return;
+        };
+        let link = conversations(cx).update(cx, |registry, cx| registry.show(&root, &task, cx));
+        self.chat.link = Some(link);
+        self.refresh_project_activity(cx);
+        self.shown_conversation_changed(cx);
+    }
+
+    /// Lets go of the shown conversation and forgets what the pane noted about it.
+    fn reset_chat(&mut self, cx: &mut Context<Self>) {
+        // Dropping the link lets the registry close the conversation once it is idle.
+        self.chat.link = None;
         self.chat.shown_task = None;
-        self.chat.was_running = false;
         self.chat.tab_memory = TabMemory::default();
-        self.chat.decided.clear();
         self.chat.pending = None;
         self.chat.hover = None;
         self.chat.step_scroll = ScrollHandle::default();
@@ -207,107 +262,118 @@ impl Workspace {
         self.chat.copied.clear();
         self.chat.copied_timer = None;
         self.chat.rings.update(cx, |rings, cx| rings.clear(cx));
-        let Some(project) = &self.project else {
-            return;
-        };
-        let (companion, signals) = Companion::start(CompanionConfig {
-            project: project.root.clone(),
-            store: self.store.clone(),
-            launch: None,
-            offline: std::env::var_os("TANDEM_CLAUDE_OFFLINE").is_some_and(|value| value == "1"),
-            name_tasks: true,
-            task: None,
-            recover: true,
-            gate: TurnGate::default(),
-        });
-        self.chat.companion = Some(companion);
-        let weak = cx.entity().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                while let Ok(signal) = signals.recv().await {
-                    if weak
-                        .update_in(cx, |view, window, cx| {
-                            view.on_chat_signal(signal, window, cx)
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
         cx.notify();
     }
 
-    pub(super) fn on_chat_signal(
+    fn on_conversation_event(
         &mut self,
-        signal: Signal,
+        event: &ConversationEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match signal {
-            Signal::Changed => {
-                let Some(state) = self.chat_state() else {
-                    return;
-                };
-                // Opening or switching a task starts at its latest message. Otherwise the
-                // transcript follows new content only while it is at its bottom (`chat_body`).
-                let task = state.task.as_ref().map(|task| task.id.clone());
-                let task_changed = task != self.chat.shown_task;
-                if task_changed {
-                    self.chat.scroll.scroll_to_bottom();
-                    self.chat.shown_task = task;
+        let Some(key) = self
+            .project
+            .as_ref()
+            .map(|project| project.key().to_owned())
+        else {
+            return;
+        };
+        match event {
+            ConversationEvent::Changed { task, project } if *project == key => {
+                self.refresh_project_activity(cx);
+                let shown = self
+                    .chat
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| link.task == *task && link.project == *project);
+                if shown {
+                    self.shown_conversation_changed(cx);
                 }
-                let before = self.chat.tab_memory.tab;
-                self.chat.tab_memory = tab_memory_after(
-                    self.chat.tab_memory,
-                    task_changed,
-                    view::chat_tab_facts(&state),
-                );
-                if self.chat.tab_memory.tab != before {
-                    // The explanation of a part of the step's code belongs to the Step tab.
-                    self.chat.hover = None;
-                    if self.chat.tab_memory.tab == ChatTab::Chat {
-                        // Claude's answer, or its question, arrives at the end of the transcript.
-                        self.chat.scroll.scroll_to_bottom();
-                    }
-                }
-                let step = view::step_card(&state).map(|card| card.index);
-                if task_changed || step != self.chat.step_scroll_for {
-                    self.chat.step_scroll = ScrollHandle::default();
-                    self.chat.step_scroll_for = step;
-                }
-                let running = state.turn.is_some();
-                let decided = decided_files(&state.change_sets);
-                if (self.chat.was_running && !running) || decided != self.chat.decided {
-                    // Claude, or a Keep or Undo, may have changed files: reload open buffers
-                    // and rescan the tree.
-                    self.disk_events.store(true, Ordering::Relaxed);
-                }
-                self.chat.was_running = running;
-                self.chat.decided = decided;
-                self.chat
-                    .rings
-                    .update(cx, |rings, cx| rings.set_state(&state, cx));
-                if !running {
-                    self.chat.ticker = None;
-                } else if self.chat.ticker.is_none() {
-                    self.chat.ticker = Some(cx.spawn(async move |view, cx| {
-                        loop {
-                            smol::Timer::after(Duration::from_secs(1)).await;
-                            if view.update(cx, |_, cx| cx.notify()).is_err() {
-                                break;
-                            }
-                        }
-                    }));
-                }
-                cx.notify();
             }
-            Signal::Host(ask) => self.answer_host(ask, cx),
+            ConversationEvent::FilesChanged { project } if *project == key => {
+                // Reload open buffers and rescan the tree.
+                self.disk_events.store(true, Ordering::Relaxed);
+            }
+            _ => {}
         }
     }
 
-    fn answer_host(&mut self, ask: HostAsk, cx: &mut Context<Self>) {
+    /// Reads from the registry whether a conversation of the open project runs a turn or a
+    /// takeover.
+    fn refresh_project_activity(&mut self, cx: &mut Context<Self>) {
+        let registry = conversations(cx);
+        let (takeover, running) = match &self.project {
+            Some(project) => {
+                let registry = registry.read(cx);
+                (
+                    registry.takeover_running(project.key()),
+                    registry.running_in(project.key(), None) > 0,
+                )
+            }
+            None => (false, false),
+        };
+        if (takeover, running) != (self.chat.takeover_here, self.chat.running_here) {
+            self.chat.takeover_here = takeover;
+            self.chat.running_here = running;
+            cx.notify();
+        }
+    }
+
+    /// Follows a new state of the shown conversation: its tab, scroll positions, usage rings
+    /// and the timer of a running turn.
+    fn shown_conversation_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.chat_state() else {
+            return;
+        };
+        // Opening or switching a task starts at its latest message. Otherwise the
+        // transcript follows new content only while it is at its bottom (`chat_body`).
+        let task = state.task.as_ref().map(|task| task.id.clone());
+        let task_changed = task != self.chat.shown_task;
+        if task_changed {
+            self.chat.scroll.scroll_to_bottom();
+            self.chat.shown_task = task;
+        }
+        let before = self.chat.tab_memory.tab;
+        self.chat.tab_memory = tab_memory_after(
+            self.chat.tab_memory,
+            task_changed,
+            view::chat_tab_facts(&state),
+        );
+        if self.chat.tab_memory.tab != before {
+            // The explanation of a part of the step's code belongs to the Step tab.
+            self.chat.hover = None;
+            if self.chat.tab_memory.tab == ChatTab::Chat {
+                // Claude's answer, or its question, arrives at the end of the transcript.
+                self.chat.scroll.scroll_to_bottom();
+            }
+        }
+        let step = view::step_card(&state).map(|card| card.index);
+        if task_changed || step != self.chat.step_scroll_for {
+            self.chat.step_scroll = ScrollHandle::default();
+            self.chat.step_scroll_for = step;
+        }
+        let running = state.turn.is_some();
+        self.chat
+            .rings
+            .update(cx, |rings, cx| rings.set_state(&state, cx));
+        if !running {
+            self.chat.ticker = None;
+        } else if self.chat.ticker.is_none() {
+            self.chat.ticker = Some(cx.spawn(async move |view, cx| {
+                loop {
+                    smol::Timer::after(Duration::from_secs(1)).await;
+                    if view.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Answers a conversation's question about the open buffers. The registry asks the
+    /// editor of the conversation's project.
+    pub(crate) fn answer_host(&mut self, ask: HostAsk, cx: &mut Context<Self>) {
         self.snapshot_live(cx);
         let answer = match ask.question {
             HostQuestion::DirtyPaths => HostAnswer::DirtyPaths(
