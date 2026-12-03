@@ -1,6 +1,6 @@
 # Tandem
 
-Tandem is a code editor written in Rust with a Claude chat beside the code. The chat walks you through a feature from discussion to plan to build. You can write the code yourself, with Claude's guidance at the help level you choose, or hand one step, or the rest of the plan, to Claude and then keep or undo each file it changed.
+Tandem is a code editor written in Rust with a Claude chat beside the code. The chat walks you through a feature from discussion to plan to build. Or let Claude do the work: each conversation says who builds, you or Claude. You can write the code yourself, with Claude's guidance at the help level you choose, or hand one step, or the rest of the plan, to Claude and then keep or undo each file it changed.
 
 Claude runs through Claude Code on your own Claude subscription. Tandem never asks for or uses an API key.
 
@@ -31,6 +31,8 @@ Tandem keeps its state (open tabs, drafts, chat tasks) in `~/Library/Application
 3. **Build.** The chat's **Step** tab shows the active step with guidance: what to do, why, where, and code or pseudocode you can copy. Point at a part of the code to see what it does. Write it, then press **Check my work** (⌥⌘C); the **Chat** tab keeps the step's title and this button in a bar above the message box. A pass moves on to the next step.
 4. **Hand over when you want.** **Do it for me** lets Claude do the active step; **Build the rest for me** lets it do every remaining step.
 5. **Done.** After the last step, Claude checks the task against its "done when" criteria. When they are met, a **Task complete** card shows the goal and what the task took. In a git project it offers **Commit** and **Commit & push**: Claude reviews the changes, writes the message following the repository's conventions and your `CLAUDE.md`, and runs git, asking first as your Permissions setting says. **Close task** marks the task closed and keeps its chat open.
+
+**Who builds.** The **Who builds** button under the message box chooses **Me** (the steps above) or **Claude**. With Claude, Claude does the work as in Claude Code: it edits the project's files directly and runs commands as your Permissions setting says. There is no plan, no step card and no Keep or Undo; use git to undo its changes. A change applies from the next message.
 
 ## Editor commands
 
@@ -86,11 +88,11 @@ Before Claude takes over, Tandem saves your unsaved files and takes a snapshot o
 
 The **Permissions** button next to Model and Effort decides how often Claude asks before it acts. The choice is saved for all projects.
 
-- **Ask** (the default): an Allow/Deny card for each command Tandem does not allow by itself. Claude edits files only during a takeover.
-- **Auto**: Claude Code's auto mode. Its safety check lets routine commands run and asks only about risky ones. Claude still edits files only during a takeover.
+- **Ask** (the default): an Allow/Deny card for each command Tandem does not allow by itself. Claude edits files only during a takeover, or when Claude builds.
+- **Auto**: Claude Code's auto mode. Its safety check lets routine commands run and asks only about risky ones. Claude still edits files only during a takeover, or when Claude builds.
 - **Bypass**: nothing asks. Every command runs, and Claude may edit project files in any turn when you ask it to. The button is shown in the warning colour.
 
-In every mode Claude's edit tools are refused outside the project folder. Keep and Undo exist only for a takeover: a command that runs in another turn, and in Bypass an edit outside a takeover, has no snapshot and cannot be undone in Tandem. The details are in [docs/tandem/companion.md](docs/tandem/companion.md#what-claude-may-do).
+In every mode Claude's edit tools are refused outside the project folder. Keep and Undo exist only for a takeover: a command that runs in another turn, an edit when Claude builds, and in Bypass an edit outside a takeover have no snapshot and cannot be undone in Tandem. The details are in [docs/tandem/companion.md](docs/tandem/companion.md#what-claude-may-do).
 
 ## Tests
 
@@ -111,10 +113,10 @@ Building, verifying, installing and rolling back a local release are described i
 ## Limits
 
 - UTF-8 text files up to 2 MiB, and at most 32 open tabs.
-- One task and one Claude turn at a time.
+- One Claude turn at a time in each conversation. A takeover waits while another conversation of the project runs.
 - The plan is fixed once Build starts; a different plan needs a new task.
 - Undo does not cover ignored files (for example anything in `target/` or `node_modules/`), and cannot restore files over 2 MiB.
-- Keep and Undo cover takeovers only. Commands Claude runs in other turns, and its edits outside a takeover in Bypass, cannot be undone in Tandem.
+- Keep and Undo cover takeovers only. Commands Claude runs in other turns, its edits when Claude builds, and its edits outside a takeover in Bypass cannot be undone in Tandem.
 - A packaged Tandem is a local ad hoc build for your own Mac: it is not notarized, and it contains Anthropic's proprietary Claude Code binary, so it must not be redistributed.
 
 ## More

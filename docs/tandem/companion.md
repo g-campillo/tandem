@@ -37,13 +37,13 @@ Claude
                 ◔ Context ◔ 5h ◔ Weekly ◔ Cache
 ```
 
-The send button sits inside the message box, at its bottom right. The small rings under the box, after the Model, Effort and Permissions buttons, show how full the session's context is, the plan's 5-hour and weekly limits (and any model's own weekly limit, such as Fable), and how much of the prompt cache's time is left: the Cache ring is full when Claude has just written the cache, empties as that time runs out, and is empty and grey once the cache is cold. They turn yellow at 50% and red at 80% (the Cache ring when that share of its time has gone), like the Claude Code status line; pointing at one shows its figures, reset times and countdowns. The rings are redrawn every second while they show. A ring without data is hidden, and so is a limit once its reset time has passed. Tandem asks Claude Code for the plan's usage when the chat connects, every 60 seconds after that and each time the Tandem window becomes active, so use of the same plan elsewhere, such as in the `claude` CLI, shows within a minute.
+The send button sits inside the message box, at its bottom right. The small rings under the box, after the Model, Effort, Permissions and Who builds buttons, show how full the session's context is, the plan's 5-hour and weekly limits (and any model's own weekly limit, such as Fable), and how much of the prompt cache's time is left: the Cache ring is full when Claude has just written the cache, empties as that time runs out, and is empty and grey once the cache is cold. They turn yellow at 50% and red at 80% (the Cache ring when that share of its time has gone), like the Claude Code status line; pointing at one shows its figures, reset times and countdowns. The rings are redrawn every second while they show. A ring without data is hidden, and so is a limit once its reset time has passed. Tandem asks Claude Code for the plan's usage when the chat connects, every 60 seconds after that and each time the Tandem window becomes active, so use of the same plan elsewhere, such as in the `claude` CLI, shows within a minute.
 
 Commands Claude ran, its edits and the files it wrote show in code cards, and code in its replies in boxes that look the same, with the language and a **Copy** button in the top-right corner. A card or box shows at most 16 lines and scrolls inside itself past that, and sideways for long lines, with a scroll bar along each edge that has more; once it reaches its end, the wheel scrolls the chat again. Every **Copy** button in the chat, and the sign-in command's in Settings, shows a check mark and `Copied` for about a second after a click.
 
 While the transcript is scrolled to its very bottom, it stays there as anything new arrives or grows: your message, Claude's reply as it streams, tool calls and their output, the working line, a card, or a taller message box. Scroll up, even a little, and it stays where you left it while Claude goes on; scroll back to the bottom and it follows again. Sending a message, and opening or switching a task, goes to the latest message.
 
-Each project has its own list of tasks. The task button in the chat header shows the active task's title (`Tasks` when there is none) with a border and a `▾`; its menu offers `New task` (also in the **Chat** menu) and lists the tasks as `<title> · <phase>`. A title too wide for the button ends in `…`, and in the menu a title longer than 40 characters is cut to 40 with `…`, so the phase always shows. A new task is titled after your first message: at once with its first line (up to 60 characters), and a few seconds later with a name of three to six words that Claude Haiku writes from the message. The name stays when Claude proposes a plan. If Haiku fails or does not answer within 30 seconds, the first line stays. Tasks that already have a name keep it. `New task` does nothing while the current task is still empty, and you cannot switch tasks while Claude is working.
+Each project has its own list of tasks. The task button in the chat header shows the active task's title (`Tasks` when there is none) with a border and a `▾`; its menu offers `New conversation` (also in the **Chat** menu) and lists the tasks as `<title> · <phase>`. A title too wide for the button ends in `…`, and in the menu a title longer than 40 characters is cut to 40 with `…`, so the phase always shows. A new task is titled after your first message: at once with its first line (up to 60 characters), and a few seconds later with a name of three to six words that Claude Haiku writes from the message. The name stays when Claude proposes a plan. If Haiku fails or does not answer within 30 seconds, the first line stays. Tasks that already have a name keep it. `New conversation` shows an empty conversation that is not in use, or starts a new one. You can switch conversations while Claude works: the conversation you leave goes on, and the menu adds `· working` to it, or `· waiting for you` while a permission card waits.
 
 ### Discuss
 
@@ -143,6 +143,15 @@ A finished task shows `Task complete.`, and the task menu lists it as `<title> �
 
 You can still chat with Claude about a finished task; Claude no longer edits files in it, except in Bypass when you ask for a change. Start a new task for the next feature.
 
+## Who builds
+
+The **Who builds** button under the message box, after Permissions, says who writes the code in the conversation: **Me** or **Claude**. Each conversation keeps its own choice. A new conversation starts with the last choice; before the first choice it is **Me**.
+
+- **Me** is the flow above: Claude guides, and you write the code or hand steps to Claude in a takeover.
+- **Claude** works as Claude Code does: each message starts an agent turn, in which Claude does the work. It edits the files inside the project directly and runs the commands the work needs, as your Permissions setting says (see [What Claude may do](#what-claude-may-do)). There is no plan card, no step card, no snapshot and no Keep or Undo; use git to undo its changes.
+
+A change applies from the next message; a turn that runs keeps its kind. Switching to Claude keeps the task's plan, its steps and their guidance stored, but hides them: the plan card has no buttons, and the second tab and the build cards go away. Switching back to Me shows them again. While Claude builds, **I'll write it**, **Guide me through this step**, **Check my work** (⌥⌘C), **Do it for me**, **Build the rest for me** and **You do it** are refused, and the chat shows `Claude builds in this conversation. Set Who builds to Me to use the plan and its steps.`
+
 ## Help levels
 
 Every guided step uses one of three help levels. The level is saved per language, and the step card's `Help: <level> ▾` button or Settings (⌘,) → **Claude** → **Help level** changes it. The default is Beginner.
@@ -161,7 +170,7 @@ A step's language comes from its file's extension (`.rs` Rust, `.go` Go, `.ts`/`
 
 Two things decide what Claude may do in a turn: the turn's **policy** and the **Permissions** mode you chose.
 
-Tandem runs every Claude turn under one of four policies. Discussing and planning use **discuss**; questions and guidance during the build use **guided**; **Check my work** and the final check use **check**; a takeover uses **takeover**.
+Tandem runs every Claude turn under one of five policies. Discussing and planning use **discuss**; questions and guidance during the build use **guided**; **Check my work** and the final check use **check**; a takeover uses **takeover**; every turn of a conversation where Claude builds uses **agent**. In an agent turn, `propose_plan`, `show_step`, `report_check` and `step_done` are refused.
 
 ### Permissions
 
@@ -177,31 +186,31 @@ In the tables, **Runs** means without a card, **Asks you** means an Allow/Deny c
 
 **Ask**
 
-| | discuss, guided | check | takeover |
-| --- | --- | --- | --- |
-| Read code, search the project and the web | Runs | Runs | Runs |
-| Read-only shell commands | Runs | Runs | Runs |
-| Build, test and lint commands | Asks you | Runs | Runs |
-| Other shell commands | Asks you | Asks you | Claude Code's rules decide |
-| Edit files inside the project | Refused | Refused | Runs |
-| Edit files outside the project | Refused | Refused | Refused |
-| Other tools (for example your MCP servers) | Claude Code's rules decide | Claude Code's rules decide | Claude Code's rules decide |
+| | discuss, guided | check | takeover | agent |
+| --- | --- | --- | --- | --- |
+| Read code, search the project and the web | Runs | Runs | Runs | Runs |
+| Read-only shell commands | Runs | Runs | Runs | Runs |
+| Build, test and lint commands | Asks you | Runs | Runs | Runs |
+| Other shell commands | Asks you | Asks you | Claude Code's rules decide | Claude Code's rules decide |
+| Edit files inside the project | Refused | Refused | Runs | Runs |
+| Edit files outside the project | Refused | Refused | Refused | Refused |
+| Other tools (for example your MCP servers) | Claude Code's rules decide | Claude Code's rules decide | Claude Code's rules decide | Claude Code's rules decide |
 
 **Auto**
 
-| | discuss, guided | check | takeover |
-| --- | --- | --- | --- |
-| Read code, search the project and the web | Runs | Runs | Runs |
-| Read-only shell commands | Runs | Runs | Runs |
-| Build, test and lint commands | Runs | Runs | Runs |
-| Other shell commands | Auto mode decides | Auto mode decides | Auto mode decides |
-| Edit files inside the project | Refused | Refused | Runs |
-| Edit files outside the project | Refused | Refused | Refused |
-| Other tools (for example your MCP servers) | Auto mode decides | Auto mode decides | Auto mode decides |
+| | discuss, guided | check | takeover | agent |
+| --- | --- | --- | --- | --- |
+| Read code, search the project and the web | Runs | Runs | Runs | Runs |
+| Read-only shell commands | Runs | Runs | Runs | Runs |
+| Build, test and lint commands | Runs | Runs | Runs | Runs |
+| Other shell commands | Auto mode decides | Auto mode decides | Auto mode decides | Auto mode decides |
+| Edit files inside the project | Refused | Refused | Runs | Runs |
+| Edit files outside the project | Refused | Refused | Refused | Refused |
+| Other tools (for example your MCP servers) | Auto mode decides | Auto mode decides | Auto mode decides | Auto mode decides |
 
 **Bypass**
 
-| | discuss, guided, check, takeover |
+| | discuss, guided, check, takeover, agent |
 | --- | --- |
 | Read code, search the project and the web | Runs |
 | Read-only shell commands | Runs |
@@ -212,13 +221,13 @@ In the tables, **Runs** means without a card, **Asks you** means an Allow/Deny c
 | Other tools (for example your MCP servers) | Runs |
 
 - **Reading and research are always allowed.** Read-only shell commands are commands such as `ls`, `cat`, `head`, `grep`, `rg`, `find` (without actions such as `-delete` or `-exec`), `git status`, `git diff`, `git log`, `git show`, and `cd` into a subfolder, also chained with `&&` or piped into `head`, `tail`, `grep`, `rg`, `wc`, `sort` or `uniq`. Tandem's rule does not check the paths these commands read, so they can also read files outside the project.
-- **Build, test and lint commands** run without asking during Check my work and a takeover, and in every turn in Auto and Bypass. They include `cargo build`, `cargo check`, `cargo test`, `cargo clippy` and `cargo fmt --check`; `go build`, `go test` and `go vet`; `npm test` and `npm run test|lint|build|typecheck|check`; `tsc --noEmit`; `pytest` and `python -m pytest|unittest`; `ruff check`; `mypy`; `mvn test`; `gradle test`; `swift build` and `swift test`; and `make test|check|lint|build`. A command that would rewrite files (`--fix`, `--write`, `-w`, `cargo fmt` without `--check`) or uses redirection (other than `2>&1`), `;`, `$(…)` or backticks is never treated as read-only or as a build command. The exact rules are in `crates/tandem-claude/helper/src/policy.mjs`.
-- **In Ask and Auto, edits happen only during a takeover.** Outside a takeover, Claude Code's `Edit`, `Write` and `NotebookEdit` tools are refused with a message that tells Claude to explain the change instead. Edits inside the project during a takeover are accepted without a card, and the changes card lets you undo them.
+- **Build, test and lint commands** run without asking during Check my work, a takeover and an agent turn, and in every turn in Auto and Bypass. They include `cargo build`, `cargo check`, `cargo test`, `cargo clippy` and `cargo fmt --check`; `go build`, `go test` and `go vet`; `npm test` and `npm run test|lint|build|typecheck|check`; `tsc --noEmit`; `pytest` and `python -m pytest|unittest`; `ruff check`; `mypy`; `mvn test`; `gradle test`; `swift build` and `swift test`; and `make test|check|lint|build`. A command that would rewrite files (`--fix`, `--write`, `-w`, `cargo fmt` without `--check`) or uses redirection (other than `2>&1`), `;`, `$(…)` or backticks is never treated as read-only or as a build command. The exact rules are in `crates/tandem-claude/helper/src/policy.mjs`.
+- **In Ask and Auto, edits happen only during a takeover and in an agent turn.** In other turns, Claude Code's `Edit`, `Write` and `NotebookEdit` tools are refused with a message that tells Claude to explain the change instead. Edits inside the project during a takeover are accepted without a card, and the changes card lets you undo them. Edits inside the project in an agent turn are accepted without a card too, but no changes card follows.
 - **In Bypass, Claude may edit project files in any turn.** Tandem tells Claude to do so only when you ask for a change in the chat; guidance and checks still explain instead of writing your code. The editor stays editable: an open file without unsaved changes reloads when Claude changes it, and a buffer with unsaved changes is kept and marked `Disk changed`.
 - **Edits outside the project folder are refused in every mode**, also when the path gets there through a symlink. This rule covers Claude Code's edit tools; a shell command is not checked this way.
 - **Other shell commands ask you in Ask** with an Allow/Deny card that shows what Claude wants to do and the exact command. Stop also denies a pending card. There is no "always allow" button. In Auto, Claude Code's auto mode decides, and what it asks about shows the same card. In Bypass they run.
-- **Claude Code's own rules decide the rest in Ask:** shell commands during a takeover that are neither read-only nor build commands, and tools Tandem has no rule for, such as those of your MCP servers. These rules include the allow and deny rules in your Claude Code settings when **Use my Claude Code setup** is on. Whatever they would ask you about shows the same Allow/Deny card. In Auto, auto mode decides these. In Bypass they run, and Tandem also allows what Claude Code would still ask about in its own bypass mode, such as an ask rule in your settings or its check for a dangerous `rm`. Deny rules in your Claude Code settings apply in every mode.
-- **Keep and Undo cover takeovers only.** Tandem takes a snapshot only before a takeover. A command that Claude runs in any other turn, after you allow it in Ask or without a card in Auto and Bypass, can change or delete files, and in Bypass so can an edit outside a takeover. None of these has a snapshot, so Tandem cannot undo them; use version control for that.
+- **Claude Code's own rules decide the rest in Ask:** shell commands during a takeover or an agent turn that are neither read-only nor build commands, and tools Tandem has no rule for, such as those of your MCP servers. These rules include the allow and deny rules in your Claude Code settings when **Use my Claude Code setup** is on. Whatever they would ask you about shows the same Allow/Deny card. In Auto, auto mode decides these. In Bypass they run, and Tandem also allows what Claude Code would still ask about in its own bypass mode, such as an ask rule in your settings or its check for a dangerous `rm`. Deny rules in your Claude Code settings apply in every mode.
+- **Keep and Undo cover takeovers only.** Tandem takes a snapshot only before a takeover. A command that Claude runs in any other turn, after you allow it in Ask or without a card in Auto and Bypass, can change or delete files, and so can an edit in an agent turn, or in Bypass an edit outside a takeover. None of these has a snapshot, so Tandem cannot undo them; use version control for that.
 
 Claude Code's `AskUserQuestion`, plan mode and worktree tools are switched off in every mode, because Tandem's chat and plan card replace them. Tandem uses Claude Code's `bypassPermissions` mode only while Permissions is set to Bypass.
 
@@ -250,7 +259,7 @@ The composer has a **Model** button and, when the selected model supports effort
 
 ## Sessions and resume
 
-Each task has its own Claude Code session. Only the active task's session is open; switching tasks closes it and resumes the selected one. Restarting Tandem, **Reconnect**, switching **Use my Claude Code setup**, and switching Permissions to or from Bypass resume the session too, so Claude remembers the conversation.
+Each conversation has its own Claude Code session and its own helper, so conversations run at the same time, also in one project. A conversation that is idle and not shown for a minute closes its helper; showing it again resumes the session. A takeover waits while another conversation of the project runs, and the project's other conversations wait while a takeover runs. Restarting Tandem, **Reconnect**, switching **Use my Claude Code setup**, and switching Permissions to or from Bypass resume the session too, so Claude remembers the conversation.
 
 If Claude Code can no longer find the session, Tandem starts a new one and opens your next message with a short recap: the goal, the plan's steps marked done or active, and the last six messages. Tandem's own transcript is not affected.
 
@@ -272,7 +281,7 @@ crates/tandem-claude/helper   Node helper (plain JavaScript ES modules, no build
 Claude Code 2.1.334 (bundled with the SDK) → your Claude subscription
 ```
 
-**The helper** (`crates/tandem-claude/helper`) wraps the Claude Agent SDK. It keeps one long-lived SDK session per task in streaming-input mode, so the same session serves discuss, guided, check and takeover turns. A `PreToolUse` hook applies the tables above on every tool call, for the turn's policy and permission mode. Claude Code obeys a hook's refusal in every permission mode, so an edit outside the project is refused in Bypass too. Before each turn the helper sets Claude Code's permission mode: `default` (`acceptEdits` for a takeover) in Ask, `auto` in Auto and `bypassPermissions` in Bypass; a session is started with `allowDangerouslySkipPermissions` only when it is opened in Bypass. The SDK's `canUseTool` callback forwards what still needs approval to Tandem as a permission request, and in Bypass allows it instead. Tandem's own tools are an in-process MCP server named `tandem`:
+**The helper** (`crates/tandem-claude/helper`) wraps the Claude Agent SDK. It keeps one long-lived SDK session per task in streaming-input mode, so the same session serves discuss, guided, check, takeover and agent turns. A `PreToolUse` hook applies the tables above on every tool call, for the turn's policy and permission mode. Claude Code obeys a hook's refusal in every permission mode, so an edit outside the project is refused in Bypass too. Before each turn the helper sets Claude Code's permission mode: `default` (`acceptEdits` for a takeover and an agent turn) in Ask, `auto` in Auto and `bypassPermissions` in Bypass; a session is started with `allowDangerouslySkipPermissions` only when it is opened in Bypass. The SDK's `canUseTool` callback forwards what still needs approval to Tandem as a permission request, and in Bypass allows it instead. Tandem's own tools are an in-process MCP server named `tandem`:
 
 | Tool | What it does |
 | --- | --- |
@@ -312,13 +321,15 @@ The reference conversation in `crates/tandem-claude/helper/test/fixtures/contrac
 
 ## Known limits
 
-- One window, one active task and one Claude turn at a time; nothing runs in the background.
+- One window. Each conversation runs one turn at a time; a takeover needs the project's other conversations to be idle.
+- A takeover's changes card can list files that a conversation where Claude builds changed during the takeover.
+- Each open conversation runs its own helper and asks for the plan's usage every minute.
 - The plan is fixed once Build starts; a different plan needs a new task.
 - Undo does not cover ignored files, cannot restore files over 2 MiB, and does not track files over 64 MiB. A project with more than 20,000 files that are not ignored cannot be taken over.
 - The editor is read-only and saving is paused while Claude edits files.
 - Read-only shell commands are allowed without a card even when they read outside the project.
 - Permission cards have no "always allow"; Claude Code's sandbox option is not used.
-- Keep and Undo cover takeovers only. Commands that Claude runs in other turns, and in Bypass its edits outside a takeover, have no snapshot and cannot be undone in Tandem.
+- Keep and Undo cover takeovers only. Commands that Claude runs in other turns, its edits when Claude builds, and in Bypass its edits outside a takeover have no snapshot and cannot be undone in Tandem.
 - The project-folder rule covers Claude Code's edit tools. Shell commands are not checked this way and can write outside the project.
 - Switching Permissions to or from Bypass reopens the Claude session and waits until Claude is idle.
 - Commands that Claude runs see saved files only; unsaved buffers reach Claude only through `read_editor_buffer`.
