@@ -273,6 +273,9 @@ pub enum Command {
     SelectTask(String),
     Send(String),
     Stop,
+    /// Stop one job Claude Code runs (`ChatState::jobs`), such as a background shell. A
+    /// finished or unknown job changes nothing.
+    StopJob(String),
     Permission {
         allow: bool,
     },

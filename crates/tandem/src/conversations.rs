@@ -351,11 +351,18 @@ impl Conversations {
         self.running(in_set).count()
     }
 
-    /// Stops the turn of each conversation that runs one in the projects that `in_set` picks
-    /// by their key.
+    /// Stops the turn, or else the work Claude Code runs, of each conversation where Claude
+    /// works in the projects that `in_set` picks by their key.
     pub fn stop_where(&self, in_set: impl Fn(&str) -> bool) {
         for live in self.running(in_set) {
+            let state = live.companion.state();
             live.companion.send(Command::Stop);
+            // While a turn runs, Claude Code's interrupt stops the background tasks itself.
+            if state.turn.is_none() && state.unprompted_turn.is_none() {
+                for job in &state.jobs {
+                    live.companion.send(Command::StopJob(job.id.clone()));
+                }
+            }
         }
     }
 

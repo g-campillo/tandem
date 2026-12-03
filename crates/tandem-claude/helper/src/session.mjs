@@ -865,6 +865,16 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     assertCanStart,
     runTurn,
     interrupt,
+    /** Asks Claude Code to stop job `job`; a task_notification follows when it has. */
+    async stopJob(job) {
+      if (!q) {
+        throw codedError('no_session', 'No Claude session is open.');
+      }
+      if (typeof q.stopTask !== 'function') {
+        throw codedError('unsupported', 'This Claude Code cannot stop a single task.');
+      }
+      await q.stopTask(job);
+    },
     close,
     /** Fetches the plan's limits now unless one started under 10 s ago; never awaited. */
     refreshUsage: requestLimits,

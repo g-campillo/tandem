@@ -519,6 +519,7 @@ impl Controller {
             Command::SelectTask(id) => self.select_task(&id),
             Command::Send(text) => self.send_message(&text),
             Command::Stop => self.stop(),
+            Command::StopJob(job) => self.stop_job(job),
             Command::Permission { allow } => self.answer_permission(allow),
             Command::SetModel(value) => self.set_model(value),
             Command::SetEffort(value) => self.set_effort(value),
@@ -772,6 +773,18 @@ impl Controller {
         }
         if let Some(client) = &self.client {
             let _ = client.command(|id| Outgoing::RefreshUsage { id });
+        }
+    }
+
+    /// Asks the helper to stop one job. The reply is not waited for (an unread reply is
+    /// dropped in `helper`); the job leaves `ChatState::jobs` when Claude Code reports it
+    /// stopped.
+    fn stop_job(&self, job: String) {
+        if !matches!(self.snapshot().connection, Connection::Ready { .. }) {
+            return;
+        }
+        if let Some(client) = &self.client {
+            let _ = client.command(|id| Outgoing::StopJob { id, job });
         }
     }
 

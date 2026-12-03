@@ -81,6 +81,28 @@ fn a_conversation_with_jobs_is_not_suspended() {
 }
 
 #[test]
+fn stop_job_asks_the_helper_to_stop_that_job() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                jobs(&[job("task_shell", "shell", true)]),
+                expect(json!({"type": "stop_job", "job": "task_shell"})),
+                reply_ok(json!({})),
+                jobs(&[]),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.wait_for("the shell", |state| !state.jobs.is_empty());
+    harness.send(Command::StopJob("task_shell".into()));
+    let state = harness.wait_for("no jobs", |state| state.jobs.is_empty());
+    assert!(!view::claude_works(&state), "nothing runs any more");
+    harness.finish();
+}
+
+#[test]
 fn jobs_are_forgotten_when_the_helper_stops() {
     let harness = Harness::started(
         &[

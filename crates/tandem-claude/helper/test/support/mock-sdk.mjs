@@ -315,9 +315,10 @@ function taskStarted(fields) {
 /**
  * Claude Code's task messages: a subagent with its own text and a tool call, a workflow, a
  * background shell, two background subagents, and tasks Tandem leaves out. The workflow, the
- * shell and `task_bg` still run when the turn ends.
+ * shell and `task_bg` still run when the turn ends; they go into `liveJobs` as they start,
+ * so `stopTask` can stop them.
  */
-function* jobsScenario(cwd) {
+function* jobsScenario(cwd, liveJobs) {
   const now = Date.now();
   yield REQUESTING;
   yield toolUse('toolu_j', 'Agent', {
@@ -378,6 +379,7 @@ function* jobsScenario(cwd) {
     summary: 'parse is called once, in src/main.rs.',
   };
   yield toolResults(null, [['toolu_j', 'parse is called once, in src/main.rs.']]);
+  liveJobs.add('task_wf');
   yield taskStarted({
     task_id: 'task_wf',
     task_type: 'local_workflow',
@@ -436,6 +438,7 @@ function* jobsScenario(cwd) {
     description: 'Start the dev server',
     run_in_background: true,
   });
+  liveJobs.add('task_shell');
   yield taskStarted({
     task_id: 'task_shell',
     tool_use_id: 'toolu_s',
@@ -450,6 +453,7 @@ function* jobsScenario(cwd) {
     prompt: 'Watch the logs.',
     run_in_background: true,
   });
+  liveJobs.add('task_bg');
   yield taskStarted({
     task_id: 'task_bg',
     tool_use_id: 'toolu_k',
@@ -531,6 +535,15 @@ export function query({ prompt, options }) {
   let wakeInterrupt = null;
   /** The `live` mode's default replies so far, which number their message ids. */
   let liveReplies = 0;
+  /** The jobs scenario's tasks that still run, which `stopTask` can stop. */
+  const liveJobs = new Set();
+  /**
+   * Task notifications from stopTask, which the session reads before the scenario's next
+   * message.
+   */
+  const notifications = [];
+  let wakeNotification = null;
+  let pendingMessage = null;
 
   function interrupted() {
     if (interrupts > 0) {
@@ -596,7 +609,7 @@ export function query({ prompt, options }) {
           yield* apiErrorScenario();
           break;
         case 'jobs':
-          yield* jobsScenario(options.cwd);
+          yield* jobsScenario(options.cwd, liveJobs);
           break;
         case 'cut_off':
           // A real response stopped by the output limit: it has an error and real usage.
@@ -751,8 +764,40 @@ export function query({ prompt, options }) {
     };
   }
 
+  /**
+   * The calls on one task, left out when MOCK_NO_TASK_CALLS is `1`, as from a Claude Code
+   * that lacks them. `stopTask` stops one of the jobs scenario's live tasks and tells the
+   * session, even between turns.
+   */
+  function taskCalls() {
+    if (options.env?.MOCK_NO_TASK_CALLS === '1') {
+      return {};
+    }
+    return {
+      stopTask(id) {
+        record.calls.push(['stopTask', id]);
+        if (liveJobs.delete(id)) {
+          // On a later turn of the event loop, so the reply to stop_job always comes first.
+          setTimeout(() => {
+            notifications.push({
+              type: 'system',
+              subtype: 'task_notification',
+              task_id: id,
+              status: 'stopped',
+              output_file: '',
+              summary: '',
+            });
+            wakeNotification?.();
+          }, 0);
+        }
+        return Promise.resolve();
+      },
+    };
+  }
+
   const handle = {
     ...usageCalls(),
+    ...taskCalls(),
     [Symbol.asyncIterator]() {
       return this;
     },
@@ -760,7 +805,32 @@ export function query({ prompt, options }) {
       if (closed) {
         return Promise.resolve(done);
       }
-      return Promise.race([messages.next(), closedSignal]);
+      if (notifications.length > 0) {
+        return Promise.resolve({ done: false, value: notifications.shift() });
+      }
+      // A notification can win the race; the scenario's message then waits for the next call.
+      pendingMessage ??= messages.next();
+      const message = pendingMessage;
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const settle = (finish, value) => {
+          if (!settled) {
+            settled = true;
+            wakeNotification = null;
+            finish(value);
+          }
+        };
+        // The scenario's message, or its failure, goes to the one call still waiting for it.
+        const take = (finish) => (value) => {
+          if (!settled && pendingMessage === message) {
+            pendingMessage = null;
+            settle(finish, value);
+          }
+        };
+        message.then(take(resolve), take(reject));
+        closedSignal.then((value) => settle(resolve, value));
+        wakeNotification = () => settle(resolve, { done: false, value: notifications.shift() });
+      });
     },
     return() {
       return Promise.resolve(done);

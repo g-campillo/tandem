@@ -224,9 +224,16 @@ fn jobs_carry_the_expected_values() {
     assert_eq!(first[0].agent_type.as_deref(), Some("explorer"));
     assert!(!first[0].background);
 
-    let last = lists.last().unwrap();
-    let ids: Vec<&str> = last.iter().map(|job| job.id.as_str()).collect();
-    assert_eq!(ids, ["task_wf", "task_shell", "task_bg"]);
+    let ids = |jobs: &[Job]| -> Vec<String> { jobs.iter().map(|job| job.id.clone()).collect() };
+    let (stopped, earlier) = lists.split_last().unwrap();
+    assert_eq!(
+        ids(stopped),
+        ["task_wf", "task_bg"],
+        "the shell leaves the list when it was stopped"
+    );
+    // The list as the `jobs` turn left it, before Tandem stopped the shell.
+    let last = earlier.last().unwrap();
+    assert_eq!(ids(last), ["task_wf", "task_shell", "task_bg"]);
     let (workflow, shell, agent) = (&last[0], &last[1], &last[2]);
     assert_eq!(workflow.kind, JobKind::Workflow);
     assert!(workflow.background);

@@ -84,6 +84,12 @@ pub enum Outgoing {
         cwd: String,
         text: String,
     },
+    /// Asks Claude Code to stop job `job` (`Job::id`). It replies at once; the job leaves
+    /// the `jobs` list when Claude Code reports it stopped.
+    StopJob {
+        id: u64,
+        job: String,
+    },
     /// Answers a helper `request` with the same id.
     Response {
         id: String,
@@ -122,7 +128,7 @@ pub enum Incoming {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct WireError {
     /// One of `bad_request`, `no_session`, `busy`, `auth_refused`, `resume_failed`,
-    /// `spawn_failed`, `timeout`, `internal`.
+    /// `spawn_failed`, `timeout`, `unsupported`, `internal`.
     pub code: String,
     pub message: String,
 }

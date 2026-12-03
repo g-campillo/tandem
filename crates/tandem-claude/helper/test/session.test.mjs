@@ -1626,6 +1626,50 @@ test('the end of a turn keeps background jobs', async () => {
   assert.deepEqual(last.jobs.map((job) => job.id), ['task_wf', 'task_shell', 'task_bg']);
 });
 
+test('stop_job stops that job and its notification takes it off the list', async () => {
+  const h = start();
+  const { query } = await h.open();
+  await runJobs(h);
+  const from = h.frames.length;
+  const id = h.send({ type: 'stop_job', job: 'task_shell' });
+  const reply = await h.waitFor(isReply(id), from);
+  assert.deepEqual(reply, { type: 'reply', id, ok: true, data: {} });
+  const sent = await h.waitFor(isEvent('jobs'), from);
+  assert.deepEqual(sent.jobs.map((job) => job.id), ['task_wf', 'task_bg']);
+  assert.ok(h.frames.indexOf(reply) < h.frames.indexOf(sent), 'the reply comes first');
+  const stops = query.calls.filter(([name]) => name === 'stopTask');
+  assert.deepEqual(stops, [['stopTask', 'task_shell']]);
+});
+
+test('stop_job needs a session, a job id and a Claude Code that can stop one task', async () => {
+  // (environment, open a session first, the frame's job field, code, message)
+  const cases = [
+    [{}, false, { job: 'task_shell' }, 'no_session', 'No Claude session is open.'],
+    [{}, true, { job: '' }, 'bad_request', 'stop_job and read_job_output need a job id.'],
+    [{}, true, {}, 'bad_request', 'stop_job and read_job_output need a job id.'],
+    [
+      { MOCK_NO_TASK_CALLS: '1' },
+      true,
+      { job: 'task_shell' },
+      'unsupported',
+      'This Claude Code cannot stop a single task.',
+    ],
+  ];
+  for (const [env, opened, job, code, message] of cases) {
+    const h = start(env);
+    if (opened) {
+      await h.open();
+    }
+    const id = h.send({ type: 'stop_job', ...job });
+    const reply = await h.waitFor(isReply(id));
+    assert.deepEqual(
+      reply,
+      { type: 'reply', id, ok: false, error: { code, message } },
+      `${code}: ${JSON.stringify(job)}`,
+    );
+  }
+});
+
 // --- turns Claude Code starts on its own ----------------------------------------------
 
 test('a turn Claude Code starts on its own runs from its first main message to its result', async () => {
