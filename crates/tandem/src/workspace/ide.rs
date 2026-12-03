@@ -27,6 +27,7 @@ mod snippets;
 mod symbols;
 
 pub(super) use calls::CallDirection;
+pub(in crate::workspace) use complete::{move_selection, scrolled_top, visible_top};
 pub(super) use rules::register_language_rules;
 pub(crate) use settings::EditorPrefsVersion;
 

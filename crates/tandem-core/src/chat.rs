@@ -129,6 +129,17 @@ impl PermissionMode {
     }
 }
 
+/// What Send does while Claude works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhileWorking {
+    /// Claude gets the message in the running turn, at its next step.
+    #[default]
+    Steer,
+    /// The message goes as the next turn once the running one ends.
+    Queue,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatPrefs {
@@ -139,6 +150,7 @@ pub struct ChatPrefs {
     pub help_levels: BTreeMap<String, HelpLevel>,
     /// The builder that a new conversation starts with: the last one chosen.
     pub last_builder: Builder,
+    pub while_working: WhileWorking,
 }
 
 impl Default for ChatPrefs {
@@ -150,6 +162,7 @@ impl Default for ChatPrefs {
             permission_mode: PermissionMode::Ask,
             help_levels: BTreeMap::new(),
             last_builder: Builder::Me,
+            while_working: WhileWorking::Steer,
         }
     }
 }
@@ -842,11 +855,45 @@ where
     Ok(ToolDetail::from_value(Value::deserialize(deserializer)?))
 }
 
+/// A file the user attached to a message. Claude gets its content with the message; the
+/// transcript keeps only the path and the kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// The absolute path.
+    pub path: String,
+    pub kind: AttachmentKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Text,
+    Image,
+    Pdf,
+}
+
+/// A list field read leniently: anything but a list of the right shape is empty.
+fn lenient_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Ok(lenient(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ItemKind {
     User {
         text: String,
+        /// The files attached to the message. Items saved before attachments have none, and a
+        /// message without any is saved as before.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "lenient_list"
+        )]
+        attachments: Vec<Attachment>,
     },
     Assistant {
         text: String,
@@ -901,6 +948,14 @@ pub enum ItemKind {
 }
 
 impl ItemKind {
+    /// A message from the user with no attachments.
+    pub fn user(text: impl Into<String>) -> ItemKind {
+        ItemKind::User {
+            text: text.into(),
+            attachments: Vec::new(),
+        }
+    }
+
     /// A tool call known only by its kind and label, as items were saved before tool calls
     /// carried details.
     pub fn activity(kind: ActivityKind, label: impl Into<String>) -> ItemKind {
@@ -1171,8 +1226,27 @@ mod tests {
                 permission_mode: PermissionMode::Ask,
                 help_levels: BTreeMap::new(),
                 last_builder: Builder::Me,
+                while_working: WhileWorking::Steer,
             }
         );
+    }
+
+    #[test]
+    fn prefs_saved_without_while_working_steer_and_queue_round_trips() {
+        let saved_before = serde_json::from_str::<ChatPrefs>(
+            r#"{"model":"opus","effort":null,"use_my_setup":false,"help_levels":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(saved_before.while_working, WhileWorking::Steer);
+        assert_eq!(ChatPrefs::default().while_working, WhileWorking::Steer);
+
+        let prefs = ChatPrefs {
+            while_working: WhileWorking::Queue,
+            ..ChatPrefs::default()
+        };
+        let json = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(json["while_working"], "queue");
+        assert_eq!(serde_json::from_value::<ChatPrefs>(json).unwrap(), prefs);
     }
 
     #[test]
@@ -1861,6 +1935,44 @@ mod tests {
             (id, tool, parent, detail, result),
             (None, None, None, None, None)
         );
+    }
+
+    #[test]
+    fn a_user_message_without_attachments_saves_as_before() {
+        let json = serde_json::to_value(ItemKind::user("hi")).unwrap();
+        assert_eq!(json, serde_json::json!({"type":"user","text":"hi"}));
+        assert_eq!(
+            serde_json::from_value::<ItemKind>(json).unwrap(),
+            ItemKind::user("hi")
+        );
+    }
+
+    #[test]
+    fn a_user_message_round_trips_its_attachments() {
+        let item = ItemKind::User {
+            text: "hi".into(),
+            attachments: vec![Attachment {
+                path: "/a.txt".into(),
+                kind: AttachmentKind::Text,
+            }],
+        };
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "user", "text": "hi",
+                "attachments": [{"path": "/a.txt", "kind": "text"}]
+            })
+        );
+        assert_eq!(serde_json::from_value::<ItemKind>(json).unwrap(), item);
+    }
+
+    #[test]
+    fn attachments_of_the_wrong_shape_read_as_none() {
+        let item: ItemKind =
+            serde_json::from_value(serde_json::json!({"type":"user","text":"hi","attachments":5}))
+                .unwrap();
+        assert_eq!(item, ItemKind::user("hi"));
     }
 
     #[test]

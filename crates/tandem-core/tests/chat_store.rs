@@ -3,10 +3,10 @@ use std::path::Path;
 use std::time::Duration;
 use tandem_core::Store;
 use tandem_core::chat::{
-    ActivityKind, BreakdownItem, Builder, ChangeKind, ChangeSet, ChangeSetStatus, ChatPrefs,
-    Decision, EditAction, EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode,
-    PermissionMode, Phase, Placement, Plan, PlanStep, StepKind, TakeoverScope, ToolDetail,
-    ToolResult,
+    ActivityKind, Attachment, AttachmentKind, BreakdownItem, Builder, ChangeKind, ChangeSet,
+    ChangeSetStatus, ChatPrefs, Decision, EditAction, EditLocation, FileChange, Guidance,
+    HelpLevel, ItemKind, Mode, PermissionMode, Phase, Placement, Plan, PlanStep, StepKind,
+    TakeoverScope, ToolDetail, ToolResult, WhileWorking,
 };
 
 /// Lets `now_ms()` move on so update-time ordering is observable.
@@ -127,6 +127,7 @@ fn chat_prefs_remember_the_last_builder() {
             permission_mode: PermissionMode::Bypass,
             help_levels: [("rust".to_string(), HelpLevel::Expert)].into(),
             last_builder: Builder::Me,
+            while_working: WhileWorking::Steer,
         }
     );
 }
@@ -370,15 +371,36 @@ fn a_tool_call_and_its_result_survive_a_reload() {
 }
 
 #[test]
+fn a_user_item_with_attachments_reads_back_equal() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    let task = store.create_chat_task("/p").unwrap();
+    let kind = ItemKind::User {
+        text: "What is wrong here?".into(),
+        attachments: vec![
+            Attachment {
+                path: "/tmp/error.log".into(),
+                kind: AttachmentKind::Text,
+            },
+            Attachment {
+                path: "/tmp/screen.png".into(),
+                kind: AttachmentKind::Image,
+            },
+        ],
+    };
+    let appended = store.append_chat_item(&task.id, &kind).unwrap();
+    assert_eq!(appended.kind, kind);
+    assert_eq!(store.chat_items(&task.id).unwrap(), [appended]);
+}
+
+#[test]
 fn items_keep_their_order_and_belong_to_one_task() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = Store::open(directory.path()).unwrap();
     let task = store.create_chat_task("/p").unwrap();
     let other = store.create_chat_task("/p").unwrap();
     let kinds = [
-        ItemKind::User {
-            text: "Add a --json flag".into(),
-        },
+        ItemKind::user("Add a --json flag"),
         ItemKind::activity(ActivityKind::Read, "src/cli.rs"),
         ItemKind::Permission {
             title: "Run npm install".into(),

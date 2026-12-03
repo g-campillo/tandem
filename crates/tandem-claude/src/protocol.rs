@@ -32,6 +32,18 @@ pub struct Turn {
     pub model: String,
     pub effort: Option<String>,
     pub permission_mode: PermissionMode,
+    /// Absolute paths of the files attached to the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// A message for the running turn: Claude reads it at its next step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Steer {
+    pub text: String,
+    /// Absolute paths of the files attached to the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// Which tool permissions the helper applies during a turn.
@@ -62,6 +74,13 @@ pub enum Outgoing {
         id: u64,
         #[serde(flatten)]
         turn: Turn,
+    },
+    /// Gives the running turn another user message; the error code `no_turn` means no turn
+    /// can take it.
+    Steer {
+        id: u64,
+        #[serde(flatten)]
+        steer: Steer,
     },
     Interrupt {
         id: u64,
@@ -132,8 +151,8 @@ pub enum Incoming {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct WireError {
-    /// One of `bad_request`, `no_session`, `busy`, `auth_refused`, `resume_failed`,
-    /// `spawn_failed`, `timeout`, `unsupported`, `internal`.
+    /// One of `bad_request`, `no_session`, `busy`, `no_turn`, `auth_refused`,
+    /// `resume_failed`, `spawn_failed`, `timeout`, `unsupported`, `attachment`, `internal`.
     pub code: String,
     pub message: String,
 }
@@ -369,6 +388,11 @@ pub enum Event {
         wanted: PermissionMode,
         reason: String,
     },
+    /// Claude Code's slash commands changed: the list replaces the one Tandem has.
+    Commands {
+        #[serde(default, deserialize_with = "lenient_list")]
+        commands: Vec<SlashCommand>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -512,6 +536,8 @@ pub struct SessionData {
     pub account: Account,
     pub claude_code_version: Option<String>,
     pub models: Vec<ModelChoice>,
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub commands: Vec<SlashCommand>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -538,6 +564,18 @@ pub struct ModelChoice {
     pub description: String,
     #[serde(default)]
     pub efforts: Vec<String>,
+}
+
+/// A slash command Claude Code offers in the session.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SlashCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub argument_hint: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
 }
 
 /// One protocol line: the frame as JSON with `"v":1` first, then a newline.
@@ -682,6 +720,7 @@ mod tests {
                     model: "default".into(),
                     effort: None,
                     permission_mode: mode,
+                    attachments: Vec::new(),
                 },
             };
             let open = Outgoing::OpenSession {
@@ -715,10 +754,65 @@ mod tests {
                 model: "default".into(),
                 effort: None,
                 permission_mode: PermissionMode::Ask,
+                attachments: Vec::new(),
             },
         };
         let line: Value = serde_json::from_slice(&encode(&turn).unwrap()).unwrap();
         assert_eq!(line["policy"], "agent", "{line}");
+    }
+
+    fn turn_frame(attachments: Vec<String>) -> Outgoing {
+        Outgoing::Turn {
+            id: 4,
+            turn: Turn {
+                text: "Read these".into(),
+                policy: Policy::Discuss,
+                model: "default".into(),
+                effort: None,
+                permission_mode: PermissionMode::Ask,
+                attachments,
+            },
+        }
+    }
+
+    #[test]
+    fn a_turn_carries_the_paths_of_its_attachments() {
+        let frame = turn_frame(vec!["/tmp/a.txt".into(), "/tmp/shot.png".into()]);
+        let line: Value = serde_json::from_slice(&encode(&frame).unwrap()).unwrap();
+        assert_eq!(
+            line["attachments"],
+            json!(["/tmp/a.txt", "/tmp/shot.png"]),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_steer_without_attachments_has_only_its_text() {
+        let frame = Outgoing::Steer {
+            id: 1,
+            steer: Steer {
+                text: "x".into(),
+                attachments: Vec::new(),
+            },
+        };
+        let line = encode(&frame).unwrap();
+        assert_eq!(
+            line,
+            b"{\"v\":1,\"type\":\"steer\",\"id\":1,\"text\":\"x\"}\n"
+        );
+        let decoded: Outgoing = serde_json::from_slice(&line[..line.len() - 1]).unwrap();
+        assert_eq!(decoded, frame);
+    }
+
+    #[test]
+    fn a_turn_without_attachments_has_no_attachments_key() {
+        let line = encode(&turn_frame(Vec::new())).unwrap();
+        assert_eq!(
+            line,
+            b"{\"v\":1,\"type\":\"turn\",\"id\":4,\"text\":\"Read these\",\"policy\":\"discuss\",\"model\":\"default\",\"effort\":null,\"permission_mode\":\"ask\"}\n"
+        );
+        let frame: Outgoing = serde_json::from_slice(&line[..line.len() - 1]).unwrap();
+        assert_eq!(frame, turn_frame(Vec::new()));
     }
 
     fn event(line: &str) -> Event {
@@ -983,6 +1077,56 @@ mod tests {
                 ttl: None,
             }
         );
+    }
+
+    #[test]
+    fn a_commands_event_lists_the_slash_commands() {
+        assert_eq!(
+            event(
+                r#"{"v":1,"type":"event","event":"commands","commands":[{"name":"deploy","description":"Deploy","argument_hint":"<env>","aliases":["ship"]},{"name":"compact"}]}"#
+            ),
+            Event::Commands {
+                commands: vec![
+                    SlashCommand {
+                        name: "deploy".into(),
+                        description: "Deploy".into(),
+                        argument_hint: "<env>".into(),
+                        aliases: vec!["ship".into()],
+                    },
+                    SlashCommand {
+                        name: "compact".into(),
+                        description: String::new(),
+                        argument_hint: String::new(),
+                        aliases: Vec::new(),
+                    },
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn a_damaged_commands_list_is_empty_instead_of_unknown() {
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"commands","commands":5}"#),
+            Event::Commands {
+                commands: Vec::new()
+            }
+        );
+    }
+
+    #[test]
+    fn session_data_without_commands_has_none() {
+        let mut data = json!({
+            "auth": {"ok": true},
+            "account": {"subscription": null, "provider": null},
+            "claude_code_version": null,
+            "models": [],
+        });
+        let session: SessionData = serde_json::from_value(data.clone()).unwrap();
+        assert!(session.commands.is_empty());
+        data["commands"] = json!("compact");
+        let session: SessionData = serde_json::from_value(data).unwrap();
+        assert!(session.commands.is_empty());
     }
 
     #[test]

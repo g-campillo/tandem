@@ -459,12 +459,7 @@ fn other_conversations_wait_during_a_handover() {
     let state = peer_finished_with(&peer, "B done.");
     assert_eq!(peer.sent_of("turn").len(), 1);
     assert_eq!(state.banner, None);
-    assert_eq!(
-        state.items[0].kind,
-        ItemKind::User {
-            text: "Hello from B".into()
-        }
-    );
+    assert_eq!(state.items[0].kind, ItemKind::user("Hello from B"));
     peer.finish();
     harness.finish();
 }

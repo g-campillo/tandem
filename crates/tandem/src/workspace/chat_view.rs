@@ -12,6 +12,7 @@ use super::chat_timeline::{
 use super::chat_tools::{SPARK, claude_header, marked_row, spark, timeline_row};
 use super::chrome_logic::tooltip;
 use super::commands::shortcut;
+use super::composer_attach::attachment_chip;
 use super::conversation::{ConversationRequest, ConversationView};
 use super::fonts::{Face, FaceStyle as _};
 use super::panels::code_note;
@@ -35,9 +36,10 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use std::cell::Cell;
 use std::rc::Rc;
+use tandem_claude::queue::SendAction;
 use tandem_claude::view::{
-    self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, DoneCard,
-    StepBlock, StepCard, WorkingRow,
+    self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerButtons, ConnectionNotice,
+    DoneCard, StepBlock, StepCard, StopButton, WorkingRow,
 };
 use tandem_claude::{ChatState, TakeoverRequest};
 use tandem_core::chat::{
@@ -691,10 +693,34 @@ impl ConversationView {
     fn you_row(&self, item: &ChatItem, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
-        let text = match &item.kind {
-            ItemKind::User { text } => text.clone(),
-            _ => String::new(),
+        let (text, attachments) = match &item.kind {
+            ItemKind::User { text, attachments } => (text.clone(), attachments.as_slice()),
+            _ => (String::new(), &[][..]),
         };
+        // A message of files alone shows only their chips.
+        let bubble = (!text.is_empty() || attachments.is_empty()).then(|| {
+            div()
+                .max_w(relative(0.85))
+                .min_w_0()
+                .px_3()
+                .py_2()
+                .rounded(px(RADIUS_CARD))
+                .bg(p.selected)
+                .text_color(p.selected_foreground)
+                .child(text)
+        });
+        let chips = (!attachments.is_empty()).then(|| {
+            div()
+                .id(("chat-item-chips", item.id as usize))
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap_1()
+                .max_w(relative(0.85))
+                .children(attachments.iter().enumerate().map(|(index, attachment)| {
+                    attachment_chip(("chip", index), attachment, None, cx)
+                }))
+        });
         div()
             .id(("chat-item", item.id as usize))
             .v_flex()
@@ -703,17 +729,8 @@ impl ConversationView {
             .min_w_0()
             .pb_3()
             .child(speaker("You", p, small))
-            .child(
-                div()
-                    .max_w(relative(0.85))
-                    .min_w_0()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(RADIUS_CARD))
-                    .bg(p.selected)
-                    .text_color(p.selected_foreground)
-                    .child(text),
-            )
+            .children(bubble)
+            .children(chips)
             .into_any_element()
     }
 
@@ -750,7 +767,7 @@ impl ConversationView {
         let card_top = self.dot_top(CARD_TEXT_TOP, cx);
         let card = |content: AnyElement| (content, card_top, 12.);
         let (content, dot_top, gap) = match &item.kind {
-            ItemKind::User { text } | ItemKind::Notice { text } => (
+            ItemKind::User { text, .. } | ItemKind::Notice { text } => (
                 div()
                     .min_w_0()
                     .text_size(small)
@@ -1792,9 +1809,9 @@ impl ConversationView {
     }
 
     /// The composer: on the Chat tab the build card's bar (`bar`), the panel of the work
-    /// Claude Code runs (`job_panel`), then one box with the message and, inside it at the
-    /// bottom right, the Send (or Stop) button; under the box the row of pickers and usage
-    /// rings (`composer_footer`).
+    /// Claude Code runs (`job_panel`), the queued messages, then one box with the message
+    /// and, inside it at the bottom right, Send with Stop beside it while Claude works; under
+    /// the box the row of pickers and usage rings (`composer_footer`).
     fn chat_composer(
         &self,
         state: &ChatState,
@@ -1803,9 +1820,13 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let draft_is_empty = self.composer.read(cx).value().trim().is_empty();
-        let mode = view::composer_mode(state, draft_is_empty);
+        let buttons = view::composer_buttons(
+            state,
+            &self.composer.read(cx).value(),
+            !self.draft_attachments.is_empty(),
+        );
         let focused = self.composer.focus_handle(cx).is_focused(window);
+        let focus = p.focus;
         // The box draws the field's border, fill and focus ring, so the button sits inside
         // them, beside the message at its bottom right: the box is one line tall while the
         // message is, and grows with it up to eight lines.
@@ -1823,23 +1844,42 @@ impl ConversationView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.composer.focus_handle(cx).focus(window, cx)),
             )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.attach_paths(paths.paths().to_vec(), cx)
+            }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(focus))
+            .child(
+                div()
+                    .flex_none()
+                    .pl(px(6.))
+                    .pb(px(6.))
+                    .child(self.attach_button(cx)),
+            )
             .child(
                 // The field fills its frame, so a column of its own gives it the width
-                // left of the button.
-                div().v_flex().flex_1().min_w_0().child(
-                    Textarea::new(&self.composer)
-                        .appearance(false)
-                        .aria_label("Message Claude")
-                        .face(&ui_fonts(cx).chat),
-                ),
+                // between the buttons.
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .children(self.draft_chips(cx))
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .aria_label("Message Claude")
+                            .face(&ui_fonts(cx).chat),
+                    ),
             )
             .child(
                 div()
                     .flex_none()
                     .pr(px(6.))
                     .pb(px(6.))
-                    .child(self.composer_action(mode, cx)),
+                    .child(self.composer_actions(buttons, cx)),
             );
+        let message = self
+            .list_keys(message, cx)
+            .children(self.composer_list(focused, cx));
         div()
             .v_flex()
             .flex_shrink_0()
@@ -1854,6 +1894,7 @@ impl ConversationView {
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
             })
+            .children(self.queue_panel(state, cx))
             .child(message)
             .child(self.composer_footer(state, window, cx))
             .into_any_element()
@@ -1945,37 +1986,45 @@ impl ConversationView {
             .into_any_element()
     }
 
-    fn composer_action(&self, mode: ComposerMode, cx: &mut Context<Self>) -> AnyElement {
-        match mode {
-            ComposerMode::Send => Button::new("chat-send")
-                .icon(Lucide::ArrowUp)
-                .primary()
-                .small()
-                .accessibility_label("Send")
-                .tooltip(tooltip("Send", "↵"))
-                .on_click(cx.listener(|this, _, window, cx| this.chat_send(window, cx))),
-            ComposerMode::Stop => Button::new("chat-stop")
+    /// Stop, while a turn runs, then Send, which steers or queues while Claude works.
+    fn composer_actions(&self, buttons: ComposerButtons, cx: &mut Context<Self>) -> AnyElement {
+        let stop = buttons.stop.map(|stop| match stop {
+            StopButton::Stop => Button::new("chat-stop")
                 .icon(IconName::Square)
                 .danger()
                 .small()
                 .accessibility_label("Stop")
                 .tooltip(tooltip("Stop Claude", shortcut("Stop Claude")))
                 .on_click(cx.listener(|this, _, _, _| this.send(Command::Stop))),
-            ComposerMode::Stopping => Button::new("chat-stopping")
+            StopButton::Stopping => Button::new("chat-stopping")
                 .icon(Spinner::new())
                 .small()
                 .disabled(true)
                 .accessibility_label("Stopping…")
                 .tooltip("Stopping…"),
-            ComposerMode::Disabled(reason) => Button::new("chat-send")
-                .icon(Lucide::ArrowUp)
-                .primary()
-                .small()
-                .disabled(true)
-                .accessibility_label("Send")
-                .tooltip(reason),
-        }
-        .into_any_element()
+        });
+        let send = Button::new("chat-send")
+            .icon(Lucide::ArrowUp)
+            .primary()
+            .small()
+            .accessibility_label("Send");
+        let send = match buttons.send {
+            Ok(action) => send
+                .tooltip(match action {
+                    SendAction::Send => tooltip("Send", "↵"),
+                    SendAction::Steer => {
+                        tooltip("Send to Claude now: it reads this at its next step", "↵")
+                    }
+                    SendAction::Queue => tooltip("Queue: sends when Claude finishes", "↵"),
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.chat_send(window, cx))),
+            Err(reason) => send.disabled(true).tooltip(reason),
+        };
+        h_flex()
+            .gap_1()
+            .children(stop)
+            .child(send)
+            .into_any_element()
     }
 }
 

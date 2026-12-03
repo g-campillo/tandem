@@ -435,6 +435,7 @@ mod tests {
         let mut state = state_with(vec![
             ItemKind::User {
                 text: "Find the callers.".into(),
+                attachments: Vec::new(),
             },
             agent_call("toolu_a", "Find callers", None),
             grep_call("toolu_g", "toolu_a"),

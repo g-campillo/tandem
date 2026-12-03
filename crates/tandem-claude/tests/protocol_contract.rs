@@ -86,6 +86,35 @@ fn the_fixture_asks_for_fresh_usage() {
 }
 
 #[test]
+fn a_steer_without_a_running_turn_is_refused_with_no_turn() {
+    assert!(
+        frames("to_helper")
+            .iter()
+            .any(|frame| frame["type"] == "steer"),
+        "the fixture sends steer"
+    );
+    let error = frames("from_helper")
+        .iter()
+        .find_map(
+            |frame| match protocol::decode(&serde_json::to_vec(frame).unwrap()).unwrap() {
+                Incoming::Reply {
+                    id: 18,
+                    ok: false,
+                    error,
+                    ..
+                } => error,
+                _ => None,
+            },
+        )
+        .expect("the steer reply carries an error");
+    assert_eq!(error.code, "no_turn");
+    assert_eq!(
+        error.message,
+        "Claude is not working on a turn that can take a message."
+    );
+}
+
+#[test]
 fn helper_frames_carry_the_expected_values() {
     let decoded: Vec<Incoming> = frames("from_helper")
         .iter()
@@ -105,6 +134,12 @@ fn helper_frames_carry_the_expected_values() {
     assert_eq!(session.account.provider.as_deref(), Some("firstParty"));
     assert_eq!(session.models[1].name, "Haiku");
     assert!(session.models[1].efforts.is_empty());
+    assert_eq!(session.commands[0].name, "compact");
+    assert_eq!(
+        session.commands[0].argument_hint,
+        "<optional custom summarization instructions>"
+    );
+    assert_eq!(session.commands[1].aliases, ["pr-review"]);
     let name = decoded
         .iter()
         .find_map(|frame| match frame {

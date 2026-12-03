@@ -680,15 +680,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows `text` as an error: in the status bar of the Code view, else in a notification.
+    /// Shows `text` as an error in a notification, in either view. The Code view's status
+    /// bar shows no message, so a notice there would not be seen.
     pub(crate) fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
         let text = text.into();
-        if self.view == ViewKind::Code
-            && let Some(workspace) = self.shown_workspace()
-        {
-            workspace.update(cx, |workspace, cx| workspace.message(text, true, cx));
-            return;
-        }
         let handle = self.window;
         // The window may be busy with what got here.
         cx.defer(move |cx| {
@@ -752,20 +747,20 @@ impl Shell {
                     ),
                 }
             }
-            ConversationRequest::SendWhileBuilding(text) => {
-                let text = text.clone();
+            ConversationRequest::SendWhileBuilding(message) => {
+                let message = message.clone();
                 match self.project_workspace() {
                     Some(workspace) => workspace.update(cx, |workspace, cx| {
                         workspace.when_loaded(
                             move |workspace, window, cx| {
-                                workspace.send_while_building(text, window, cx)
+                                workspace.send_while_building(message, window, cx)
                             },
                             window,
                             cx,
                         )
                     }),
                     // No editor is open, so no buffer needs saving first.
-                    None => self.send(Command::Send(text), cx),
+                    None => self.send(Command::Send(message), cx),
                 }
             }
             ConversationRequest::NewConversation => {

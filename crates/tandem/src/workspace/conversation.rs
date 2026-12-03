@@ -4,6 +4,7 @@ use super::chat_jobs::JobsUi;
 use super::chat_logic::{ChatTab, CodeHover, TabMemory, host_branch_replaces, tab_memory_after};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
+use super::composer_complete::ComposerComplete;
 use super::fonts::FaceStyle as _;
 use super::usage_rings::UsageRings;
 use super::*;
@@ -21,9 +22,10 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use tandem_claude::gate::HANDOVER_RUNNING;
-use tandem_claude::view::{self, ComposerMode, OpenTarget};
-use tandem_claude::{ChatState, TakeoverRequest};
-use tandem_core::chat::{Builder, Mode, Phase};
+use tandem_claude::queue::SendAction;
+use tandem_claude::view::{self, OpenTarget};
+use tandem_claude::{ChatState, TakeoverRequest, UserMessage};
+use tandem_core::chat::{Attachment, Builder, Mode, Phase};
 
 /// The message box starts one line tall and grows with its text, wrapped lines included,
 /// up to this many lines; a longer message scrolls inside the box.
@@ -63,6 +65,11 @@ pub(crate) struct ConversationView {
     /// show.
     listed_activity: HashMap<String, ConversationActivity>,
     pub(super) composer: Entity<TextareaState>,
+    /// The files attached to the message in the composer. Like its text, they stay when
+    /// another conversation is shown.
+    pub(super) draft_attachments: Vec<Attachment>,
+    /// The / and @ lists over the message box.
+    pub(super) complete: ComposerComplete,
     pub(super) scroll: ScrollHandle,
     /// The task shown at the last state change, so another task opens at its latest
     /// message.
@@ -126,7 +133,7 @@ pub(crate) enum ConversationRequest {
     OpenSettings,
     BeginTakeover(TakeoverRequest),
     /// A message while Claude builds the rest: the open buffers are saved first.
-    SendWhileBuilding(String),
+    SendWhileBuilding(UserMessage),
     NewConversation,
     SelectConversation(String),
     /// The conversation did not do what the user asked; the host shows why as an error.
@@ -141,7 +148,7 @@ impl ConversationView {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, COMPOSER_MAX_LINES)
-                .placeholder("Message Claude…")
+                .placeholder("Message Claude, / for commands, @ for files")
                 .submit_on_enter(true)
         });
         let events = cx.subscribe_in(
@@ -150,8 +157,12 @@ impl ConversationView {
             |this, _, event: &InputEvent, window, cx| match event {
                 // Shift+Enter inserts a newline; submit_on_enter handles that.
                 InputEvent::PressEnter { shift: false, .. } => this.chat_send(window, cx),
-                // The Send button depends on whether the draft is empty.
-                InputEvent::Change => cx.notify(),
+                // The lists follow the text, and the Send button depends on whether the
+                // draft is empty.
+                InputEvent::Change => {
+                    this.composer_changed(cx);
+                    cx.notify()
+                }
                 _ => {}
             },
         );
@@ -174,6 +185,8 @@ impl ConversationView {
             branch: None,
             listed_activity: HashMap::new(),
             composer,
+            draft_attachments: Vec::new(),
+            complete: ComposerComplete::default(),
             scroll: ScrollHandle::default(),
             shown_task: None,
             tab_memory: TabMemory::default(),
@@ -408,12 +421,20 @@ impl ConversationView {
             .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
-    /// Puts the unsent message `text` back in the composer, unless the composer has
-    /// another message.
-    pub(crate) fn restore_draft(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.read(cx).value().is_empty() {
-            self.composer
-                .update(cx, |composer, cx| composer.set_value(text, window, cx));
+    /// Puts the text and the attachments of the unsent `message` back in the composer,
+    /// unless the composer has another message.
+    pub(crate) fn restore_draft(
+        &mut self,
+        message: UserMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer.read(cx).value().is_empty() && self.draft_attachments.is_empty() {
+            self.composer.update(cx, |composer, cx| {
+                composer.set_value(message.text, window, cx)
+            });
+            self.draft_attachments = message.attachments;
+            cx.notify();
         }
     }
 
@@ -505,6 +526,7 @@ impl ConversationView {
             self.step_scroll = ScrollHandle::default();
             self.step_scroll_for = step;
         }
+        self.refresh_command_list(cx);
         let running = view::claude_works(&state);
         self.rings
             .update(cx, |rings, cx| rings.set_state(&state, cx));
@@ -529,32 +551,55 @@ impl ConversationView {
             return;
         };
         let text = self.composer.read(cx).value().to_string();
-        if view::composer_mode(&state, text.trim().is_empty()) != ComposerMode::Send {
+        let Ok(action) =
+            view::composer_buttons(&state, &text, !self.draft_attachments.is_empty()).send
+        else {
             return;
-        }
-        let takeover_here = self
-            .link
-            .as_ref()
-            .is_some_and(|link| conversations(cx).read(cx).takeover_running(&link.project));
+        };
+        // Only a message that starts a turn waits for a takeover elsewhere or for saved
+        // buffers. One sent while Claude works steers or queues, as the controller decides.
+        let starts_a_turn = action == SendAction::Send;
+        let takeover_here = starts_a_turn
+            && self
+                .link
+                .as_ref()
+                .is_some_and(|link| conversations(cx).read(cx).takeover_running(&link.project));
         if takeover_here && !view::takeover_running(&state) {
             // Another conversation of the project takes over. The controller refuses too;
             // here the message stays in the composer.
             cx.emit(ConversationRequest::Refused(HANDOVER_RUNNING.to_owned()));
             return;
         }
-        let building_the_rest = state
-            .task
-            .as_ref()
-            .is_some_and(|task| task.phase == Phase::Build && task.mode == Mode::Takeover);
+        let building_the_rest = starts_a_turn
+            && state
+                .task
+                .as_ref()
+                .is_some_and(|task| task.phase == Phase::Build && task.mode == Mode::Takeover);
+        // A file may have changed or gone since it was attached.
+        let attachments = match self
+            .draft_attachments
+            .iter()
+            .map(|attachment| tandem_core::attachment::check(Path::new(&attachment.path)))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(attachments) => attachments,
+            Err(error) => {
+                cx.emit(ConversationRequest::Refused(error));
+                return;
+            }
+        };
+        let message = UserMessage { text, attachments };
         if building_the_rest {
             // The answer lets Claude go on editing files on disk, and the controller refuses
             // while buffers are unsaved: the host saves them first.
-            cx.emit(ConversationRequest::SendWhileBuilding(text));
+            cx.emit(ConversationRequest::SendWhileBuilding(message));
         } else {
-            self.send(Command::Send(text));
+            self.send(Command::Send(message));
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.complete.close();
+        self.draft_attachments.clear();
         // Sending goes to the latest message, so the reply shows as it arrives.
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -614,9 +659,7 @@ mod tests {
         state.items.push(ChatItem {
             id: 1,
             created_at_ms: 1,
-            kind: ItemKind::User {
-                text: "Add a README".into(),
-            },
+            kind: ItemKind::user("Add a README"),
         });
         assert!(!shows_builder_choice(&state));
         let mut state = new_conversation();

@@ -8,7 +8,7 @@ use crate::companion::{CLAUDE_BUILDS, Controller, lock};
 use crate::guided::FollowUp;
 use crate::prompts;
 use crate::protocol::{Policy, TurnStatus};
-use crate::state::{Connection, HostAnswer, HostQuestion, TakeoverRequest, TurnKind};
+use crate::state::{Connection, HostAnswer, HostQuestion, TakeoverRequest, TurnKind, UserMessage};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -334,12 +334,12 @@ impl Controller {
                 ),
             });
         }
-        self.start_takeover_turn(scope, None, text);
+        self.start_takeover_turn(scope, None, text, Vec::new());
     }
 
     /// The user's answer while a takeover of the remaining steps waits for one: Claude
     /// continues on the same change set, or on a new one when none is open.
-    pub(crate) fn continue_takeover(&mut self, text: &str) {
+    pub(crate) fn continue_takeover(&mut self, message: &UserMessage) {
         let Some(task) = self.snapshot().task.clone() else {
             return;
         };
@@ -367,13 +367,15 @@ impl Controller {
             return;
         }
         self.append_item(ItemKind::User {
-            text: text.to_owned(),
+            text: message.text.clone(),
+            attachments: message.attachments.clone(),
         });
         let from = task.current_step;
         self.start_takeover_turn(
             TakeoverScope::Rest(from),
             open,
-            prompts::takeover_chat(&plan, from, text),
+            prompts::takeover_chat(&plan, from, &message.text),
+            message.paths(),
         );
     }
 
@@ -420,9 +422,16 @@ impl Controller {
     }
 
     /// Starts a takeover turn on `set`, or on a new change set whose snapshot is taken
-    /// first. `preparing_takeover` keeps the editor read-only until the turn runs, so
-    /// nothing the user saves meanwhile is taken for Claude's work.
-    fn start_takeover_turn(&mut self, scope: TakeoverScope, set: Option<ChangeSet>, text: String) {
+    /// first, with the files at `attachments` given to Claude. `preparing_takeover` keeps
+    /// the editor read-only until the turn runs, so nothing the user saves meanwhile is
+    /// taken for Claude's work.
+    fn start_takeover_turn(
+        &mut self,
+        scope: TakeoverScope,
+        set: Option<ChangeSet>,
+        text: String,
+        attachments: Vec<String>,
+    ) {
         self.update(|state| state.preparing_takeover = true);
         let created = set.is_none();
         let set = match set {
@@ -439,7 +448,7 @@ impl Controller {
             scope,
             change_set: set.id,
         };
-        let started = self.start_turn(kind.clone(), text, Policy::Takeover);
+        let started = self.start_turn_with(kind.clone(), text, Policy::Takeover, attachments);
         self.update(|state| state.preparing_takeover = false);
         if !started {
             self.claim = None;

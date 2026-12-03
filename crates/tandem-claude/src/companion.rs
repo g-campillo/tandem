@@ -11,12 +11,14 @@ use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
 use crate::protocol::{
     Event, HelloData, HostRequest, Incoming, JobOutputData, NameData, OpenSession, Outgoing,
-    PROTOCOL_VERSION, Policy, ResponseBody, SessionData, SubagentKind, Turn, TurnStatus, WireError,
+    PROTOCOL_VERSION, Policy, ResponseBody, SessionData, Steer, SubagentKind, Turn, TurnStatus,
+    WireError,
 };
+use crate::queue::{SendAction, send_action};
 use crate::state::{
     BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
-    HostAnswer, HostAsk, HostQuestion, InstallInfo, JobOutput, LimitWindow, Progress, Signal,
-    SubagentEntry, TurnKind,
+    HostAnswer, HostAsk, HostQuestion, InstallInfo, JobOutput, LimitWindow, Progress,
+    QueuedMessage, Signal, SubagentEntry, TurnKind, UserMessage,
 };
 use crate::takeover;
 use crate::view::claude_works;
@@ -28,9 +30,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tandem_core::attachment::{MAX_ATTACHMENTS, TOO_MANY};
 use tandem_core::chat::{
     ActivityKind, Builder, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode,
-    NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult,
+    NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult, WhileWorking,
 };
 use tandem_core::{Project, Store, new_id, normalized_relative, now_ms};
 
@@ -264,6 +267,7 @@ fn run(
                 reading: HashMap::new(),
                 claim: None,
                 opened_with: None,
+                next_queued: 1,
             };
             controller.connect();
             controller.serve();
@@ -433,6 +437,8 @@ pub(crate) struct Controller {
     pub(crate) claim: Option<GateTicket>,
     /// What the open session was launched with (`session_launch`); `None` without a helper.
     opened_with: Option<(bool, bool)>,
+    /// The id of the next message queued while Claude works.
+    next_queued: u64,
 }
 
 impl Controller {
@@ -522,7 +528,7 @@ impl Controller {
         match command {
             Command::NewTask => self.new_task(),
             Command::SelectTask(id) => self.select_task(&id),
-            Command::Send(text) => self.send_message(&text),
+            Command::Send(message) => self.send_message(&message),
             Command::Stop => self.stop(),
             Command::StopJob(job) => self.stop_job(job),
             Command::ReadJobOutput(job) => self.read_job_output(job),
@@ -545,6 +551,9 @@ impl Controller {
             Command::RefreshPrefs => {
                 self.refresh_prefs();
             }
+            Command::SetWhileWorking(choice) => self.set_while_working(choice),
+            Command::UnqueueMessage(id) => self.unqueue(id),
+            Command::ResumeQueue => self.resume_queue(),
             Command::Reconnect => {
                 if self.snapshot().turn.is_none() {
                     self.connect();
@@ -730,12 +739,14 @@ impl Controller {
             self.save_prefs(&prefs);
         }
         let models = session.models;
+        let commands = session.commands;
         self.update(|state| {
             state.connection = Connection::Ready {
                 subscription,
                 claude_code,
             };
             state.models = models;
+            state.commands = commands;
             state.prefs = prefs;
             if stale {
                 state.banner = Some(STALE_MODEL.into());
@@ -1156,6 +1167,7 @@ impl Controller {
                     self.update(|chat| chat.usage.model = model);
                 }
             }
+            Event::Commands { commands } => self.update(|state| state.commands = commands),
             Event::Notice { text } => self.append_item(ItemKind::Notice { text }),
             Event::AuthRefused { detail, .. } => {
                 let turn = self.snapshot().turn.clone();
@@ -1166,6 +1178,7 @@ impl Controller {
                 if let Some(kind) = turn {
                     self.after_turn(kind, TurnStatus::Error);
                 }
+                self.pause_queue();
                 self.drop_client();
                 self.update(|state| state.connection = Connection::Refused { reason: detail });
             }
@@ -1181,6 +1194,10 @@ impl Controller {
                     TurnStatus::Error => self.end_turn_with_error(error),
                 }
                 self.after_turn(kind, status);
+                if status == TurnStatus::Error {
+                    self.pause_queue();
+                }
+                self.drain_queue();
             }
             Event::SessionClosed { reason } => {
                 let tail = self
@@ -1278,6 +1295,8 @@ impl Controller {
             state.progress = None;
             state.items.extend(notice);
         });
+        // A message sent during Claude Code's own turn waited for it.
+        self.drain_queue();
     }
 
     fn end_turn_with_error(&mut self, error: Option<String>) {
@@ -1294,6 +1313,7 @@ impl Controller {
             self.settle_takeover(&kind, TurnStatus::Error);
             self.end_turn_with_error(None);
             self.after_turn(kind, TurnStatus::Error);
+            self.pause_queue();
         }
         let detail = stderr_tail
             .lines()
@@ -1501,34 +1521,57 @@ impl Controller {
 
     // ----- Commands -----
 
-    fn send_message(&mut self, text: &str) {
+    fn send_message(&mut self, message: &UserMessage) {
         // The message tells Claude what the permission mode allows, so it follows the
         // saved mode, as the turn does.
-        self.refresh_prefs();
+        let prefs = self.refresh_prefs();
         let state = self.snapshot();
-        let text = text.trim();
+        let text = message.text.trim();
         let problem = if !matches!(state.connection, Connection::Ready { .. }) {
             Some(NOT_CONNECTED)
-        } else if state.turn.is_some() {
-            Some("Claude is still working. Wait for it, or press Stop.")
         } else if state.task.is_none() {
             Some("There is no task to send this to.")
-        } else if text.is_empty() {
+        } else if text.is_empty() && message.attachments.is_empty() {
             Some("Type a message.")
         } else if text.chars().count() > MAX_MESSAGE_CHARS {
             Some("That message is too long: the limit is 100,000 characters.")
+        } else if message.attachments.len() > MAX_ATTACHMENTS {
+            Some(TOO_MANY)
         } else {
             None
         };
         if let Some(problem) = problem {
             return self.set_banner(problem);
         }
+        if state.turn.is_some() || state.unprompted_turn.is_some() || state.preparing_takeover {
+            let message = UserMessage {
+                text: text.to_owned(),
+                attachments: message.attachments.clone(),
+            };
+            return match send_action(&state, prefs.while_working, text) {
+                SendAction::Steer => self.steer(message),
+                _ => self.enqueue(message),
+            };
+        }
+        self.start_message(message);
+    }
+
+    /// Sends a checked message while Claude is idle: a chat turn, or the answer that a
+    /// paused takeover waits for.
+    fn start_message(&mut self, message: &UserMessage) {
+        // A message from the queue follows the prefs saved while it waited.
+        self.refresh_prefs();
+        let state = self.snapshot();
+        let text = message.text.trim();
         let Some(mut task) = state.task.clone() else {
             return;
         };
         if task.phase == Phase::Build && task.mode == Mode::Takeover {
             // Claude paused a takeover of the remaining steps to ask something.
-            return self.continue_takeover(text);
+            return self.continue_takeover(&UserMessage {
+                text: text.to_owned(),
+                attachments: message.attachments.clone(),
+            });
         }
         if !self.claim_turn(false) {
             return;
@@ -1543,9 +1586,11 @@ impl Controller {
         };
         self.append_item(ItemKind::User {
             text: text.to_owned(),
+            attachments: message.attachments.clone(),
         });
         let mut naming = None;
-        if task.title == NEW_TASK_TITLE {
+        // Files sent alone leave the task to be named by the first message with text.
+        if task.title == NEW_TASK_TITLE && !text.is_empty() {
             task.title = title_from(text.lines().next().unwrap_or(text));
             naming = Some(PendingName {
                 task: task.id.clone(),
@@ -1553,10 +1598,103 @@ impl Controller {
             });
             self.save_task(task);
         }
-        self.start_turn(kind, prompt, policy);
+        self.start_turn_with(kind, prompt, policy, message.paths());
         if let Some(pending) = naming {
             self.request_name(pending, text);
         }
+    }
+
+    /// Gives a message sent while Claude works to the running turn; Claude reads it at its
+    /// next step. A message the turn can no longer take waits in the queue.
+    fn steer(&mut self, message: UserMessage) {
+        let steer = Steer {
+            text: message.text.clone(),
+            attachments: message.paths(),
+        };
+        match self.request(|id| Outgoing::Steer { id, steer }, COMMAND_TIMEOUT) {
+            // The message shows at once; Claude reads it at its next step.
+            Ok(_) => self.append_item(ItemKind::User {
+                text: message.text,
+                attachments: message.attachments,
+            }),
+            // The file cannot be read or the frame is wrong: sending it later fails the same
+            // way.
+            Err(error) if matches!(error.code.as_deref(), Some("attachment" | "bad_request")) => {
+                self.set_banner(error.message)
+            }
+            // The turn ended meanwhile, or the helper could not take it: it waits for the
+            // next turn.
+            Err(_) => self.enqueue(message),
+        }
+    }
+
+    /// Puts a message sent while Claude works at the end of the queue. Queueing resumes a
+    /// paused queue.
+    fn enqueue(&mut self, message: UserMessage) {
+        let id = self.next_queued;
+        self.next_queued += 1;
+        self.update(|state| {
+            state.queued.push(QueuedMessage { id, message });
+            state.queue_paused = false;
+        });
+    }
+
+    /// Sends the oldest queued message once Claude is idle and ready, unless the queue is
+    /// paused or Tandem is closing.
+    fn drain_queue(&mut self) {
+        let state = self.snapshot();
+        if self.closing
+            || state.queue_paused
+            || state.turn.is_some()
+            || state.unprompted_turn.is_some()
+            || state.preparing_takeover
+            || state.pending_permission.is_some()
+            || !matches!(state.connection, Connection::Ready { .. })
+        {
+            return;
+        }
+        let Some(next) = state.queued.first().cloned() else {
+            return;
+        };
+        let shown = state.items.len();
+        self.update(|state| {
+            state.queued.remove(0);
+        });
+        self.start_message(&next.message);
+        let after = self.snapshot();
+        if after.turn.is_none() && !after.preparing_takeover {
+            // Refused (the banner says why). A message the transcript did not take goes back
+            // to the front; either way the queue waits for Send now.
+            let back = after.items.len() == shown;
+            self.update(|state| {
+                if back {
+                    state.queued.insert(0, next);
+                }
+                state.queue_paused = !state.queued.is_empty();
+            });
+        }
+    }
+
+    /// Stops the queue from sending until Send now or a new queued message; an empty
+    /// queue stays unpaused.
+    fn pause_queue(&self) {
+        self.update(|state| state.queue_paused = !state.queued.is_empty());
+    }
+
+    /// Takes the queued message `id` out of the queue.
+    fn unqueue(&mut self, id: u64) {
+        self.update(|state| {
+            state.queued.retain(|queued| queued.id != id);
+            if state.queued.is_empty() {
+                state.queue_paused = false;
+            }
+        });
+    }
+
+    /// "Send now": resumes the queue and sends its next message when Claude is idle.
+    fn resume_queue(&mut self) {
+        self.update(|state| state.queue_paused = false);
+        self.drain_queue();
     }
 
     /// Asks Claude for a short name for the task that `text` began, without waiting: the
@@ -1643,9 +1781,7 @@ impl Controller {
             String::new()
         };
         prompt.push_str(&prompts::commit(plan, push, &unsaved));
-        self.append_item(ItemKind::User {
-            text: (if push { COMMIT_AND_PUSH } else { COMMIT }).to_owned(),
-        });
+        self.append_item(ItemKind::user(if push { COMMIT_AND_PUSH } else { COMMIT }));
         self.start_turn(TurnKind::Chat, prompt, Policy::Guided);
     }
 
@@ -1672,6 +1808,18 @@ impl Controller {
     /// says why). The turn holds the task's claim on the gate, which it keeps when one is
     /// held already, as a takeover's is.
     pub(crate) fn start_turn(&mut self, kind: TurnKind, text: String, policy: Policy) -> bool {
+        self.start_turn_with(kind, text, policy, Vec::new())
+    }
+
+    /// `start_turn` for a message with files attached: the helper reads the files at the
+    /// absolute paths in `attachments` and gives them to Claude with `text`.
+    pub(crate) fn start_turn_with(
+        &mut self,
+        kind: TurnKind,
+        text: String,
+        policy: Policy,
+        attachments: Vec<String>,
+    ) -> bool {
         if !self.claim_turn(false) {
             return false;
         }
@@ -1693,6 +1841,7 @@ impl Controller {
             model: prefs.model,
             effort: prefs.effort,
             permission_mode: prefs.permission_mode,
+            attachments,
         };
         match self.request(|id| Outgoing::Turn { id, turn }, COMMAND_TIMEOUT) {
             Ok(_) => {
@@ -1726,6 +1875,7 @@ impl Controller {
         if (state.turn.is_none() && state.unprompted_turn.is_none()) || state.stopping {
             return;
         }
+        self.pause_queue();
         self.deny_permissions(true);
         self.update(|state| state.stopping = true);
         if let Err(error) = self.request(|id| Outgoing::Interrupt { id }, COMMAND_TIMEOUT)
@@ -1788,6 +1938,8 @@ impl Controller {
             state.guidance = None;
             state.subagents.clear();
             state.usage.forget_session();
+            state.queued.clear();
+            state.queue_paused = false;
         });
         self.refresh_guidance();
         self.refresh_change_sets();
@@ -1827,6 +1979,13 @@ impl Controller {
             }
         }
         prefs.effort = value;
+        self.save_prefs(&prefs);
+        self.update(|state| state.prefs = prefs);
+    }
+
+    fn set_while_working(&mut self, choice: WhileWorking) {
+        let mut prefs = self.fresh_prefs();
+        prefs.while_working = choice;
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
     }

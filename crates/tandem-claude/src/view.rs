@@ -16,37 +16,14 @@ use tandem_core::chat::{
     normalize_language,
 };
 
+mod composer;
 mod rings;
+pub use composer::*;
 pub use rings::*;
 mod jobs;
 pub use jobs::*;
 mod subagents;
 pub use subagents::*;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ComposerMode {
-    Send,
-    Stop,
-    Stopping,
-    /// The reason the composer cannot send.
-    Disabled(&'static str),
-}
-
-pub fn composer_mode(state: &ChatState, draft_is_empty: bool) -> ComposerMode {
-    if turn_runs(state) {
-        if state.stopping {
-            ComposerMode::Stopping
-        } else {
-            ComposerMode::Stop
-        }
-    } else if !matches!(state.connection, Connection::Ready { .. }) {
-        ComposerMode::Disabled("Claude is not connected.")
-    } else if draft_is_empty {
-        ComposerMode::Disabled("Type a message.")
-    } else {
-        ComposerMode::Send
-    }
-}
 
 /// One line of Claude's activity, such as "read src/cli.rs".
 pub fn activity_text(kind: ActivityKind, label: &str) -> String {
@@ -1174,27 +1151,6 @@ mod tests {
             created_at_ms: id,
             kind,
         }
-    }
-
-    #[test]
-    fn composer_mode_follows_the_turn_the_connection_and_the_draft() {
-        let mut state = state();
-        assert_eq!(composer_mode(&state, false), ComposerMode::Send);
-        assert_eq!(
-            composer_mode(&state, true),
-            ComposerMode::Disabled("Type a message.")
-        );
-        state.turn = Some(TurnKind::Chat);
-        assert_eq!(composer_mode(&state, true), ComposerMode::Stop);
-        state.stopping = true;
-        assert_eq!(composer_mode(&state, false), ComposerMode::Stopping);
-        state.turn = None;
-        state.stopping = false;
-        state.connection = Connection::Starting;
-        assert_eq!(
-            composer_mode(&state, false),
-            ComposerMode::Disabled("Claude is not connected.")
-        );
     }
 
     #[test]

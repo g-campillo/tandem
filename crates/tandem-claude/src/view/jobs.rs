@@ -673,10 +673,14 @@ mod tests {
 
     #[test]
     fn claude_codes_own_turn_shows_stop_and_the_working_row() {
-        use crate::view::{ComposerMode, WorkingRow, composer_mode, working_row};
+        use crate::view::{StopButton, WorkingRow, composer_buttons, working_row};
         let mut state = ChatState::starting();
         state.unprompted_turn = Some(NOW - 7_000);
-        assert_eq!(composer_mode(&state, true), ComposerMode::Stop, "Stop");
+        assert_eq!(
+            composer_buttons(&state, "", false).stop,
+            Some(StopButton::Stop),
+            "Stop"
+        );
         assert_eq!(
             working_row(&state, NOW),
             Some(WorkingRow {
@@ -687,8 +691,8 @@ mod tests {
         );
         state.stopping = true;
         assert_eq!(
-            composer_mode(&state, true),
-            ComposerMode::Stopping,
+            composer_buttons(&state, "", false).stop,
+            Some(StopButton::Stopping),
             "Stopping"
         );
 
@@ -706,14 +710,12 @@ mod tests {
 
     #[test]
     fn jobs_alone_show_neither_stop_nor_the_working_row() {
-        use crate::view::{ComposerMode, composer_mode, working_row};
+        use crate::view::{composer_buttons, working_row};
         let mut state = ChatState::starting();
         state.jobs = vec![shell("task_shell")];
-        assert!(
-            !matches!(
-                composer_mode(&state, false),
-                ComposerMode::Stop | ComposerMode::Stopping
-            ),
+        assert_eq!(
+            composer_buttons(&state, "", false).stop,
+            None,
             "the composer's Stop interrupts a turn, not the work beside it"
         );
         assert_eq!(working_row(&state, NOW), None);

@@ -1,7 +1,8 @@
 //! The text Tandem gives Claude: the system prompt addition and each turn's message.
 
 use tandem_core::chat::{
-    ChatItem, ChatTask, HelpLevel, ItemKind, PermissionMode, Phase, Plan, PlanStep, StepKind,
+    Attachment, ChatItem, ChatTask, HelpLevel, ItemKind, PermissionMode, Phase, Plan, PlanStep,
+    StepKind,
 };
 
 /// Appended to Claude Code's system prompt for every session.
@@ -322,7 +323,7 @@ pub(crate) fn recap_block(task: &ChatTask, items: &[ChatItem]) -> String {
     let messages: Vec<String> = items
         .iter()
         .filter_map(|item| match &item.kind {
-            ItemKind::User { text } => Some(format!("You: {}", cut(text, RECAP_MESSAGE_CHARS))),
+            ItemKind::User { text, attachments } => Some(recap_user(text, attachments)),
             ItemKind::Assistant { text } => {
                 Some(format!("Claude: {}", cut(text, RECAP_MESSAGE_CHARS)))
             }
@@ -340,6 +341,23 @@ pub(crate) fn recap_block(task: &ChatTask, items: &[ChatItem]) -> String {
     let mut block = lines.join("\n");
     block.push_str("\n\n");
     block
+}
+
+/// A user message in the recap: its text, then the paths of its files as
+/// "(Attached: <path>, <path>)".
+fn recap_user(text: &str, attachments: &[Attachment]) -> String {
+    let mut line = format!("You: {}", cut(text, RECAP_MESSAGE_CHARS));
+    if !attachments.is_empty() {
+        if !text.is_empty() {
+            line.push(' ');
+        }
+        let paths: Vec<&str> = attachments
+            .iter()
+            .map(|attachment| attachment.path.as_str())
+            .collect();
+        line.push_str(&format!("(Attached: {})", paths.join(", ")));
+    }
+    line
 }
 
 /// Ends a chat turn's message in Bypass: the helper no longer refuses edits outside a
@@ -366,7 +384,9 @@ pub(crate) fn cut(text: &str, max: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tandem_core::chat::{HelpLevel, ItemKind, Phase, Plan, PlanStep, StepKind};
+    use tandem_core::chat::{
+        Attachment, AttachmentKind, HelpLevel, ItemKind, Phase, Plan, PlanStep, StepKind,
+    };
 
     fn step(kind: StepKind, target: &str, summary: &str) -> PlanStep {
         PlanStep {
@@ -533,12 +553,7 @@ mod tests {
     fn an_agent_message_after_a_lost_session_starts_with_the_recap() {
         let task = task_in(Phase::Discuss, 0);
         let items = [
-            item(
-                1,
-                ItemKind::User {
-                    text: "Add a flag".into(),
-                },
-            ),
+            item(1, ItemKind::user("Add a flag")),
             item(
                 2,
                 ItemKind::Assistant {
@@ -558,6 +573,38 @@ mod tests {
             message.starts_with("[Tandem] The earlier conversation with you could not be restored")
         );
         assert!(message.contains("You: Add a flag\nClaude: Which name?\n\n"));
+    }
+
+    #[test]
+    fn the_recap_names_the_files_attached_to_a_message() {
+        let task = task_in(Phase::Discuss, 0);
+        let attached = |path: &str, kind| Attachment {
+            path: path.into(),
+            kind,
+        };
+        let items = [
+            item(
+                1,
+                ItemKind::User {
+                    text: "Look at these".into(),
+                    attachments: vec![
+                        attached("/tmp/a.txt", AttachmentKind::Text),
+                        attached("/tmp/shot.png", AttachmentKind::Image),
+                    ],
+                },
+            ),
+            item(
+                2,
+                ItemKind::User {
+                    text: String::new(),
+                    attachments: vec![attached("/tmp/spec.pdf", AttachmentKind::Pdf)],
+                },
+            ),
+            item(3, ItemKind::user("Thanks")),
+        ];
+        assert!(recap_block(&task, &items).ends_with(
+            "Recent messages:\nYou: Look at these (Attached: /tmp/a.txt, /tmp/shot.png)\nYou: (Attached: /tmp/spec.pdf)\nYou: Thanks\n\n"
+        ));
     }
 
     #[test]
@@ -637,7 +684,7 @@ mod tests {
     #[test]
     fn the_recap_lists_goal_steps_and_recent_messages() {
         let task = task_in(Phase::Build, 1);
-        let mut items = vec![item(1, ItemKind::User { text: "old".into() })];
+        let mut items = vec![item(1, ItemKind::user("old"))];
         for id in 2..=7 {
             let text = format!("message {id}");
             items.push(item(
@@ -645,7 +692,7 @@ mod tests {
                 if id % 2 == 0 {
                     ItemKind::Assistant { text }
                 } else {
-                    ItemKind::User { text }
+                    ItemKind::user(text)
                 },
             ));
         }
@@ -655,12 +702,7 @@ mod tests {
                 text: "Stopped.".into(),
             },
         ));
-        items.push(item(
-            9,
-            ItemKind::User {
-                text: "x".repeat(600),
-            },
-        ));
+        items.push(item(9, ItemKind::user("x".repeat(600))));
         let prompt = chat(&task, &items, "Go on", true);
         let expected = format!(
             "[Tandem] The earlier conversation with you could not be restored, so here is where things stand.\n\

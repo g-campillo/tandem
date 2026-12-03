@@ -1,5 +1,6 @@
 //! Editor and workbench commands in the style of VS Code: their actions, shortcuts, menu entries and handlers.
 mod center;
+pub(in crate::workspace) use center::{CenterEntry, CenterRow, center_rows};
 mod editing;
 mod files;
 mod history;

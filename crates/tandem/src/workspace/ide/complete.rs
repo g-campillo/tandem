@@ -1087,7 +1087,12 @@ fn list_start(candidates: &[Candidate], word_start: usize) -> usize {
 
 /// The selection after moving it by `delta` rows in a list of `len` entries: around the
 /// ends when `wrap`, else stopping at them.
-fn move_selection(selected: usize, len: usize, delta: isize, wrap: bool) -> usize {
+pub(in crate::workspace) fn move_selection(
+    selected: usize,
+    len: usize,
+    delta: isize,
+    wrap: bool,
+) -> usize {
     let Some(last) = len.checked_sub(1) else {
         return 0;
     };
@@ -1101,7 +1106,12 @@ fn move_selection(selected: usize, len: usize, delta: isize, wrap: bool) -> usiz
 
 /// The first row on screen once `selected` is shown, moving `top` as little as possible,
 /// with `rows` rows on screen and no empty rows below the last entry.
-fn visible_top(selected: usize, top: usize, len: usize, rows: usize) -> usize {
+pub(in crate::workspace) fn visible_top(
+    selected: usize,
+    top: usize,
+    len: usize,
+    rows: usize,
+) -> usize {
     let Some(last) = len.checked_sub(1) else {
         return 0;
     };
@@ -1117,7 +1127,7 @@ fn visible_top(selected: usize, top: usize, len: usize, rows: usize) -> usize {
 }
 
 /// The first row on screen after the wheel moved the list by `by` rows.
-fn scrolled_top(top: usize, len: usize, rows: usize, by: isize) -> usize {
+pub(in crate::workspace) fn scrolled_top(top: usize, len: usize, rows: usize, by: isize) -> usize {
     let last_top = len.saturating_sub(rows) as isize;
     (top as isize + by).clamp(0, last_top) as usize
 }

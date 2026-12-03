@@ -2,15 +2,15 @@
 
 use crate::gate::TurnGate;
 use crate::install::Launch;
-use crate::protocol::{Job, ModelChoice, ProgressState, SubagentKind, WireLimit};
+use crate::protocol::{Job, ModelChoice, ProgressState, SlashCommand, SubagentKind, WireLimit};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use tandem_core::Store;
 use tandem_core::chat::{
-    Builder, ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel, PermissionMode,
-    TakeoverScope, TaskSummary,
+    Attachment, Builder, ChangeSet, ChatItem, ChatPrefs, ChatTask, Guidance, HelpLevel,
+    PermissionMode, TakeoverScope, TaskSummary, WhileWorking,
 };
 
 /// How far Tandem got in reaching Claude.
@@ -299,6 +299,8 @@ pub struct ChatState {
     pub connection: Connection,
     pub install: Option<InstallInfo>,
     pub models: Vec<ModelChoice>,
+    /// The slash commands Claude Code offers, from the open session.
+    pub commands: Vec<SlashCommand>,
     pub prefs: ChatPrefs,
     pub tasks: Vec<TaskSummary>,
     pub task: Option<ChatTask>,
@@ -335,6 +337,11 @@ pub struct ChatState {
     /// after a background task finished): when it started (epoch ms). `turn` stays `None`.
     pub unprompted_turn: Option<i64>,
     pub usage: UsageState,
+    /// Messages sent while Claude worked, oldest first; not saved.
+    pub queued: Vec<QueuedMessage>,
+    /// Stop or a failed turn paused the queue: nothing goes until Send now or a new queued
+    /// message.
+    pub queue_paused: bool,
 }
 
 impl ChatState {
@@ -344,6 +351,7 @@ impl ChatState {
             connection: Connection::Starting,
             install: None,
             models: Vec::new(),
+            commands: Vec::new(),
             prefs: ChatPrefs::default(),
             tasks: Vec::new(),
             task: None,
@@ -363,8 +371,49 @@ impl ChatState {
             subagents: BTreeMap::new(),
             unprompted_turn: None,
             usage: UsageState::default(),
+            queued: Vec::new(),
+            queue_paused: false,
         }
     }
+}
+
+/// A message the user sends to Claude: its text and the files attached to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserMessage {
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+}
+
+impl UserMessage {
+    /// The attached files' paths, as the helper takes them.
+    pub fn paths(&self) -> Vec<String> {
+        self.attachments
+            .iter()
+            .map(|attachment| attachment.path.clone())
+            .collect()
+    }
+}
+
+impl From<&str> for UserMessage {
+    fn from(text: &str) -> Self {
+        Self::from(text.to_owned())
+    }
+}
+
+impl From<String> for UserMessage {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            attachments: Vec::new(),
+        }
+    }
+}
+
+/// A message waiting for the running turn to end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub id: u64,
+    pub message: UserMessage,
 }
 
 /// What the UI asks the controller to do.
@@ -372,7 +421,7 @@ impl ChatState {
 pub enum Command {
     NewTask,
     SelectTask(String),
-    Send(String),
+    Send(UserMessage),
     Stop,
     /// Stop one job Claude Code runs (`ChatState::jobs`), such as a background shell. A
     /// finished or unknown job changes nothing.
@@ -428,6 +477,12 @@ pub enum Command {
     RefreshUsage,
     /// Another conversation saved preferences: read them again.
     RefreshPrefs,
+    /// What Send does while Claude works.
+    SetWhileWorking(WhileWorking),
+    /// Take a queued message out of the queue.
+    UnqueueMessage(u64),
+    /// "Send now": resume the queue and send its next message when Claude is idle.
+    ResumeQueue,
     Shutdown,
 }
 

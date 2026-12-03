@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as mockSdk from './support/mock-sdk.mjs';
 import { createHelper } from '../src/host.mjs';
+import { commandList, consumedUuids, turnContinues, unreadNotice } from '../src/session.mjs';
 import { GUIDED_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE } from '../src/policy.mjs';
 import { cutSubagentText } from '../src/session.mjs';
 
@@ -219,7 +220,7 @@ test('model default passes no model; a named model and effort pass through', asy
   assert.equal(named.query.options.effort, 'low');
 });
 
-test('the open_session reply describes the account and models', async () => {
+test('the open_session reply describes the account, models and slash commands', async () => {
   const { reply } = await start().open();
   assert.deepEqual(reply, {
     type: 'reply',
@@ -238,8 +239,30 @@ test('the open_session reply describes the account and models', async () => {
         },
         { value: 'haiku', name: 'Haiku', description: 'h', efforts: [] },
       ],
+      commands: [
+        {
+          name: 'compact',
+          description: 'Free up context by summarizing the conversation so far',
+          argument_hint: '<optional custom summarization instructions>',
+          aliases: [],
+        },
+        {
+          name: 'review',
+          description: 'Review a pull request',
+          argument_hint: '',
+          aliases: ['pr-review'],
+        },
+      ],
     },
   });
+});
+
+test('commandList drops entries without a name and fills what is missing', () => {
+  assert.deepEqual(commandList([{ name: '' }, null, { name: 'x', aliases: [1, 'y'] }]), [
+    { name: 'x', description: '', argument_hint: '', aliases: ['y'] },
+  ]);
+  assert.deepEqual(commandList(undefined), []);
+  assert.deepEqual(commandList('compact'), []);
 });
 
 test('open_session without a project folder or session id is a bad request', async () => {
@@ -966,6 +989,22 @@ test('the plan scenario produces its events in order after the turn reply', asyn
   ]);
 });
 
+test('a change to the slash commands becomes a commands event before the turn finishes', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('commands');
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  const frames = h.frames.slice(from);
+  const commands = frames.findIndex(isEvent('commands'));
+  assert.deepEqual(frames[commands], {
+    type: 'event',
+    event: 'commands',
+    commands: [{ name: 'deploy', description: 'Deploy', argument_hint: '<env>', aliases: [] }],
+  });
+  assert.ok(commands < frames.findIndex(isEvent('turn_finished', { turn: id })));
+});
+
 test('a rate-limited turn finishes with the friendly text', async () => {
   const h = start();
   await h.open();
@@ -1036,10 +1075,63 @@ test('a turn before open_session replies no_session', async () => {
 test('a turn with an unknown policy or empty text is a bad request', async () => {
   const h = start();
   await h.open();
-  for (const id of [h.turn('hello', 'yolo'), h.turn('', 'discuss')]) {
+  for (const id of [
+    h.turn('hello', 'yolo'),
+    h.turn('', 'discuss'),
+    h.turn('', 'discuss', { attachments: [] }),
+  ]) {
     const reply = await h.waitFor(isReply(id));
     assert.equal(reply.error.code, 'bad_request');
   }
+});
+
+test('a turn with an attached file gives Claude the file blocks, then its text', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const file = path.join(outside, 'notes.txt');
+  fs.writeFileSync(file, 'remember this');
+  const id = h.turn('Read my notes', 'discuss', { attachments: [file] });
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: id }));
+  assert.equal(finished.status, 'completed');
+  assert.deepEqual(query.prompts[0].message.content, [
+    { type: 'text', text: `<file path="${file}">\nremember this\n</file>` },
+    { type: 'text', text: 'Read my notes' },
+  ]);
+});
+
+test('a turn with files and no text gives Claude only the file blocks', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const file = path.join(outside, 'alone.txt');
+  fs.writeFileSync(file, 'just this');
+  const id = h.turn('', 'discuss', { attachments: [file] });
+  assert.equal((await h.waitFor(isReply(id))).ok, true);
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: id }));
+  assert.equal(finished.status, 'completed');
+  assert.deepEqual(query.prompts[0].message.content, [
+    { type: 'text', text: `<file path="${file}">\njust this\n</file>` },
+  ]);
+});
+
+test('a turn with a file that cannot be attached is refused and never reaches Claude', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const from = h.frames.length;
+  const id = h.turn('Read my notes', 'discuss', { attachments: [path.join(outside, 'gone.txt')] });
+  const reply = await h.waitFor(isReply(id));
+  assert.deepEqual(reply, {
+    type: 'reply',
+    id,
+    ok: false,
+    error: { code: 'attachment', message: 'Could not attach gone.txt: it cannot be read.' },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!h.frames.slice(from).some(isEvent('turn_started')));
+  assert.deepEqual(query.prompts, []);
+
+  const next = h.turn('hello');
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: next }));
+  assert.equal(finished.status, 'completed');
 });
 
 test('Claude Code stopping during a turn finishes the turn and closes the session', async () => {
@@ -1065,6 +1157,205 @@ test('close_session closes the query without a session_closed event', async () =
   assert.deepEqual(query.prompts, []);
 });
 
+// --- steering a running turn -----------------------------------------------------------
+
+function steer(h, text, extra = {}) {
+  return h.send({ type: 'steer', text, ...extra });
+}
+
+/** Lets pending promise callbacks run, such as the end of a fetch whose figures just came. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a turn's prompt carries a uuid", async () => {
+  const h = start();
+  const { query } = await h.open();
+  const id = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  assert.equal(typeof query.prompts[0].uuid, 'string');
+  assert.notEqual(query.prompts[0].uuid, '');
+});
+
+test('a steer without a running turn replies no_turn', async () => {
+  const h = start();
+  await h.open();
+  const id = steer(h, 'also check the README');
+  assert.deepEqual(await h.waitFor(isReply(id)), {
+    type: 'reply',
+    id,
+    ok: false,
+    error: { code: 'no_turn', message: 'Claude is not working on a turn that can take a message.' },
+  });
+});
+
+test('a steer needs an open session and a text or a file', async () => {
+  const h = start();
+  const early = steer(h, 'also');
+  assert.equal((await h.waitFor(isReply(early))).error.code, 'no_session');
+  await h.open();
+  const id = await h.holdTurn('discuss');
+  const file = path.join(outside, 'steer-only.txt');
+  fs.writeFileSync(file, 'only this');
+  const missing = h.send({ type: 'steer' });
+  const empty = steer(h, '');
+  const filesOnly = steer(h, '', { attachments: [file] });
+  assert.equal((await h.waitFor(isReply(missing))).error.code, 'bad_request');
+  assert.equal((await h.waitFor(isReply(empty))).error.code, 'bad_request');
+  assert.equal((await h.waitFor(isReply(filesOnly))).ok, true);
+  await h.interruptTurn(id);
+});
+
+test('a steer Claude folds into its turn ends the turn once, after the answer', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const from = h.frames.length;
+  const id = h.turn('steer_fold');
+  await h.waitFor(isEvent('turn_started', { turn: id }));
+  const steered = steer(h, 'also');
+  assert.deepEqual(await h.waitFor(isReply(steered)), {
+    type: 'reply',
+    id: steered,
+    ok: true,
+    data: {},
+  });
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  await settle();
+  const [first, second] = query.prompts;
+  assert.equal(second.priority, 'next');
+  assert.equal(typeof second.uuid, 'string');
+  assert.notEqual(second.uuid, first.uuid);
+  assert.deepEqual(events(h, from).slice(-2), [
+    { type: 'event', event: 'assistant_text', text: 'folded also' },
+    { type: 'event', event: 'turn_finished', turn: id, status: 'completed', error: null },
+  ]);
+  assert.equal(eventsNamed(h, 'turn_finished', from).length, 1);
+});
+
+test('a steer Claude reads after a result keeps the turn open until its own result', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('steer_late');
+  await h.waitFor(isEvent('turn_started', { turn: id }));
+  const steered = steer(h, 'more');
+  assert.equal((await h.waitFor(isReply(steered))).ok, true);
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  await settle();
+  const story = events(h, from)
+    .filter((frame) => frame.event === 'assistant_text' || frame.event === 'turn_finished')
+    .map((frame) => (frame.event === 'assistant_text' ? frame.text : `finished ${frame.status}`));
+  assert.deepEqual(story, ['first', 'then more', 'finished completed']);
+});
+
+test('Stop with an unread steer cancels it and says Claude never read it', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const id = await h.holdTurn('discuss');
+  const steered = steer(h, 'also');
+  assert.equal((await h.waitFor(isReply(steered))).ok, true);
+  const from = h.frames.length;
+  const finished = await h.interruptTurn(id);
+  assert.equal(finished.status, 'interrupted');
+  const notice = await h.waitFor(isEvent('notice'), from);
+  assert.equal(notice.text, 'Claude stopped before reading your last message.');
+  assert.ok(h.frames.indexOf(finished) < h.frames.indexOf(notice));
+  assert.deepEqual(
+    query.calls.filter(([name]) => name === 'interrupt'),
+    [['interrupt', { cancelQueued: true }]],
+  );
+
+  const next = h.turn('hello');
+  const after = await h.waitFor(isEvent('turn_finished', { turn: next }));
+  assert.equal(after.status, 'completed');
+  assert.deepEqual(query.cancelled.map((prompt) => prompt.message.content), ['also']);
+});
+
+test('Stop between results ends the turn although no further result comes', async () => {
+  const h = start();
+  await h.open();
+  const id = h.turn('steer_between');
+  await h.waitFor(isEvent('turn_started', { turn: id }));
+  const steered = steer(h, 'also');
+  assert.equal((await h.waitFor(isReply(steered))).ok, true);
+  // The first result has come: it says a steered message is still to be read.
+  await settle();
+  assert.ok(!h.frames.some(isEvent('turn_finished', { turn: id })));
+  const from = h.frames.length;
+  const finished = await h.interruptTurn(id);
+  assert.equal(finished.status, 'interrupted');
+  const notice = await h.waitFor(isEvent('notice'), from);
+  assert.equal(notice.text, 'Claude stopped before reading your last message.');
+});
+
+test('Stop after Claude went on with a steer waits for the result and has no notice', async () => {
+  const h = start();
+  await h.open();
+  const id = h.turn('steer_then_hold');
+  await h.waitFor(isEvent('turn_started', { turn: id }));
+  const from = h.frames.length;
+  const steered = steer(h, 'more');
+  assert.equal((await h.waitFor(isReply(steered))).ok, true);
+  await h.waitFor(isEvent('assistant_text', { text: 'then more' }), from);
+  const finished = await h.interruptTurn(id);
+  assert.equal(finished.status, 'interrupted');
+  await settle();
+  assert.equal(eventsNamed(h, 'turn_finished', from).length, 1);
+  assert.ok(!h.frames.slice(from).some(isEvent('notice')));
+});
+
+test('Stop without a steer interrupts without cancelling queued messages', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const id = await h.holdTurn('discuss');
+  const from = h.frames.length;
+  await h.interruptTurn(id);
+  await settle();
+  assert.deepEqual(
+    query.calls.filter(([name]) => name === 'interrupt'),
+    [['interrupt', undefined]],
+  );
+  assert.ok(!h.frames.slice(from).some(isEvent('notice')));
+});
+
+test('a steer with an attached file gives Claude the file blocks, then its text', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const file = path.join(outside, 'steer.txt');
+  fs.writeFileSync(file, 'look here');
+  const id = h.turn('steer_fold');
+  await h.waitFor(isEvent('turn_started', { turn: id }));
+  const steered = steer(h, 'see this', { attachments: [file] });
+  assert.equal((await h.waitFor(isReply(steered))).ok, true);
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  assert.deepEqual(query.prompts[1].message.content, [
+    { type: 'text', text: `<file path="${file}">\nlook here\n</file>` },
+    { type: 'text', text: 'see this' },
+  ]);
+  assert.ok(h.frames.some(isEvent('assistant_text', { text: 'folded see this' })));
+});
+
+test('consumedUuids reads which user messages a result consumed', () => {
+  assert.deepEqual(consumedUuids({ user_message_uuids: ['a', 1, 'b'] }), ['a', 'b']);
+  assert.deepEqual(consumedUuids({ user_message_uuid: 'a' }), ['a']);
+  assert.equal(consumedUuids({ type: 'result' }), null);
+  assert.equal(consumedUuids(undefined), null);
+});
+
+test('turnContinues waits only for a steered message Claude Code has not consumed', () => {
+  assert.equal(turnContinues({ user_message_uuids: ['t', 's'] }, new Set(), ['t', 's']), false);
+  assert.equal(turnContinues({ user_message_uuids: ['t'] }, new Set(['s']), ['t']), true);
+  assert.equal(turnContinues({ queued_turn_count: 1 }, new Set(['s']), null), true);
+  assert.equal(turnContinues({}, new Set(['s']), null), false);
+  assert.equal(
+    turnContinues({ user_message_uuids: ['t'], queued_turn_count: 0 }, new Set(['s']), ['t']),
+    true,
+  );
+});
+
+test('unreadNotice counts the messages Claude never read', () => {
+  assert.equal(unreadNotice(1), 'Claude stopped before reading your last message.');
+  assert.equal(unreadNotice(3), 'Claude stopped before reading your last 3 messages.');
+});
+
 // --- tool calls, progress and usage -----------------------------------------------------
 
 function events(h, from = 0) {
@@ -1083,9 +1374,6 @@ async function runTools(h) {
   await h.waitFor(isEvent('turn_finished', { turn: id }), from);
   return { from, id, before, after: Date.now() };
 }
-
-/** Lets pending promise callbacks run, such as the end of a fetch whose figures just came. */
-const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 /** How many times the plan's usage was asked for in the query. */
 function fetches(query) {
