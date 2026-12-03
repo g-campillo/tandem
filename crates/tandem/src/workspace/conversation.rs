@@ -1,5 +1,6 @@
 //! The conversation view: one conversation's transcript, cards and composer, in an entity
 //! of its own, apart from the editor.
+use super::chat_jobs::JobsUi;
 use super::chat_logic::{ChatTab, CodeHover, TabMemory, host_branch_replaces, tab_memory_after};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
@@ -80,8 +81,10 @@ pub(crate) struct ConversationView {
     pub(super) expanded: HashSet<i64>,
     /// The shown task's tool calls ready to draw, by item id.
     pub(super) tools: RefCell<ToolCache>,
-    /// Re-renders the chat once a second while a turn runs, so its time counts up.
+    /// Re-renders the chat once a second while Claude works, so its times count up.
     ticker: Option<Task<()>>,
+    /// The work panel's shells list and the shell whose output it reads.
+    pub(super) jobs: JobsUi,
     /// The usage rings under the composer's message box.
     pub(super) rings: Entity<UsageRings>,
     /// The width of the row under the message box at its last layout, which decides how much
@@ -180,6 +183,7 @@ impl ConversationView {
             expanded: HashSet::new(),
             tools: RefCell::default(),
             ticker: None,
+            jobs: JobsUi::default(),
             rings: cx.new(|_| UsageRings::new()),
             footer_room: Rc::default(),
             _activation: activation,
@@ -219,6 +223,7 @@ impl ConversationView {
         self.expanded.clear();
         self.tools.borrow_mut().clear();
         self.ticker = None;
+        self.jobs = JobsUi::default();
         self.copied.clear();
         self.copied_timer = None;
         self.rings.update(cx, |rings, cx| rings.clear(cx));
@@ -500,7 +505,7 @@ impl ConversationView {
             self.step_scroll = ScrollHandle::default();
             self.step_scroll_for = step;
         }
-        let running = state.turn.is_some();
+        let running = view::claude_works(&state);
         self.rings
             .update(cx, |rings, cx| rings.set_state(&state, cx));
         if !running {
@@ -515,6 +520,7 @@ impl ConversationView {
                 }
             }));
         }
+        self.follow_jobs(&state, task_changed);
         cx.notify();
     }
 

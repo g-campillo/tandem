@@ -24,7 +24,7 @@ function isLowSurrogate(code) {
 }
 
 /** The first `max` UTF-16 units of `text`, never ending inside a surrogate pair. */
-function head(text, max) {
+export function head(text, max) {
   if (text.length <= max) {
     return text;
   }

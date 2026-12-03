@@ -2,8 +2,9 @@
 // queue so the same session serves discuss, guided, check, takeover and agent turns.
 
 import { checkAccount, checkInit } from './auth.mjs';
-import { activityFor, toolDetail, toolOutput } from './activity.mjs';
+import { activityFor, head, toolDetail, toolOutput } from './activity.mjs';
 import { scrubEnv } from './env.mjs';
+import { JOB_MESSAGES, createJobTracker } from './jobs.mjs';
 import {
   EDITING_POLICIES,
   EDIT_TOOLS,
@@ -42,6 +43,7 @@ const USAGE_FETCH_WAIT_MS = 30_000;
 const SYNTHETIC_MODEL = '<synthetic>';
 const THINKING_BLOCKS = new Set(['thinking', 'redacted_thinking']);
 const TOOL_BLOCKS = new Set(['tool_use', 'server_tool_use', 'mcp_tool_use']);
+const SUBAGENT_TEXT_LIMIT = 16000;
 
 const FRIENDLY_ERRORS = {
   authentication_failed: 'Claude is signed out. Run `claude auth login`, then press Reconnect.',
@@ -65,6 +67,14 @@ export function codedError(code, message) {
 
 function messageOf(error) {
   return String(error?.message ?? error);
+}
+
+/**
+ * A subagent's text cut to SUBAGENT_TEXT_LIMIT characters, so one frame stays small. The cut
+ * never splits a surrogate pair, which would put a lone surrogate on the wire.
+ */
+export function cutSubagentText(text) {
+  return text.length > SUBAGENT_TEXT_LIMIT ? `${head(text, SUBAGENT_TEXT_LIMIT)}\n…` : text;
 }
 
 /**
@@ -169,6 +179,17 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   let limitsFetch = null;
   /** The timer of the next timed fetch. */
   let limitsTimer = null;
+  /** The work Claude Code runs beside the conversation, and the list last sent to Tandem. */
+  const jobs = createJobTracker();
+  let sentJobs = '[]';
+  /**
+   * Claude Code runs a turn of its own, one Tandem did not send (such as after a background
+   * task finished). The SDK sends nothing when such a turn starts, so its first main
+   * message starts it and its result ends it.
+   */
+  let unprompted = false;
+  /** This session's subagents by task id, kept until Claude Code's notification about them. */
+  const subagents = new Map();
 
   async function preToolUse(input) {
     try {
@@ -257,6 +278,9 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       cwd,
       env: scrubEnv(env ?? {}),
       includePartialMessages: true,
+      // A subagent's text and thinking come too (as messages with parent_tool_use_id), so
+      // Tandem can show what it does. Without this only its tool calls come.
+      forwardSubagentText: true,
       permissionMode: 'default',
       canUseTool,
       hooks: { PreToolUse: [{ hooks: [preToolUse], onFailure: 'block' }] },
@@ -331,7 +355,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   /** Sends `progress` while a turn runs, when it differs from the last one sent. */
   function reportProgress(state, tool = null) {
     const key = `${state}:${tool ?? ''}`;
-    if (!current || key === progress) {
+    if ((!current && !unprompted) || key === progress) {
       return;
     }
     progress = key;
@@ -342,6 +366,73 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     if (typeof model === 'string' && model !== '' && model !== sessionModel) {
       sessionModel = model;
       emit({ event: 'session_info', model });
+    }
+  }
+
+  /** A main message came: when no turn runs, it starts a turn of Claude Code's own. */
+  function noticeUnprompted() {
+    if (current || unprompted || closed) {
+      return;
+    }
+    unprompted = true;
+    progress = null;
+    emit({ event: 'unprompted_turn_started' });
+  }
+
+  /** Sends the whole job list when it differs from the last one sent. */
+  function reportJobs() {
+    const list = jobs.list();
+    const key = JSON.stringify(list);
+    if (key !== sentJobs) {
+      sentJobs = key;
+      emit({ event: 'jobs', jobs: list });
+    }
+  }
+
+  /** Sends a subagent's prompt, text, thinking, report or end. */
+  function reportSubagentText(parent, kind, text) {
+    if (
+      typeof parent !== 'string' ||
+      parent === '' ||
+      typeof text !== 'string' ||
+      text.trim() === ''
+    ) {
+      return;
+    }
+    emit({ event: 'subagent_text', parent, kind, text: cutSubagentText(text) });
+  }
+
+  /** Sends what a task message says about a subagent: its prompt, how it ended, and a
+   *  background one's report. */
+  function noteSubagent(message) {
+    const job = jobs.get(message.task_id);
+    if (job?.kind === 'agent' && job.tool_use_id) {
+      if (!subagents.has(message.task_id)) {
+        reportSubagentText(job.tool_use_id, 'prompt', message.prompt);
+      }
+      subagents.set(message.task_id, {
+        call: job.tool_use_id,
+        background: job.background,
+        ended: false,
+      });
+      return;
+    }
+    const agent = subagents.get(message.task_id);
+    if (!agent || job) {
+      return;
+    }
+    // Claude Code can end a task with task_updated and then send its notification.
+    const status = message.status ?? message.patch?.status;
+    if (!agent.ended && typeof status === 'string') {
+      agent.ended = true;
+      reportSubagentText(agent.call, 'ended', status === 'killed' ? 'stopped' : status);
+    }
+    if (message.subtype === 'task_notification') {
+      // A foreground subagent's report is already the result of its Agent call.
+      if (agent.background) {
+        reportSubagentText(agent.call, 'report', message.summary);
+      }
+      subagents.delete(message.task_id);
     }
   }
 
@@ -408,6 +499,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     }
     const main = message.parent_tool_use_id === null;
     if (main) {
+      noticeUnprompted();
       onMainUsage(message);
     }
     const content = message.message?.content;
@@ -417,6 +509,11 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     for (const block of content) {
       if (block?.type === 'text' && main && typeof block.text === 'string' && block.text !== '') {
         emit({ event: 'assistant_text', text: block.text });
+      } else if (!main && block?.type === 'text') {
+        reportSubagentText(message.parent_tool_use_id, 'text', block.text);
+      } else if (!main && block?.type === 'thinking') {
+        // A redacted_thinking block carries nothing to show.
+        reportSubagentText(message.parent_tool_use_id, 'thinking', block.thinking);
       } else if (block?.type === 'tool_use') {
         const input = block.input ?? {};
         const activity = activityFor(block.name, input, cwd);
@@ -464,6 +561,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     if (message.parent_tool_use_id !== null) {
       return;
     }
+    noticeUnprompted();
     const event = message.event;
     switch (event?.type) {
       case 'message_start':
@@ -504,6 +602,12 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
         requestedAt = Date.now();
         reportProgress('working');
       }
+    } else if (JOB_MESSAGES.has(message.subtype)) {
+      // Sent whether or not a Tandem turn runs: jobs go on after the turn.
+      if (jobs.handle(message)) {
+        reportJobs();
+      }
+      noteSubagent(message);
     }
   }
 
@@ -600,6 +704,17 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     const window = contextWindowOf(message.modelUsage, context.model);
     if (window !== null) {
       context.max = window;
+    }
+    // A turn Claude Code started on its own ends its foreground jobs too.
+    if (jobs.endTurn()) {
+      reportJobs();
+    }
+    if (unprompted) {
+      unprompted = false;
+      if (!current) {
+        progress = null;
+      }
+      emit({ event: 'unprompted_turn_finished' });
     }
     if (!current) {
       return;
@@ -791,14 +906,17 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     turn.queued = true;
   }
 
+  /** Stops the running turn: Tandem's, or one Claude Code started on its own. */
   async function interrupt() {
-    if (!current || !q) {
+    if ((!current && !unprompted) || !q) {
       return;
     }
-    current.interrupting = true;
-    if (!current.queued) {
-      // Nothing is running in Claude Code yet; runTurn sees the flag and finishes the turn.
-      return;
+    if (current) {
+      current.interrupting = true;
+      if (!current.queued) {
+        // Nothing is running in Claude Code yet; runTurn sees the flag and finishes the turn.
+        return;
+      }
     }
     try {
       await q.interrupt();
@@ -816,6 +934,31 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     assertCanStart,
     runTurn,
     interrupt,
+    /** Asks Claude Code to stop job `job`; a task_notification follows when it has. */
+    async stopJob(job) {
+      if (!q) {
+        throw codedError('no_session', 'No Claude session is open.');
+      }
+      if (typeof q.stopTask !== 'function') {
+        throw codedError('unsupported', 'This Claude Code cannot stop a single task.');
+      }
+      await q.stopTask(job);
+    },
+    /** The latest output of job `job` (a shell or a monitor): its last 8 KiB, with escape sequences. */
+    async readJobOutput(job) {
+      if (!q) {
+        throw codedError('no_session', 'No Claude session is open.');
+      }
+      // A runtime method of the SDK's query that its type declarations leave out.
+      if (typeof q.getTaskOutput !== 'function') {
+        throw codedError('unsupported', "This Claude Code cannot read a task's output.");
+      }
+      const read = await q.getTaskOutput(job);
+      return {
+        output: typeof read?.output === 'string' ? read.output : '',
+        truncated: read?.truncated === true,
+      };
+    },
     close,
     /** Fetches the plan's limits now unless one started under 10 s ago; never awaited. */
     refreshUsage: requestLimits,

@@ -6,6 +6,7 @@ import path from 'node:path';
 import * as mockSdk from './support/mock-sdk.mjs';
 import { createHelper } from '../src/host.mjs';
 import { GUIDED_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE } from '../src/policy.mjs';
+import { cutSubagentText } from '../src/session.mjs';
 
 const { queries, TOOLS_MODEL } = mockSdk;
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
@@ -1543,6 +1544,319 @@ test('a live mock reply writes a 5-minute cache', async () => {
   assert.equal(finished.status, 'completed');
   assert.deepEqual(eventsNamed(h, 'cache', from).map(({ ttl }) => ttl), ['5m']);
   assert.deepEqual(eventsNamed(h, 'assistant_text', from).map(({ text }) => text), ['ok']);
+});
+
+// --- jobs ------------------------------------------------------------------------------
+
+/** Runs the `jobs` scenario and resolves with where its frames start, its turn id and time span. */
+async function runJobs(h) {
+  const from = h.frames.length;
+  const before = Date.now();
+  const id = h.turn('jobs');
+  await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  return { from, id, before, after: Date.now() };
+}
+
+test('the jobs scenario sends the work Claude Code runs and leaves out its own', async () => {
+  const h = start();
+  await h.open();
+  const { from, id, before, after } = await runJobs(h);
+  const frames = h.frames.slice(from);
+  const sent = eventsNamed(h, 'jobs', from);
+  const lists = sent.map((frame) => frame.jobs);
+  assert.deepEqual(
+    lists.map((jobs) => jobs.map((job) => job.id)),
+    [
+      ['task_agent'],
+      ['task_agent'],
+      [],
+      ['task_wf'],
+      ['task_wf'],
+      ['task_wf', 'task_shell'],
+      ['task_wf', 'task_shell', 'task_bg'],
+      ['task_wf', 'task_shell', 'task_bg', 'task_bg2'],
+      ['task_wf', 'task_shell', 'task_bg'],
+    ],
+  );
+  const turnStarted = frames.findIndex(isEvent('turn_started', { turn: id }));
+  const turnFinished = frames.findIndex(isEvent('turn_finished', { turn: id }));
+  assert.ok(turnStarted < frames.indexOf(sent[0]), 'the jobs come after turn_started');
+  assert.ok(frames.indexOf(sent.at(-1)) < turnFinished, 'the jobs come before turn_finished');
+
+  assert.equal(lists[0][0].last_tool, null);
+  assert.equal(lists[1][0].last_tool, 'Grep');
+  assert.deepEqual(lists[3][0].workflow, {
+    name: 'build-execute',
+    done: 0,
+    failed: 0,
+    queued: 0,
+    total: 0,
+    agents: [],
+  });
+  const { agents, ...counts } = lists[4][0].workflow;
+  assert.deepEqual(counts, { name: 'build-execute', done: 1, failed: 1, queued: 1, total: 4 });
+  assert.equal(agents.length, 1);
+  assert.equal(agents[0].label, 'plan #2 implement');
+  assert.equal(agents[0].last_tool, 'Edit');
+  assert.ok(agents[0].started_ms >= before - 30000 && agents[0].started_ms <= after - 30000);
+
+  const last = lists.at(-1);
+  assert.deepEqual(last.map((job) => job.kind), ['workflow', 'shell', 'agent']);
+  assert.ok(last.every((job) => job.background === true));
+  assert.equal(last[1].tool_use_id, 'toolu_s');
+  assert.equal(last[2].agent_type, 'general');
+  assert.ok(last.every((job) => typeof job.started_ms === 'number'));
+  const named = everything(sent);
+  for (const leftOut of ['task_ambient', 'task_dream', 'task_skip']) {
+    assert.ok(!named.includes(leftOut), leftOut);
+  }
+});
+
+test('the end of a turn keeps background jobs', async () => {
+  const h = start();
+  await h.open();
+  const { from, id } = await runJobs(h);
+  const finished = h.frames.findIndex(
+    (frame, at) => at >= from && isEvent('turn_finished', { turn: id })(frame),
+  );
+  const next = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: next }), finished + 1);
+  await settle();
+  assert.deepEqual(eventsNamed(h, 'jobs', finished), []);
+  const last = eventsNamed(h, 'jobs', from).at(-1);
+  assert.deepEqual(last.jobs.map((job) => job.id), ['task_wf', 'task_shell', 'task_bg']);
+});
+
+test('stop_job stops that job and its notification takes it off the list', async () => {
+  const h = start();
+  const { query } = await h.open();
+  await runJobs(h);
+  const from = h.frames.length;
+  const id = h.send({ type: 'stop_job', job: 'task_shell' });
+  const reply = await h.waitFor(isReply(id), from);
+  assert.deepEqual(reply, { type: 'reply', id, ok: true, data: {} });
+  const sent = await h.waitFor(isEvent('jobs'), from);
+  assert.deepEqual(sent.jobs.map((job) => job.id), ['task_wf', 'task_bg']);
+  assert.ok(h.frames.indexOf(reply) < h.frames.indexOf(sent), 'the reply comes first');
+  const stops = query.calls.filter(([name]) => name === 'stopTask');
+  assert.deepEqual(stops, [['stopTask', 'task_shell']]);
+});
+
+test('stop_job needs a session, a job id and a Claude Code that can stop one task', async () => {
+  // (environment, open a session first, the frame's job field, code, message)
+  const cases = [
+    [{}, false, { job: 'task_shell' }, 'no_session', 'No Claude session is open.'],
+    [{}, true, { job: '' }, 'bad_request', 'stop_job and read_job_output need a job id.'],
+    [{}, true, {}, 'bad_request', 'stop_job and read_job_output need a job id.'],
+    [
+      { MOCK_NO_TASK_CALLS: '1' },
+      true,
+      { job: 'task_shell' },
+      'unsupported',
+      'This Claude Code cannot stop a single task.',
+    ],
+  ];
+  for (const [env, opened, job, code, message] of cases) {
+    const h = start(env);
+    if (opened) {
+      await h.open();
+    }
+    const id = h.send({ type: 'stop_job', ...job });
+    const reply = await h.waitFor(isReply(id));
+    assert.deepEqual(
+      reply,
+      { type: 'reply', id, ok: false, error: { code, message } },
+      `${code}: ${JSON.stringify(job)}`,
+    );
+  }
+});
+
+test("read_job_output answers with the end of the shell's output", async () => {
+  const h = start();
+  const { query } = await h.open();
+  await runJobs(h);
+  const from = h.frames.length;
+  const id = h.send({ type: 'read_job_output', job: 'task_shell' });
+  const reply = await h.waitFor(isReply(id), from);
+  assert.deepEqual(reply, {
+    type: 'reply',
+    id,
+    ok: true,
+    data: { output: '\u001b[32mVITE\u001b[0m ready on http://localhost:5173\n', truncated: false },
+  });
+  const reads = query.calls.filter(([name]) => name === 'getTaskOutput');
+  assert.deepEqual(reads, [['getTaskOutput', 'task_shell']]);
+});
+
+test('read_job_output of an unknown job is an error reply', async () => {
+  const h = start();
+  await h.open();
+  const id = h.send({ type: 'read_job_output', job: 'task_gone' });
+  const reply = await h.waitFor(isReply(id));
+  assert.deepEqual(reply, {
+    type: 'reply',
+    id,
+    ok: false,
+    error: { code: 'internal', message: 'No task found with ID: task_gone' },
+  });
+});
+
+test('read_job_output needs a session, a job id and a Claude Code that can read one', async () => {
+  // (environment, open a session first, the frame's job field, code, message)
+  const cases = [
+    [{}, false, { job: 'task_shell' }, 'no_session', 'No Claude session is open.'],
+    [{}, true, { job: '' }, 'bad_request', 'stop_job and read_job_output need a job id.'],
+    [{}, true, {}, 'bad_request', 'stop_job and read_job_output need a job id.'],
+    [
+      { MOCK_NO_TASK_CALLS: '1' },
+      true,
+      { job: 'task_shell' },
+      'unsupported',
+      "This Claude Code cannot read a task's output.",
+    ],
+  ];
+  for (const [env, opened, job, code, message] of cases) {
+    const h = start(env);
+    if (opened) {
+      await h.open();
+    }
+    const id = h.send({ type: 'read_job_output', ...job });
+    const reply = await h.waitFor(isReply(id));
+    assert.deepEqual(
+      reply,
+      { type: 'reply', id, ok: false, error: { code, message } },
+      `${code}: ${JSON.stringify(job)}`,
+    );
+  }
+});
+
+// --- subagents --------------------------------------------------------------------------
+
+/** The `subagent_text` events from frame `from` on, as `[parent, kind, text]`. */
+function subagentTexts(h, from = 0) {
+  return eventsNamed(h, 'subagent_text', from).map(({ parent, kind, text }) => [
+    parent,
+    kind,
+    text,
+  ]);
+}
+
+test('a session forwards subagent text', async () => {
+  const { query } = await start().open();
+  assert.equal(query.options.forwardSubagentText, true);
+});
+
+test('subagent text, thinking, prompt, report and end reach Tandem', async () => {
+  const h = start();
+  await h.open();
+  const { from } = await runJobs(h);
+  assert.deepEqual(eventsNamed(h, 'subagent_text', from)[0], {
+    type: 'event',
+    event: 'subagent_text',
+    parent: 'toolu_j',
+    kind: 'prompt',
+    text: 'Find the callers of parse.',
+  });
+  assert.deepEqual(subagentTexts(h, from), [
+    ['toolu_j', 'prompt', 'Find the callers of parse.'],
+    ['toolu_j', 'thinking', 'Search src for parse(.'],
+    ['toolu_j', 'text', 'Searching src.'],
+    ['toolu_j', 'text', 'parse is called once, in src/main.rs.'],
+    ['toolu_j', 'ended', 'completed'],
+    ['toolu_k', 'prompt', 'Watch the logs.'],
+    ['toolu_m', 'prompt', 'Summarize the diff.'],
+    ['toolu_m', 'ended', 'completed'],
+    ['toolu_m', 'report', 'The diff renames parse to parse_args.'],
+  ]);
+  assert.deepEqual(
+    eventsNamed(h, 'assistant_text', from).map(({ text }) => text),
+    ['Started.'],
+    "a subagent's text is not the main conversation's",
+  );
+});
+
+test('a stopped subagent ends as stopped', async () => {
+  const h = start();
+  await h.open();
+  await runJobs(h);
+  const from = h.frames.length;
+  h.send({ type: 'stop_job', job: 'task_bg' });
+  await h.waitFor(isEvent('subagent_text', { parent: 'toolu_k' }), from);
+  await settle();
+  // The mock's notification has an empty summary, so no report comes.
+  assert.deepEqual(subagentTexts(h, from), [['toolu_k', 'ended', 'stopped']]);
+});
+
+test('an ending sent twice is reported once, and the report still comes', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('ended twice');
+  await h.waitFor(isEvent('turn_finished', { turn: id }), from);
+  assert.deepEqual(subagentTexts(h, from), [
+    ['toolu_e', 'prompt', 'Check.'],
+    ['toolu_e', 'ended', 'completed'],
+    ['toolu_e', 'report', 'Checked.'],
+  ]);
+});
+
+test('a long subagent text is cut', () => {
+  assert.equal(cutSubagentText('x'.repeat(20_000)), `${'x'.repeat(16_000)}\n…`);
+  const exact = 'y'.repeat(16_000);
+  assert.equal(cutSubagentText(exact), exact);
+});
+
+test('a subagent text is never cut inside a surrogate pair', () => {
+  const cut = cutSubagentText(`${'x'.repeat(15_999)}😀${'y'.repeat(100)}`);
+  assert.equal(cut, `${'x'.repeat(15_999)}\n…`);
+  assert.doesNotMatch(JSON.stringify(cut), /\\ud[89ab]/i);
+});
+
+// --- turns Claude Code starts on its own ----------------------------------------------
+
+test('a turn Claude Code starts on its own runs from its first main message to its result', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const from = h.frames.length;
+  const id = h.turn('unprompted');
+  await h.waitFor(isEvent('assistant_text', { text: 'The background agent finished.' }), from);
+  const frames = h.frames.slice(from);
+  const finished = frames.findIndex(isEvent('turn_finished', { turn: id }));
+  const after = frames.slice(finished + 1);
+  assert.deepEqual(
+    after.map((frame) => frame.event),
+    ['activity', 'unprompted_turn_started', 'progress', 'assistant_text'],
+    'a subagent at work between turns starts no turn; the first main message does',
+  );
+  assert.equal(after[0].parent, 'toolu_bg');
+  assert.deepEqual(after[1], { type: 'event', event: 'unprompted_turn_started' });
+  assert.deepEqual([after[2].state, after[2].tool], ['responding', null]);
+
+  const stop = h.send({ type: 'interrupt' });
+  assert.deepEqual(await h.waitFor(isReply(stop)), { type: 'reply', id: stop, ok: true, data: {} });
+  const ended = await h.waitFor(isEvent('unprompted_turn_finished'), from);
+  assert.deepEqual(ended, { type: 'event', event: 'unprompted_turn_finished' });
+  assert.ok(query.calls.some(([name]) => name === 'interrupt'), 'Claude Code was interrupted');
+  await settle();
+  const end = h.frames.indexOf(ended);
+  assert.deepEqual(h.frames.slice(end + 1), [], 'no turn_finished: Tandem sent no turn');
+
+  const next = h.turn('hello');
+  const done = await h.waitFor(isEvent('turn_finished', { turn: next }), end);
+  assert.equal(done.status, 'completed');
+  assert.ok(
+    !h.frames.slice(end).some(isEvent('unprompted_turn_started')),
+    "Tandem's own turn is not one Claude Code started",
+  );
+});
+
+test('an interrupt while no turn runs asks Claude Code for nothing', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const id = h.send({ type: 'interrupt' });
+  assert.deepEqual(await h.waitFor(isReply(id)), { type: 'reply', id, ok: true, data: {} });
+  await settle();
+  assert.ok(!query.calls.some(([name]) => name === 'interrupt'));
 });
 
 // --- host frames -----------------------------------------------------------------------

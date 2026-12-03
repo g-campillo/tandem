@@ -2,7 +2,8 @@
 
 use crate::gate::TurnGate;
 use crate::install::Launch;
-use crate::protocol::{ModelChoice, ProgressState, WireLimit};
+use crate::protocol::{Job, ModelChoice, ProgressState, SubagentKind, WireLimit};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -199,6 +200,26 @@ impl UsageState {
     }
 }
 
+/// The latest output read of one job (`Command::ReadJobOutput`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobOutput {
+    pub job: String,
+    pub text: String,
+    pub truncated: bool,
+    /// Why it could not be read.
+    pub error: Option<String>,
+}
+
+/// One piece of what a subagent said, kept in memory while the app runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentEntry {
+    pub kind: SubagentKind,
+    pub text: String,
+    /// How many items the chat had when it came, so it shows before the tool calls that
+    /// came after it.
+    pub at: usize,
+}
+
 /// An immutable snapshot of everything the chat panel shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatState {
@@ -229,6 +250,17 @@ pub struct ChatState {
     pub progress: Option<Progress>,
     /// When the running turn started (epoch ms).
     pub turn_started_ms: Option<i64>,
+    /// The work Claude Code runs beside the conversation now, oldest first. It goes on after
+    /// a turn ends.
+    pub jobs: Vec<Job>,
+    /// The output of the shell the panel shows, as last read.
+    pub job_output: Option<JobOutput>,
+    /// What each subagent of the shown task said, by the tool use id of its Agent call. Not
+    /// stored: after a restart only its tool calls show.
+    pub subagents: BTreeMap<String, Vec<SubagentEntry>>,
+    /// `Some` while Claude Code runs a turn of its own, one Tandem did not send (such as
+    /// after a background task finished): when it started (epoch ms). `turn` stays `None`.
+    pub unprompted_turn: Option<i64>,
     pub usage: UsageState,
 }
 
@@ -253,6 +285,10 @@ impl ChatState {
             preparing_takeover: false,
             progress: None,
             turn_started_ms: None,
+            jobs: Vec::new(),
+            job_output: None,
+            subagents: BTreeMap::new(),
+            unprompted_turn: None,
             usage: UsageState::default(),
         }
     }
@@ -265,6 +301,12 @@ pub enum Command {
     SelectTask(String),
     Send(String),
     Stop,
+    /// Stop one job Claude Code runs (`ChatState::jobs`), such as a background shell. A
+    /// finished or unknown job changes nothing.
+    StopJob(String),
+    /// Read the latest output of job `job` (a shell) into `ChatState::job_output`. The panel
+    /// asks once a second while it shows that shell.
+    ReadJobOutput(String),
     Permission {
         allow: bool,
     },

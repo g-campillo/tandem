@@ -41,6 +41,13 @@ function checkNameFrame(frame) {
   }
 }
 
+/** stop_job and read_job_output name a job by its id. */
+function checkJobFrame(frame) {
+  if (typeof frame.job !== 'string' || frame.job === '') {
+    throw codedError('bad_request', 'stop_job and read_job_output need a job id.');
+  }
+}
+
 export function createHelper({
   sdk,
   write,
@@ -159,6 +166,23 @@ export function createHelper({
         case 'close_session':
           closeSession();
           reply({});
+          return;
+        case 'stop_job':
+          checkJobFrame(frame);
+          if (!session) {
+            throw codedError('no_session', 'No Claude session is open.');
+          }
+          // The reply means Claude Code took the request; the job leaves the list when its
+          // task_notification comes.
+          await session.stopJob(frame.job);
+          reply({});
+          return;
+        case 'read_job_output':
+          checkJobFrame(frame);
+          if (!session) {
+            throw codedError('no_session', 'No Claude session is open.');
+          }
+          reply(await session.readJobOutput(frame.job));
           return;
         case 'shutdown':
           close();

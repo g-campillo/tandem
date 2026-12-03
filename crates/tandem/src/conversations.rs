@@ -12,7 +12,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tandem_claude::view;
+use tandem_claude::view::{self, claude_works};
 use tandem_claude::{
     ChatState, Command, Companion, CompanionConfig, CompanionLink, Connection, Signal, TurnGate,
 };
@@ -67,6 +67,9 @@ struct Live {
     /// The decided files of each change set at the last state change, so a Keep or Undo
     /// (which can restore or remove files) is noticed.
     decided: Vec<(String, usize)>,
+    /// The number of jobs at the last state change, so the end of one is noticed: it may
+    /// have changed files.
+    jobs: usize,
     /// The project's tasks as this conversation listed them at the last state change, so a
     /// new task, a new title or a new phase is noticed.
     tasks: Vec<TaskSummary>,
@@ -87,7 +90,7 @@ impl EventEmitter<ConversationEvent> for Conversations {}
 /// What Claude does in a conversation now, as the task menu shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConversationActivity {
-    /// A turn runs.
+    /// A turn runs, or Claude Code runs work it started (a subagent, a shell or a workflow).
     pub running: bool,
     /// A permission card waits for the user.
     pub waiting: bool,
@@ -295,7 +298,7 @@ impl Conversations {
             .map_or_else(ConversationActivity::default, |live| {
                 let state = live.companion.state();
                 ConversationActivity {
-                    running: state.turn.is_some(),
+                    running: claude_works(&state),
                     waiting: state.pending_permission.is_some(),
                 }
             })
@@ -331,35 +334,45 @@ impl Conversations {
         self.live
             .iter()
             .filter(|(task, live)| live.project == project && except != Some(task.as_str()))
+            // Work Claude Code runs in the background does not count: a takeover waits for
+            // turns only.
             .filter(|(_, live)| live.companion.state().turn.is_some())
             .count()
     }
 
-    /// The number of conversations of every project that run a turn.
+    /// The number of conversations of every project where Claude works.
     pub fn running_count(&self) -> usize {
         self.running_where(|_| true)
     }
 
-    /// The number of conversations that run a turn in the projects that `in_set` picks by
-    /// their key.
+    /// The number of conversations where Claude works (a turn, or work it started) in the
+    /// projects that `in_set` picks by their key.
     pub fn running_where(&self, in_set: impl Fn(&str) -> bool) -> usize {
         self.running(in_set).count()
     }
 
-    /// Stops the turn of each conversation that runs one in the projects that `in_set` picks
-    /// by their key.
+    /// Stops the turn, or else the work Claude Code runs, of each conversation where Claude
+    /// works in the projects that `in_set` picks by their key.
     pub fn stop_where(&self, in_set: impl Fn(&str) -> bool) {
         for live in self.running(in_set) {
+            let state = live.companion.state();
             live.companion.send(Command::Stop);
+            // While a turn runs, Claude Code's interrupt stops the background tasks itself.
+            if state.turn.is_none() && state.unprompted_turn.is_none() {
+                for job in &state.jobs {
+                    live.companion.send(Command::StopJob(job.id.clone()));
+                }
+            }
         }
     }
 
-    /// The conversations that run a turn in the projects that `in_set` picks by their key.
+    /// The conversations where Claude works (a turn, or work it started) in the projects
+    /// that `in_set` picks by their key.
     fn running(&self, in_set: impl Fn(&str) -> bool) -> impl Iterator<Item = &Live> {
         self.live
             .values()
             .filter(move |live| in_set(&live.project))
-            .filter(|live| live.companion.state().turn.is_some())
+            .filter(|live| claude_works(&live.companion.state()))
     }
 
     /// Shuts down the companion of every conversation, for Quit. Each shuts down on a thread of
@@ -392,17 +405,19 @@ impl Conversations {
         match signal {
             Signal::Changed => {
                 let state = live.companion.state();
-                let running = state.turn.is_some();
+                let running = state.turn.is_some() || state.unprompted_turn.is_some();
                 let decided = decided_files(&state.change_sets);
                 let files = files_changed(live.was_running, running, &live.decided, &decided);
+                let job_ended = state.jobs.len() < live.jobs;
                 let tasks = live.tasks != state.tasks;
                 live.was_running = running;
                 live.decided = decided;
+                live.jobs = state.jobs.len();
                 if tasks {
                     live.tasks = state.tasks.clone();
                 }
                 let project = live.project.clone();
-                if files {
+                if files || job_ended {
                     cx.emit(ConversationEvent::FilesChanged {
                         project: project.clone(),
                     });
@@ -462,6 +477,7 @@ impl Live {
             idle_since: None,
             was_running: false,
             decided: Vec::new(),
+            jobs: 0,
             tasks: Vec::new(),
         }
     }
@@ -475,7 +491,7 @@ impl Live {
                 .iter()
                 .filter(|viewer| viewer.strong_count() > 0)
                 .count(),
-            running: state.turn.is_some(),
+            running: claude_works(&state),
             waiting: state.pending_permission.is_some(),
             preparing: state.preparing_takeover,
             suspended: state.connection == Connection::Suspended,
@@ -527,7 +543,7 @@ pub fn holds_more(a: IdleFacts, b: IdleFacts) -> bool {
 pub struct IdleFacts {
     /// The views that show it.
     pub viewers: usize,
-    /// A turn runs.
+    /// A turn runs, or Claude Code runs work it started (a subagent, a shell or a workflow).
     pub running: bool,
     /// A permission card waits for the user.
     pub waiting: bool,
@@ -538,7 +554,7 @@ pub struct IdleFacts {
 }
 
 impl IdleFacts {
-    /// A turn runs, a permission card waits, or a takeover is being prepared.
+    /// Claude works, a permission card waits, or a takeover is being prepared.
     pub fn busy(self) -> bool {
         self.running || self.waiting || self.preparing
     }

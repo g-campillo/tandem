@@ -9,7 +9,7 @@ use super::chat_timeline::{
     BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Row, block_max_height, dot_state,
     fence_label, in_running_turn, timeline,
 };
-use super::chat_tools::{claude_header, timeline_row};
+use super::chat_tools::{SPARK, claude_header, marked_row, spark, timeline_row};
 use super::chrome_logic::tooltip;
 use super::commands::shortcut;
 use super::conversation::{ConversationRequest, ConversationView};
@@ -256,7 +256,7 @@ impl ConversationView {
     /// Markdown in the chat, in the chat's text and code fonts. A fenced code block looks
     /// like a tool call's code card, scrolls inside itself when long or wide, and has its
     /// language and a Copy button in its top-right corner.
-    fn chat_markdown(
+    pub(super) fn chat_markdown(
         &self,
         id: impl Into<ElementId>,
         text: impl Into<SharedString>,
@@ -392,20 +392,20 @@ impl ConversationView {
 
     /// The chat's text size, its small print (speaker names, notes, hints: one pixel
     /// less) and its badges (two less); none below 10.
-    fn chat_sizes(&self, cx: &App) -> (Pixels, Pixels, Pixels) {
+    pub(super) fn chat_sizes(&self, cx: &App) -> (Pixels, Pixels, Pixels) {
         let size = ui_fonts(cx).chat.size;
         (px(size), px((size - 1.).max(10.)), px((size - 2.).max(10.)))
     }
 
     /// The height of a line of the transcript: one and a half times the chat's text
     /// size, so a row's dot can be centred on its first line.
-    fn chat_line_height(&self, cx: &App) -> f32 {
+    pub(super) fn chat_line_height(&self, cx: &App) -> f32 {
         (ui_fonts(cx).chat.size * 1.5).round()
     }
 
     /// How far down a row its dot sits: centred on its first line, which is `inset`
     /// pixels below the row's top.
-    fn dot_top(&self, inset: f32, cx: &App) -> f32 {
+    pub(super) fn dot_top(&self, inset: f32, cx: &App) -> f32 {
         inset + (self.chat_line_height(cx) - 8.) / 2.
     }
 
@@ -424,6 +424,12 @@ impl ConversationView {
             .when(self.shows_header(), |panel| {
                 panel.child(self.chat_header(state.as_deref(), cx))
             });
+        // A subagent the user opened shows in place of the transcript and the composer.
+        if let Some(state) = state.as_deref()
+            && let Some(subagent) = self.shown_subagent(state)
+        {
+            return self.subagent_panel(panel, state, subagent, cx);
+        }
         match state {
             Some(state) => {
                 // The project's branch is how the view knows the project is in git.
@@ -868,8 +874,8 @@ impl ConversationView {
         self.with_header(gutter, row, cx)
     }
 
-    /// The row at the bottom while Claude works: a working dot, what Claude is doing and
-    /// for how long.
+    /// The row at the bottom while Claude works: Claude's turning spark, what Claude is doing
+    /// and for how long.
     fn working_row(
         &self,
         working: Option<&WorkingRow>,
@@ -891,9 +897,9 @@ impl ConversationView {
             .text_color(p.secondary_foreground)
             .child(ShimmerText::new(label).id("chat-working-label"))
             .children(elapsed.map(|elapsed| div().child(elapsed)));
-        let row = timeline_row(
-            "chat-working-dot",
-            DotState::Working,
+        let row = marked_row(
+            spark("chat-working-spark", p.foreground),
+            SPARK,
             gutter,
             self.dot_top(0., cx),
             4.,
@@ -1785,9 +1791,10 @@ impl ConversationView {
         .into_any_element()
     }
 
-    /// The composer: on the Chat tab the build card's bar (`bar`), then one box with the
-    /// message and, inside it at the bottom right, the Send (or Stop) button; under the box
-    /// the row of pickers and usage rings (`composer_footer`).
+    /// The composer: on the Chat tab the build card's bar (`bar`), the panel of the work
+    /// Claude Code runs (`job_panel`), then one box with the message and, inside it at the
+    /// bottom right, the Send (or Stop) button; under the box the row of pickers and usage
+    /// rings (`composer_footer`).
     fn chat_composer(
         &self,
         state: &ChatState,
@@ -1843,6 +1850,7 @@ impl ConversationView {
                 composer.border_t_1().border_color(p.border)
             })
             .children(bar)
+            .children(self.job_panel(state, cx))
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
             })

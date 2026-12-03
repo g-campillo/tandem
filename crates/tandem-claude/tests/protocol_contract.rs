@@ -2,7 +2,10 @@
 //! is tested against (`helper/test/fixtures/contract.jsonl`).
 
 use serde_json::{Value, json};
-use tandem_claude::protocol::{self, Event, Incoming, Outgoing, ProgressState, WireLimit};
+use tandem_claude::protocol::{
+    self, Event, Incoming, Job, JobKind, Outgoing, ProgressState, SubagentKind, WireLimit,
+    WorkflowAgent, WorkflowProgress,
+};
 use tandem_core::chat::ToolDetail;
 
 const CONTRACT: &str = include_str!(concat!(
@@ -191,6 +194,146 @@ fn tool_calls_progress_and_usage_carry_the_expected_values() {
     assert!(events.contains(&Event::SessionInfo {
         model: Some("claude-opus-5-5".into()),
     }));
+}
+
+/// Every event the helper sends in the fixture, in order.
+fn helper_events() -> Vec<Event> {
+    frames("from_helper")
+        .iter()
+        .filter_map(
+            |frame| match protocol::decode(&serde_json::to_vec(frame).unwrap()).unwrap() {
+                Incoming::Event(event) => Some(event),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+#[test]
+fn jobs_carry_the_expected_values() {
+    let lists: Vec<Vec<Job>> = helper_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Jobs { jobs } => Some(jobs),
+            _ => None,
+        })
+        .collect();
+    let first = lists.first().expect("the fixture sends jobs");
+    assert_eq!(first[0].id, "task_agent");
+    assert_eq!(first[0].kind, JobKind::Agent);
+    assert_eq!(first[0].agent_type.as_deref(), Some("explorer"));
+    assert!(!first[0].background);
+
+    let ids = |jobs: &[Job]| -> Vec<String> { jobs.iter().map(|job| job.id.clone()).collect() };
+    let (stopped, earlier) = lists.split_last().unwrap();
+    assert_eq!(
+        ids(stopped),
+        ["task_wf", "task_bg"],
+        "the shell leaves the list when it was stopped"
+    );
+    // The list as the `jobs` turn left it, before Tandem stopped the shell.
+    let last = earlier.last().unwrap();
+    assert_eq!(ids(last), ["task_wf", "task_shell", "task_bg"]);
+    let (workflow, shell, agent) = (&last[0], &last[1], &last[2]);
+    assert_eq!(workflow.kind, JobKind::Workflow);
+    assert!(workflow.background);
+    assert_eq!(
+        workflow.workflow,
+        Some(WorkflowProgress {
+            name: Some("build-execute".into()),
+            done: 1,
+            failed: 1,
+            queued: 1,
+            total: 4,
+            agents: vec![WorkflowAgent {
+                label: "plan #2 implement".into(),
+                started_ms: Some(TIME),
+                last_tool: Some("Edit".into()),
+            }],
+        })
+    );
+    assert_eq!(shell.kind, JobKind::Shell);
+    assert_eq!(shell.tool_use_id.as_deref(), Some("toolu_s"));
+    assert_eq!(shell.description, "Start the dev server");
+    assert_eq!(agent.kind, JobKind::Agent);
+    assert_eq!(agent.agent_type.as_deref(), Some("general"));
+    assert_eq!(agent.tool_use_id.as_deref(), Some("toolu_k"));
+    assert!(last.iter().all(|job| job.started_ms == Some(TIME)));
+}
+
+#[test]
+fn subagent_text_carries_the_expected_values() {
+    let events = helper_events();
+    let started = events
+        .iter()
+        .position(|event| *event == Event::TurnStarted { turn: 13 })
+        .expect("the jobs turn starts");
+    let finished = events
+        .iter()
+        .position(|event| matches!(event, Event::TurnFinished { turn: 13, .. }))
+        .expect("the jobs turn finishes");
+    let texts: Vec<(&str, SubagentKind, &str)> = events[started..finished]
+        .iter()
+        .filter_map(|event| match event {
+            Event::SubagentText { parent, kind, text } => {
+                Some((parent.as_str(), *kind, text.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (
+                "toolu_j",
+                SubagentKind::Prompt,
+                "Find the callers of parse."
+            ),
+            ("toolu_j", SubagentKind::Thinking, "Search src for parse(."),
+            ("toolu_j", SubagentKind::Text, "Searching src."),
+            (
+                "toolu_j",
+                SubagentKind::Text,
+                "parse is called once, in src/main.rs."
+            ),
+            ("toolu_j", SubagentKind::Ended, "completed"),
+            ("toolu_k", SubagentKind::Prompt, "Watch the logs."),
+            ("toolu_m", SubagentKind::Prompt, "Summarize the diff."),
+            ("toolu_m", SubagentKind::Ended, "completed"),
+            (
+                "toolu_m",
+                SubagentKind::Report,
+                "The diff renames parse to parse_args."
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_turn_claude_code_starts_on_its_own_has_a_start_and_an_end() {
+    let events = helper_events();
+    let position = |wanted: &Event| {
+        events
+            .iter()
+            .position(|event| event == wanted)
+            .unwrap_or_else(|| panic!("the fixture has {wanted:?}"))
+    };
+    let started = position(&Event::UnpromptedTurnStarted);
+    let text = position(&Event::AssistantText {
+        text: "The background agent finished.".into(),
+    });
+    let finished = position(&Event::UnpromptedTurnFinished);
+    assert!(
+        started < text && text < finished,
+        "{started} {text} {finished}"
+    );
+    assert!(
+        !events[started..finished].iter().any(|event| matches!(
+            event,
+            Event::TurnStarted { .. } | Event::TurnFinished { .. }
+        )),
+        "Tandem sent no turn"
+    );
 }
 
 #[test]

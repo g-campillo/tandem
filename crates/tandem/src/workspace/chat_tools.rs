@@ -28,6 +28,10 @@ use tandem_core::chat::{ChatItem, ItemKind};
 const GUTTER: f32 = 16.;
 /// The diameter of a status dot.
 const DOT: f32 = 8.;
+/// The size of Claude's spark, the mark of a row where Claude works.
+pub(super) const SPARK: f32 = 12.;
+/// How long the spark takes to turn once.
+const SPARK_TURN: Duration = Duration::from_millis(1600);
 
 /// The shown task's tool calls ready to draw, by chat item id.
 pub(super) type ToolCache = ItemCache<Rc<PreparedTool>>;
@@ -189,6 +193,20 @@ pub(super) fn dot(id: impl Into<ElementId>, state: DotState, p: Palette) -> AnyE
     }
 }
 
+/// Claude's spark, turning while Claude works. Like every GPUI animation it stands still
+/// when the system asks for reduced motion.
+pub(super) fn spark(id: impl Into<ElementId>, colour: Hsla) -> AnyElement {
+    Icon::new(Lucide::Asterisk)
+        .xsmall()
+        .text_color(colour)
+        .with_animation(
+            id,
+            Animation::new(SPARK_TURN).repeat_synced(),
+            |icon, turn| icon.transform(Transformation::rotate(percentage(turn))),
+        )
+        .into_any_element()
+}
+
 /// One of Claude's rows: the gutter, with the dot `dot_top` pixels down and the lines to
 /// the rows before and after, then `content`, which keeps `gap_below` pixels under it so
 /// the line to the next row runs through that space.
@@ -201,7 +219,28 @@ pub(super) fn timeline_row(
     content: impl IntoElement,
     p: Palette,
 ) -> Div {
-    let id = id.into();
+    marked_row(
+        dot(id, state, p),
+        DOT,
+        gutter,
+        dot_top,
+        gap_below,
+        content,
+        p,
+    )
+}
+
+/// One of Claude's rows with `mark` (`size` pixels square) where the dot would be, centred
+/// on the dot's centre, so the lines to the rows before and after still meet it.
+pub(super) fn marked_row(
+    mark: AnyElement,
+    size: f32,
+    gutter: Gutter,
+    dot_top: f32,
+    gap_below: f32,
+    content: impl IntoElement,
+    p: Palette,
+) -> Div {
     let centre = GUTTER / 2.;
     let line = || {
         div()
@@ -229,9 +268,9 @@ pub(super) fn timeline_row(
                 .child(
                     div()
                         .absolute()
-                        .top(px(dot_top))
-                        .left(px(centre - DOT / 2.))
-                        .child(dot(id, state, p)),
+                        .top(px(dot_top + (DOT - size) / 2.))
+                        .left(px(centre - size / 2.))
+                        .child(mark),
                 ),
         )
         .child(div().flex_1().min_w_0().pb(px(gap_below)).child(content))
@@ -316,14 +355,33 @@ impl ConversationView {
         // scroll in their cards.
         let hits = matches!(tool.view.body, ToolBody::Results(_));
         let disclosure = hits || !nested.is_empty();
-        let column = div().v_flex().min_w_0().gap_1().child(self.tool_summary(
+        let summary = self.tool_summary(
             &tool,
             legacy,
             disclosure.then_some(expanded),
             nested.len(),
             id,
             cx,
-        ));
+        );
+        // A subagent's View button sits beside its summary line, never inside the line,
+        // which a click opens or folds.
+        let summary = match tandem_claude::view::viewable_subagent(item) {
+            Some(call) => div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_1()
+                .min_w_0()
+                .child(div().flex_1().min_w_0().child(summary))
+                .child(self.view_subagent_button(
+                    ("chat-agent-view", id as usize),
+                    call.to_owned(),
+                    cx,
+                ))
+                .into_any_element(),
+            None => summary,
+        };
+        let column = div().v_flex().min_w_0().gap_1().child(summary);
         let column = match &tool.view.body {
             ToolBody::Todos(todos) => column.child(self.todo_list(todos, p)),
             ToolBody::Results(_) if expanded => column.child(self.plain_card(
@@ -538,7 +596,7 @@ impl ConversationView {
     }
 
     /// `lines` as plain text in the chat code font; tinted red for an error.
-    fn plain_card(
+    pub(super) fn plain_card(
         &self,
         id: impl Into<ElementId>,
         lines: &[SharedString],

@@ -14,6 +14,7 @@ use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::tooltip;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -33,7 +34,7 @@ const SIDEBAR_WIDTH: f32 = 260.;
 /// How far a conversation's row is indented under its project.
 const CONVERSATION_INDENT: f32 = 20.;
 
-/// The size of the dot beside a conversation where Claude works or waits.
+/// The size of the dot beside a conversation that waits for the user.
 const DOT_SIZE: f32 = 6.;
 
 /// The hover group of a project's row, whose + shows only under the pointer.
@@ -53,12 +54,13 @@ pub(super) fn folder_missing(root: &str) -> bool {
     !Path::new(root).is_dir()
 }
 
-/// The dot beside a conversation in the sidebar: what Claude does there.
+/// What shows beside a conversation in the sidebar: a spinner while Claude works there, a
+/// dot while it waits for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Dot {
-    /// A turn runs.
+    /// Claude works: a spinner.
     Running,
-    /// A permission card waits for the user.
+    /// A permission card waits for the user: a dot in the warning colour.
     Waiting,
 }
 
@@ -537,15 +539,20 @@ impl Shell {
                 .child(div().min_w_0().truncate().child(task.title.clone()))
                 .child(div().flex_1())
                 .children(dot(activity).map(|dot| {
-                    div()
-                        .flex_none()
-                        .ml_2()
-                        .size(px(DOT_SIZE))
-                        .rounded_full()
-                        .bg(match dot {
-                            Dot::Running => p.accent,
-                            Dot::Waiting => p.warning,
-                        })
+                    match dot {
+                        Dot::Running => div().flex_none().ml_2().child(
+                            Spinner::new()
+                                .icon(Icon::new(Lucide::LoaderCircle))
+                                .color(p.accent)
+                                .xsmall(),
+                        ),
+                        Dot::Waiting => div()
+                            .flex_none()
+                            .ml_2()
+                            .size(px(DOT_SIZE))
+                            .rounded_full()
+                            .bg(p.warning),
+                    }
                 }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_from_sidebar(root.clone(), id.clone(), window, cx)

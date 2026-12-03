@@ -42,8 +42,11 @@ When Claude cannot be used, the chat says why and offers **Reconnect**: `Claude 
 - **Permissions.** The **Permissions** button under the composer chooses **Ask** (the chat shows a command Tandem does not allow by itself with **Allow** and **Deny**), **Auto** (Claude Code asks only about risky actions) or **Bypass** (nothing asks, and Claude may edit project files in any turn; outside a takeover there is no Undo for that).
 - **Tasks.** The task button in the chat header (the active task's title, with a ▾) lists the project's tasks and **New conversation** (also in the **Chat** menu). In the Agents view the chat has no header, because the list on the left shows the conversations. A new task is named in a few words by Claude Haiku from your first message. Conversations run at the same time. A conversation that works shows `working` in the menu, and one with a permission card shows `waiting for you`. The **Model** and **Effort** buttons under the composer choose the Claude model and effort for the next message.
 - **Usage.** The rings under the message box show the context, the 5-hour and weekly limits (and a model's own weekly limit, such as Fable) and the prompt cache, whose ring starts full when Claude writes the cache and empties as the cache nears expiry, grey once it is cold. Point at a ring for its figures: tokens used, when a limit resets, or when the cache goes cold. Tandem fetches the plan's usage every minute and whenever you come back to its window, so use of the same plan in the `claude` CLI shows up too.
-- **Stop.** While Claude works, the arrow button in the message box becomes a square stop button. ⌘. or that button interrupts Claude at any time.
-- **Quit and close.** While Claude works in a conversation, ⌘Q asks first, for example `Claude is working in 2 conversations. Stop them and quit?`. **Stop and Quit** stops them and quits within about 4 seconds, and **Cancel** lets them go on. A window that closes asks the same about the conversations of its projects, with **Stop and Close**. The main window counts every project that has no window of its own. With no conversation working, Tandem quits, and a window closes, without a question.
+- **Working.** While Claude works, the last line of the chat shows Claude's spark turning, what Claude is doing and for how long. In the Agents view a small spinner beside a conversation shows that Claude works there, and a dot in the warning colour that it waits for you. When background work ends, Claude can reply by itself; that reply shows the same line and the stop button.
+- **Background work.** Claude can start subagents, shells that run in the background, and workflows (a `/build` skill, for example, runs one). While any of them runs, a panel above the message box lists them, also after Claude's reply has ended. Each workflow has a bar of its finished agents out of the agents it has started so far (so the bar can move back when the workflow adds agents) and lists its running agents. Each subagent shows what it does and for how long. `1 shell` or `N shells` opens the list of shells; click one to see its latest output (its last 8 KB, read once a second). The square button on a line stops that workflow, subagent or shell, and the panel goes away when they all stop. Background work counts as Claude working: Tandem does not close the conversation when it is idle, and Quit and closing its window ask first.
+- **Subagents.** **View** on a subagent's tool call, or on its line in the panel, shows what the subagent does: what Claude asked it, its text and thinking, and its tool calls, live while it runs. It is read-only, because only Claude can message a subagent. **Back** returns to the conversation. Tandem keeps a subagent's text only while it runs; after a restart its view shows its tool calls and the result of its call. Agents inside a workflow cannot be opened.
+- **Stop.** While Claude works, the arrow button in the message box becomes a square stop button. ⌘. or that button interrupts Claude at any time. Claude Code then also stops the subagents, shells and workflows that Claude started. After Claude's reply has ended, the panel's square buttons stop them one at a time.
+- **Quit and close.** While Claude works in a conversation, ⌘Q asks first, for example `Claude is working in 2 conversations. Stop them and quit?`. Work that Claude started in the background counts too, and **Stop and Quit** or **Stop and Close** stops it. **Stop and Quit** stops them and quits within about 4 seconds, and **Cancel** lets them go on. A window that closes asks the same about the conversations of its projects, with **Stop and Close**. The main window counts every project that has no window of its own. With no conversation working, Tandem quits, and a window closes, without a question.
 
 ## Editor basics
 
@@ -198,7 +201,7 @@ It prints the path of `.tandem-local/m5/Tandem.app`, an app named **Tandem M5** 
 - `Run the tests (a command step)`: Beginner guidance for a command, for checking explanations on a command;
 - `Add a --json flag to the CLI (all steps finished)`: every step done, with the `All steps are finished` card and its **Check again** and **Fix it for me**;
 - `Add a --json flag to the CLI (done)`: a finished task with its **Task complete** card (`4 steps · 3 files changed`; the seed project is not a git repository, so there is no **Commit**);
-- `Rename the binary`, `Add a --version flag` and `Explain the clap derive`: short conversations, so the project has more than eight and the Agents view lists the newest eight, the selected guided build after them, and **Show all (10)**;
+- `Rename the binary`, `Add a --version flag` and `Explain the clap derive`: short conversations, so the project has more than eight and the Agents view lists the newest eight, the selected guided build after them, and **Show all (10)**; `Explain the clap derive` also has a subagent's call with the two calls it made, for checking **View** and the read-only subagent view;
 - `Add a README` in the second project, `project-b`: a conversation where Claude builds;
 - `Fix the build on Linux` in `missing`, a folder that the seed never creates: the Agents view lists the project with `Folder not found`, and its Code view shows `Folder not found: <path>`.
 
@@ -208,3 +211,21 @@ It prints the path of `.tandem-local/m5/Tandem.app`, an app named **Tandem M5** 
 ```
 
 The folder argument is optional (by default the seed creates a new folder in the system's temporary folder) and must not exist yet. The seed prints the project and state paths and the launch command, `TANDEM_CLAUDE_OFFLINE=1 target/debug/tandem <project> --state-dir <state>`; run that from the repository root. Because of the folder argument, the seed project opens in a window of its own, in the Code view; ⌘E shows its Agents view, which lists only that project. ⇧⌘N opens the main window, which lists all three projects and marks the seed project as open in its own window. With `TANDEM_CLAUDE_OFFLINE=1`, Tandem never starts the helper: the chat says `Claude is unavailable`, the buttons that need Claude are disabled, and Keep and Undo still work. The development bundle's `.tandem-local/m5/Tandem.app/Contents/MacOS/tandem` takes the same arguments.
+
+**Background work without Claude.** The helper's test mock plays a few scenarios in place of Claude Code, so the working line, the work panel, shells and live subagents can be checked by hand. It uses only the mock and never your subscription. After `npm ci` in `crates/tandem-claude/helper` and the seed above, make a helper folder that loads the mock, then launch the seed project with it, from the repository root:
+
+```sh
+mkdir -p /tmp/tandem-mock-helper
+ln -s "$PWD/crates/tandem-claude/helper/node_modules" /tmp/tandem-mock-helper/node_modules
+printf '%s\n' \
+  "process.argv.push('--sdk=$PWD/crates/tandem-claude/helper/test/support/mock-sdk.mjs');" \
+  "await import('$PWD/crates/tandem-claude/helper/main.mjs');" > /tmp/tandem-mock-helper/main.mjs
+TANDEM_CLAUDE_HELPER_DIR=/tmp/tandem-mock-helper target/debug/tandem <project> --state-dir <state>
+```
+
+Leave out `TANDEM_CLAUDE_OFFLINE`, so the chat connects to the mock. Start a **New conversation** and send one of these messages; the mock plays the scenario the whole message names. In a seeded conversation such as `Rename the binary`, the first message carries a recap of the conversation, so the mock plays a scenario only from the second message on.
+
+- `hold`: a turn that runs until you stop it, with the working line and the stop button;
+- `jobs`: a subagent that searches and finishes, then a workflow, a background shell and a background subagent that go on after the reply, in the work panel;
+- `ask`: a permission card, with the waiting dot in the Agents view;
+- `unprompted`: a reply, then a turn Claude Code starts by itself, which runs until you stop it.
