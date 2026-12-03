@@ -334,7 +334,7 @@ impl Controller {
                 ),
             });
         }
-        self.start_takeover_turn(scope, None, text);
+        self.start_takeover_turn(scope, None, text, Vec::new());
     }
 
     /// The user's answer while a takeover of the remaining steps waits for one: Claude
@@ -375,6 +375,7 @@ impl Controller {
             TakeoverScope::Rest(from),
             open,
             prompts::takeover_chat(&plan, from, &message.text),
+            message.paths(),
         );
     }
 
@@ -421,9 +422,16 @@ impl Controller {
     }
 
     /// Starts a takeover turn on `set`, or on a new change set whose snapshot is taken
-    /// first. `preparing_takeover` keeps the editor read-only until the turn runs, so
-    /// nothing the user saves meanwhile is taken for Claude's work.
-    fn start_takeover_turn(&mut self, scope: TakeoverScope, set: Option<ChangeSet>, text: String) {
+    /// first, with the files at `attachments` given to Claude. `preparing_takeover` keeps
+    /// the editor read-only until the turn runs, so nothing the user saves meanwhile is
+    /// taken for Claude's work.
+    fn start_takeover_turn(
+        &mut self,
+        scope: TakeoverScope,
+        set: Option<ChangeSet>,
+        text: String,
+        attachments: Vec<String>,
+    ) {
         self.update(|state| state.preparing_takeover = true);
         let created = set.is_none();
         let set = match set {
@@ -440,7 +448,7 @@ impl Controller {
             scope,
             change_set: set.id,
         };
-        let started = self.start_turn(kind.clone(), text, Policy::Takeover);
+        let started = self.start_turn_with(kind.clone(), text, Policy::Takeover, attachments);
         self.update(|state| state.preparing_takeover = false);
         if !started {
             self.claim = None;

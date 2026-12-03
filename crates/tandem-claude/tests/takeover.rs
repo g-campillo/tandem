@@ -13,10 +13,12 @@ use support::{
     Harness, event, expect, preamble, reply_ok, tool_request, turn_finished, turn_ok_with,
 };
 use tandem_claude::view::{changes_card, takeover_running};
-use tandem_claude::{BufferText, ChatState, Command, Connection, TakeoverRequest, TurnKind};
+use tandem_claude::{
+    BufferText, ChatState, Command, Connection, TakeoverRequest, TurnKind, UserMessage,
+};
 use tandem_core::chat::{
-    ChangeKind, ChangeSet, ChangeSetStatus, ChatTask, CheckResult, Decision, ItemKind, Mode, Phase,
-    Plan, PlanStep, StepKind, TakeoverScope,
+    Attachment, AttachmentKind, ChangeKind, ChangeSet, ChangeSetStatus, ChatTask, CheckResult,
+    Decision, ItemKind, Mode, Phase, Plan, PlanStep, StepKind, TakeoverScope,
 };
 
 const CLI: &str = "pub struct Args {}\n";
@@ -980,11 +982,20 @@ fn a_paused_rest_takeover_continues_after_the_users_answer() {
     assert_eq!(changes_items(&state), [id.as_str()]);
     assert!(harness.snapshot_dir(&id).is_dir());
 
-    harness.send(Command::Send("yes, go on".into()));
+    let notes = Attachment {
+        path: "/tmp/notes.txt".into(),
+        kind: AttachmentKind::Text,
+    };
+    harness.send(Command::Send(UserMessage {
+        text: "yes, go on".into(),
+        attachments: vec![notes.clone()],
+    }));
     let state = finished_with(&harness, "All done.");
     let turns = harness.sent_of("turn");
     assert_eq!(turns.len(), 2);
+    assert!(turns[0].get("attachments").is_none(), "{}", turns[0]);
     assert_eq!(turns[1]["policy"], "takeover");
+    assert_eq!(turns[1]["attachments"], json!(["/tmp/notes.txt"]));
     let text = turns[1]["text"].as_str().unwrap();
     assert!(
         text.starts_with("[Tandem] Takeover is still active"),
@@ -992,12 +1003,11 @@ fn a_paused_rest_takeover_continues_after_the_users_answer() {
     );
     assert!(text.contains("(next: step 2 of 3)"), "{text}");
     assert!(text.ends_with("\n\nyes, go on"), "{text}");
-    assert!(
-        state
-            .items
-            .iter()
-            .any(|item| item.kind == ItemKind::user("yes, go on"))
-    );
+    assert!(state.items.iter().any(|item| item.kind
+        == ItemKind::User {
+            text: "yes, go on".into(),
+            attachments: vec![notes.clone()],
+        }));
 
     assert_eq!(state.change_sets.len(), 1, "the open set is reused");
     let changes = set(&state, &id);

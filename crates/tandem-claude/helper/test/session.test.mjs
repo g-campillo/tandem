@@ -1035,10 +1035,63 @@ test('a turn before open_session replies no_session', async () => {
 test('a turn with an unknown policy or empty text is a bad request', async () => {
   const h = start();
   await h.open();
-  for (const id of [h.turn('hello', 'yolo'), h.turn('', 'discuss')]) {
+  for (const id of [
+    h.turn('hello', 'yolo'),
+    h.turn('', 'discuss'),
+    h.turn('', 'discuss', { attachments: [] }),
+  ]) {
     const reply = await h.waitFor(isReply(id));
     assert.equal(reply.error.code, 'bad_request');
   }
+});
+
+test('a turn with an attached file gives Claude the file blocks, then its text', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const file = path.join(outside, 'notes.txt');
+  fs.writeFileSync(file, 'remember this');
+  const id = h.turn('Read my notes', 'discuss', { attachments: [file] });
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: id }));
+  assert.equal(finished.status, 'completed');
+  assert.deepEqual(query.prompts[0].message.content, [
+    { type: 'text', text: `<file path="${file}">\nremember this\n</file>` },
+    { type: 'text', text: 'Read my notes' },
+  ]);
+});
+
+test('a turn with files and no text gives Claude only the file blocks', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const file = path.join(outside, 'alone.txt');
+  fs.writeFileSync(file, 'just this');
+  const id = h.turn('', 'discuss', { attachments: [file] });
+  assert.equal((await h.waitFor(isReply(id))).ok, true);
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: id }));
+  assert.equal(finished.status, 'completed');
+  assert.deepEqual(query.prompts[0].message.content, [
+    { type: 'text', text: `<file path="${file}">\njust this\n</file>` },
+  ]);
+});
+
+test('a turn with a file that cannot be attached is refused and never reaches Claude', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const from = h.frames.length;
+  const id = h.turn('Read my notes', 'discuss', { attachments: [path.join(outside, 'gone.txt')] });
+  const reply = await h.waitFor(isReply(id));
+  assert.deepEqual(reply, {
+    type: 'reply',
+    id,
+    ok: false,
+    error: { code: 'attachment', message: 'Could not attach gone.txt: it cannot be read.' },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!h.frames.slice(from).some(isEvent('turn_started')));
+  assert.deepEqual(query.prompts, []);
+
+  const next = h.turn('hello');
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: next }));
+  assert.equal(finished.status, 'completed');
 });
 
 test('Claude Code stopping during a turn finishes the turn and closes the session', async () => {

@@ -32,6 +32,9 @@ pub struct Turn {
     pub model: String,
     pub effort: Option<String>,
     pub permission_mode: PermissionMode,
+    /// Absolute paths of the files attached to the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// Which tool permissions the helper applies during a turn.
@@ -122,7 +125,7 @@ pub enum Incoming {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct WireError {
     /// One of `bad_request`, `no_session`, `busy`, `auth_refused`, `resume_failed`,
-    /// `spawn_failed`, `timeout`, `internal`.
+    /// `spawn_failed`, `timeout`, `attachment`, `internal`.
     pub code: String,
     pub message: String,
 }
@@ -498,6 +501,7 @@ mod tests {
                     model: "default".into(),
                     effort: None,
                     permission_mode: mode,
+                    attachments: Vec::new(),
                 },
             };
             let open = Outgoing::OpenSession {
@@ -531,10 +535,47 @@ mod tests {
                 model: "default".into(),
                 effort: None,
                 permission_mode: PermissionMode::Ask,
+                attachments: Vec::new(),
             },
         };
         let line: Value = serde_json::from_slice(&encode(&turn).unwrap()).unwrap();
         assert_eq!(line["policy"], "agent", "{line}");
+    }
+
+    fn turn_frame(attachments: Vec<String>) -> Outgoing {
+        Outgoing::Turn {
+            id: 4,
+            turn: Turn {
+                text: "Read these".into(),
+                policy: Policy::Discuss,
+                model: "default".into(),
+                effort: None,
+                permission_mode: PermissionMode::Ask,
+                attachments,
+            },
+        }
+    }
+
+    #[test]
+    fn a_turn_carries_the_paths_of_its_attachments() {
+        let frame = turn_frame(vec!["/tmp/a.txt".into(), "/tmp/shot.png".into()]);
+        let line: Value = serde_json::from_slice(&encode(&frame).unwrap()).unwrap();
+        assert_eq!(
+            line["attachments"],
+            json!(["/tmp/a.txt", "/tmp/shot.png"]),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_turn_without_attachments_has_no_attachments_key() {
+        let line = encode(&turn_frame(Vec::new())).unwrap();
+        assert_eq!(
+            line,
+            b"{\"v\":1,\"type\":\"turn\",\"id\":4,\"text\":\"Read these\",\"policy\":\"discuss\",\"model\":\"default\",\"effort\":null,\"permission_mode\":\"ask\"}\n"
+        );
+        let frame: Outgoing = serde_json::from_slice(&line[..line.len() - 1]).unwrap();
+        assert_eq!(frame, turn_frame(Vec::new()));
     }
 
     fn event(line: &str) -> Event {

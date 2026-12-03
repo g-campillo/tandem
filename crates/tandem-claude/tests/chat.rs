@@ -231,11 +231,52 @@ fn a_message_keeps_its_attachments_in_the_transcript() {
 }
 
 #[test]
+fn a_message_sends_the_paths_of_its_attachments_on_the_turn_frame() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "Read this", "attachments": ["/tmp/a.txt"]})),
+            vec![assistant("ok"), turn_finished(3, "completed")],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send(UserMessage {
+        text: "Read this".into(),
+        attachments: vec![attachment("/tmp/a.txt", AttachmentKind::Text)],
+    }));
+    finished_with(&harness, "ok");
+    let turns = harness.sent_of("turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["attachments"], json!(["/tmp/a.txt"]));
+    harness.finish();
+}
+
+#[test]
+fn a_message_without_attachments_sends_no_attachments_key() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok_with(json!({"text": "Add a --json flag"})),
+            vec![assistant("ok"), turn_finished(3, "completed")],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Add a --json flag".into()));
+    finished_with(&harness, "ok");
+    let turns = harness.sent_of("turn");
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].get("attachments").is_none(), "{}", turns[0]);
+    harness.finish();
+}
+
+#[test]
 fn files_alone_can_be_sent_and_leave_the_task_unnamed() {
     let harness = Harness::started(
         &[
             preamble(),
-            turn_ok_with(json!({"text": ""})),
+            turn_ok_with(json!({"text": "", "attachments": ["/tmp/shot.png"]})),
             vec![assistant("ok"), turn_finished(3, "completed")],
         ]
         .concat(),

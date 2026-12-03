@@ -1419,7 +1419,7 @@ impl Controller {
             });
             self.save_task(task);
         }
-        self.start_turn(kind, prompt, policy);
+        self.start_turn_with(kind, prompt, policy, message.paths());
         if let Some(pending) = naming {
             self.request_name(pending, text);
         }
@@ -1536,6 +1536,18 @@ impl Controller {
     /// says why). The turn holds the task's claim on the gate, which it keeps when one is
     /// held already, as a takeover's is.
     pub(crate) fn start_turn(&mut self, kind: TurnKind, text: String, policy: Policy) -> bool {
+        self.start_turn_with(kind, text, policy, Vec::new())
+    }
+
+    /// `start_turn` for a message with files attached: the helper reads the files at the
+    /// absolute paths in `attachments` and gives them to Claude with `text`.
+    pub(crate) fn start_turn_with(
+        &mut self,
+        kind: TurnKind,
+        text: String,
+        policy: Policy,
+        attachments: Vec<String>,
+    ) -> bool {
         if !self.claim_turn(false) {
             return false;
         }
@@ -1557,6 +1569,7 @@ impl Controller {
             model: prefs.model,
             effort: prefs.effort,
             permission_mode: prefs.permission_mode,
+            attachments,
         };
         match self.request(|id| Outgoing::Turn { id, turn }, COMMAND_TIMEOUT) {
             Ok(_) => {

@@ -725,8 +725,10 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     if (turn.permission_mode !== undefined && !PERMISSION_MODES.has(turn.permission_mode)) {
       throw codedError('bad_request', `Unknown permission mode: ${String(turn.permission_mode)}`);
     }
-    if (typeof turn.text !== 'string' || turn.text === '') {
-      throw codedError('bad_request', 'A turn needs a non-empty text.');
+    // Files may be sent alone, without text.
+    const attached = Array.isArray(turn.attachments) && turn.attachments.length > 0;
+    if (typeof turn.text !== 'string' || (turn.text === '' && !attached)) {
+      throw codedError('bad_request', 'A turn needs a non-empty text or an attached file.');
     }
   }
 
@@ -763,7 +765,16 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     await apply('the permission mode', 'mode', mode, () => q.setPermissionMode(mode));
   }
 
-  async function runTurn({ id, text, policy, model, effort, permission_mode: wanted = 'ask' }) {
+  /** `content` is the message for Claude when it differs from `text` (files are attached). */
+  async function runTurn({
+    id,
+    text,
+    content,
+    policy,
+    model,
+    effort,
+    permission_mode: wanted = 'ask',
+  }) {
     const turn = { id, policy, mode: wanted, interrupting: false, queued: false };
     current = turn;
     const wantedModel = model ?? 'default';
@@ -787,7 +798,11 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       finishTurn('interrupted', null);
       return;
     }
-    queue.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
+    queue.push({
+      type: 'user',
+      message: { role: 'user', content: content ?? text },
+      parent_tool_use_id: null,
+    });
     turn.queued = true;
   }
 
