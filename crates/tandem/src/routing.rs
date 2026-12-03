@@ -147,9 +147,9 @@ pub(crate) fn open_shell_window(
             let shell = cx.new(|cx| Shell::new(store, shell_kind, restore, window, cx));
             let closing = shell.downgrade();
             // Settings stays open for the other windows (see `unregister`).
-            window.on_window_should_close(cx, move |_, cx| {
+            window.on_window_should_close(cx, move |window, cx| {
                 closing
-                    .update(cx, |shell, cx| shell.flush_for_close(cx))
+                    .update(cx, |shell, cx| shell.should_close(window, cx))
                     .unwrap_or(true)
             });
             shell

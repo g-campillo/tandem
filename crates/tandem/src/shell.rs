@@ -12,7 +12,7 @@ use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
     CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, FocusChat, NewTask,
     OpenProject, Settings, SharedLook, StopClaude, Workspace, WorkspaceEvent, apply_look_to_window,
-    still_working_on_close, tooltip,
+    tooltip,
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonGroup};
@@ -86,6 +86,8 @@ pub(crate) struct Shell {
     recent: Vec<String>,
     /// The window background last set, so it is set only when it changes.
     look_background: Option<WindowBackgroundAppearance>,
+    /// The question before the window closes is on screen, so a second close does nothing.
+    closing_prompt: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -145,6 +147,7 @@ impl Shell {
             dots: HashMap::new(),
             recent: Vec::new(),
             look_background: None,
+            closing_prompt: false,
             _subscriptions: subscriptions,
         };
         shell.load_sidebar(cx);
@@ -597,14 +600,54 @@ impl Shell {
         }
     }
 
-    /// Saves the window's drafts and layout before it closes. Refuses, and says why, while
-    /// Claude works or a Workspace cannot close.
-    pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let running = conversations(cx).read(cx).running_count();
-        if running > 0 {
-            self.notice(still_working_on_close(running), cx);
+    /// Whether the window closes now. While Claude works in a conversation of the window's
+    /// projects, the window stays open and asks first: "Stop and Close" stops those
+    /// conversations, saves the window and closes it. Else the window saves and closes, as
+    /// `flush_for_close` allows.
+    pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing_prompt {
             return false;
         }
+        let Some((question, answers)) = stop_question(self.running_here(cx), false) else {
+            return self.flush_for_close(cx);
+        };
+        self.closing_prompt = true;
+        let answer = window.prompt(PromptLevel::Warning, &question, None, &answers, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let stop = matches!(answer.await, Ok(0));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.closing_prompt = false;
+                if stop {
+                    this.stop_here(cx);
+                    if this.flush_for_close(cx) {
+                        window.remove_window();
+                    }
+                }
+            });
+        })
+        .detach();
+        false
+    }
+
+    /// The number of conversations of the window's projects that run a turn.
+    fn running_here(&self, cx: &App) -> usize {
+        let own_windows = routing::own_window_projects(&routing::window_kinds(cx));
+        conversations(cx)
+            .read(cx)
+            .running_where(|project| shows_project(&self.kind, project, &own_windows))
+    }
+
+    /// Stops every conversation of the window's projects that runs a turn.
+    fn stop_here(&self, cx: &App) {
+        let own_windows = routing::own_window_projects(&routing::window_kinds(cx));
+        conversations(cx)
+            .read(cx)
+            .stop_where(|project| shows_project(&self.kind, project, &own_windows));
+    }
+
+    /// Saves the window's drafts and layout before it closes. Refuses, and says why, while
+    /// a Workspace cannot close.
+    pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
         // Every Workspace flushes, so each one says why it cannot close.
         let mut close = true;
         for workspace in self.all_workspaces() {
@@ -848,6 +891,26 @@ fn initial_window(
     }
 }
 
+/// The question before Claude stops, and its answers, with the one that stops first: before
+/// Quit when `quitting`, else before a window closes. `running` counts the conversations
+/// that run a turn; with none there is no question.
+pub(crate) fn stop_question(running: usize, quitting: bool) -> Option<(String, [&'static str; 2])> {
+    let (conversations, them) = match running {
+        0 => return None,
+        1 => ("1 conversation".to_owned(), "it"),
+        _ => (format!("{running} conversations"), "them"),
+    };
+    let (action, stop) = if quitting {
+        ("quit", "Stop and Quit")
+    } else {
+        ("close this window", "Stop and Close")
+    };
+    Some((
+        format!("Claude is working in {conversations}. Stop {them} and {action}?"),
+        [stop, "Cancel"],
+    ))
+}
+
 /// Whether a window of `kind` shows the project `project`: a project window shows only its
 /// project, and the main window every project that is not in `own_windows`.
 fn shows_project(kind: &WindowKind, project: &str, own_windows: &HashSet<String>) -> bool {
@@ -883,7 +946,7 @@ fn window_title(project: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window, shows_project, toggled, window_title};
+    use super::{initial_window, shows_project, stop_question, toggled, window_title};
     use std::collections::HashSet;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
 
@@ -1000,6 +1063,48 @@ mod tests {
     fn the_view_switch_goes_to_the_other_view() {
         assert_eq!(toggled(ViewKind::Agents), ViewKind::Code);
         assert_eq!(toggled(ViewKind::Code), ViewKind::Agents);
+    }
+
+    #[test]
+    fn nothing_is_asked_while_claude_works_in_no_conversation() {
+        assert_eq!(stop_question(0, true), None);
+        assert_eq!(stop_question(0, false), None);
+    }
+
+    #[test]
+    fn quit_asks_to_stop_the_conversations_where_claude_works() {
+        assert_eq!(
+            stop_question(1, true),
+            Some((
+                "Claude is working in 1 conversation. Stop it and quit?".to_owned(),
+                ["Stop and Quit", "Cancel"]
+            ))
+        );
+        assert_eq!(
+            stop_question(3, true),
+            Some((
+                "Claude is working in 3 conversations. Stop them and quit?".to_owned(),
+                ["Stop and Quit", "Cancel"]
+            ))
+        );
+    }
+
+    #[test]
+    fn closing_a_window_asks_to_stop_the_conversations_where_claude_works() {
+        assert_eq!(
+            stop_question(1, false),
+            Some((
+                "Claude is working in 1 conversation. Stop it and close this window?".to_owned(),
+                ["Stop and Close", "Cancel"]
+            ))
+        );
+        assert_eq!(
+            stop_question(3, false),
+            Some((
+                "Claude is working in 3 conversations. Stop them and close this window?".to_owned(),
+                ["Stop and Close", "Cancel"]
+            ))
+        );
     }
 
     #[test]

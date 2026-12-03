@@ -217,15 +217,6 @@ pub fn task_menu_label(
     )
 }
 
-/// Why the window stays open while Claude works in `running` conversations.
-pub fn still_working_on_close(running: usize) -> String {
-    if running == 1 {
-        "Claude is still working in 1 conversation. Stop it before closing.".to_owned()
-    } else {
-        format!("Claude is still working in {running} conversations. Stop them before closing.")
-    }
-}
-
 /// The accessible name of the task button in the chat header, given the active task's
 /// title, phase and whether it is closed: it says the button opens the task menu and,
 /// because the header shows no phase, where the task is.
@@ -630,18 +621,6 @@ mod tests {
         assert_eq!(
             task_menu_label(&sixty, Phase::Plan, false, WAITING),
             format!("{}… · Plan · waiting for you", "b".repeat(40))
-        );
-    }
-
-    #[test]
-    fn closing_names_how_many_conversations_claude_still_works_in() {
-        assert_eq!(
-            still_working_on_close(1),
-            "Claude is still working in 1 conversation. Stop it before closing."
-        );
-        assert_eq!(
-            still_working_on_close(3),
-            "Claude is still working in 3 conversations. Stop them before closing."
         );
     }
 

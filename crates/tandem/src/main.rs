@@ -180,7 +180,7 @@ fn main() -> Result<()> {
             ]));
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    shut_down_and_quit(cx);
                 }
             })
             .detach();
@@ -188,18 +188,7 @@ fn main() -> Result<()> {
             install_actions(cx);
             shell::install_actions(cx);
             commands::install(cx);
-            cx.on_action(|_: &Quit, cx| {
-                // Every window flushes, so each one says why it cannot close.
-                let mut close = true;
-                for shell in routing::shells(cx) {
-                    close &= shell
-                        .update(cx, |shell, cx| shell.flush_for_close(cx))
-                        .unwrap_or(true);
-                }
-                if close {
-                    cx.quit();
-                }
-            });
+            cx.on_action(|_: &Quit, cx| ask_to_quit(cx));
             let window = routing::open_shell_window(WindowKind::Main, saved, cx)
                 .expect("open Tandem window");
             if let Some(folder) = project {
@@ -215,4 +204,79 @@ fn main() -> Result<()> {
             cx.activate(true);
         });
     Ok(())
+}
+
+/// The question before Quit is on screen, so a second Quit does not ask again.
+#[derive(Default)]
+struct QuitQuestion(bool);
+
+impl Global for QuitQuestion {}
+
+/// Quit. While Claude works in a conversation, it first asks in the window that a shortcut
+/// reaches, and "Stop and Quit" quits.
+fn ask_to_quit(cx: &mut App) {
+    let running = conversations::conversations(cx).read(cx).running_count();
+    let Some((question, answers)) = shell::stop_question(running, true) else {
+        quit(cx);
+        return;
+    };
+    if cx.default_global::<QuitQuestion>().0 {
+        return;
+    }
+    let target = match routing::action_target(cx) {
+        routing::Target::Root(handle) | routing::Target::Settings(handle) => Some(handle),
+        routing::Target::Nothing => routing::window_kinds(cx).first().map(|(handle, _)| *handle),
+    };
+    let Some(handle) = target else {
+        quit(cx);
+        return;
+    };
+    cx.default_global::<QuitQuestion>().0 = true;
+    // The window that dispatched Quit is busy until the action ends.
+    cx.defer(move |cx| {
+        let answer = handle.update(cx, |_, window, cx| {
+            window.prompt(PromptLevel::Warning, &question, None, &answers, cx)
+        });
+        let Ok(answer) = answer else {
+            cx.default_global::<QuitQuestion>().0 = false;
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let stop = matches!(answer.await, Ok(0));
+            cx.update(|cx| {
+                cx.default_global::<QuitQuestion>().0 = false;
+                if stop {
+                    quit(cx);
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+/// Saves every window, then quits once every Claude session has shut down. Stops when a
+/// window cannot close now; that window says why.
+fn quit(cx: &mut App) {
+    // Every window flushes, so each one says why it cannot close.
+    let mut close = true;
+    for shell in routing::shells(cx) {
+        close &= shell
+            .update(cx, |shell, cx| shell.flush_for_close(cx))
+            .unwrap_or(true);
+    }
+    if close {
+        shut_down_and_quit(cx);
+    }
+}
+
+/// Quits once the companion of every conversation has shut down. Each interrupts a running
+/// turn, so the app quits within about 4 s.
+fn shut_down_and_quit(cx: &mut App) {
+    let shutdown =
+        conversations::conversations(cx).update(cx, |registry, cx| registry.shutdown_all(cx));
+    cx.spawn(async move |cx| {
+        shutdown.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }

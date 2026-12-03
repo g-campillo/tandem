@@ -337,10 +337,49 @@ impl Conversations {
 
     /// The number of conversations of every project that run a turn.
     pub fn running_count(&self) -> usize {
+        self.running_where(|_| true)
+    }
+
+    /// The number of conversations that run a turn in the projects that `in_set` picks by
+    /// their key.
+    pub fn running_where(&self, in_set: impl Fn(&str) -> bool) -> usize {
+        self.running(in_set).count()
+    }
+
+    /// Stops the turn of each conversation that runs one in the projects that `in_set` picks
+    /// by their key.
+    pub fn stop_where(&self, in_set: impl Fn(&str) -> bool) {
+        for live in self.running(in_set) {
+            live.companion.send(Command::Stop);
+        }
+    }
+
+    /// The conversations that run a turn in the projects that `in_set` picks by their key.
+    fn running(&self, in_set: impl Fn(&str) -> bool) -> impl Iterator<Item = &Live> {
         self.live
             .values()
+            .filter(move |live| in_set(&live.project))
             .filter(|live| live.companion.state().turn.is_some())
-            .count()
+    }
+
+    /// Shuts down the companion of every conversation, for Quit. Each shuts down on a thread of
+    /// its own: it interrupts a running turn and waits at most about 4 s, so all of them end
+    /// within about 4 s. The task ends when all have ended. No conversation is live
+    /// afterwards.
+    pub fn shutdown_all(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let shutdowns: Vec<Task<()>> = self
+            .live
+            .drain()
+            .map(|(_, live)| {
+                let companion = live.companion;
+                cx.background_spawn(async move { companion.shutdown() })
+            })
+            .collect();
+        cx.background_spawn(async move {
+            for shutdown in shutdowns {
+                shutdown.await;
+            }
+        })
     }
 
     fn on_signal(&mut self, serial: u64, signal: Signal, cx: &mut Context<Self>) {

@@ -25,7 +25,6 @@ mod tools;
 mod usage_rings;
 mod view;
 use chat::ChatUi;
-pub(crate) use chat_logic::still_working_on_close;
 use chat_logic::{BottomTab, PanelFocus, next_bottom, panel_focus};
 pub(crate) use chrome_logic::tooltip;
 pub(crate) use conversation::{ConversationLayout, ConversationRequest, ConversationView};
@@ -438,8 +437,7 @@ impl Workspace {
         Ok(())
     }
     /// Saves the drafts and the layout before the window closes. Refuses, with the reason in
-    /// the status bar, while a file operation runs. The Shell refuses first while Claude
-    /// works.
+    /// the status bar, while a file operation runs.
     pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.tabs.iter().any(|t| t.saving) || self.loading || self.copy_inflight {
             self.message(
