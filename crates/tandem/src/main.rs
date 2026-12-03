@@ -62,6 +62,14 @@ fn main() -> Result<()> {
                 std::env::var_os("TANDEM_CLAUDE_OFFLINE").is_some_and(|value| value == "1"),
                 cx,
             );
+            // Every Workspace starts from the saved look, layout and editor settings, and
+            // adopts what another Workspace changes.
+            {
+                let store = store.lock().unwrap();
+                cx.set_global(SharedLook(store.appearance_prefs().unwrap_or_default()));
+                cx.set_global(SharedPanes(store.pane_layout().unwrap_or_default()));
+            }
+            cx.set_global(EditorPrefsVersion(0));
             cx.bind_keys([
                 KeyBinding::new("cmd-,", Settings, None),
                 KeyBinding::new("cmd-o", OpenProject, None),

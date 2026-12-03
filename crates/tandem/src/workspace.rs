@@ -25,8 +25,11 @@ mod usage_rings;
 mod view;
 use chat::ChatUi;
 use chat_logic::{BottomTab, PanelFocus, next_bottom, panel_focus, still_working_on_close};
+pub(crate) use ide::EditorPrefsVersion;
 use look::LookUi;
+pub(crate) use look::SharedLook;
 use panes::PaneUi;
+pub(crate) use panes::SharedPanes;
 pub use panes::SwapPanes;
 use settings::SettingsUi;
 pub use settings::runtime_status;
@@ -286,6 +289,15 @@ impl Workspace {
         let look = LookUi::load(&store.lock().unwrap(), installed);
         let look_controls =
             settings_look::LookControls::new(&look.prefs, &look.installed, window, cx);
+        // A change to the look, the pane layout or the editor settings made in one Workspace
+        // holds in every Workspace.
+        let shared = [
+            cx.observe_global_in::<SharedLook>(window, |this, window, cx| {
+                this.adopt_look(window, cx)
+            }),
+            cx.observe_global::<SharedPanes>(|this, cx| this.adopt_panes(cx)),
+            cx.observe_global::<EditorPrefsVersion>(|this, _| this.forget_editor_prefs()),
+        ];
         let mut view = Self {
             chat: ChatUi::new(window, cx),
             settings: SettingsUi::default(),
@@ -322,7 +334,10 @@ impl Workspace {
             disk_events: Arc::new(AtomicBool::new(false)),
             source_generation: Arc::new(AtomicU64::new(0)),
             _watcher: None,
-            _subscriptions: vec![appearance, subscription],
+            _subscriptions: [appearance, subscription]
+                .into_iter()
+                .chain(shared)
+                .collect(),
             terminal: None,
             bottom: None,
             diff: None,
