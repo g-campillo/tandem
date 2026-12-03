@@ -121,6 +121,34 @@ pub fn shells_label(count: usize) -> String {
     }
 }
 
+/// What the panel shows of the selected shell's output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobOutputView {
+    /// Nothing read yet for this shell.
+    Reading,
+    Empty,
+    Text {
+        text: String,
+        truncated: bool,
+    },
+    Failed(String),
+}
+
+/// What the panel shows of the output of shell `job`, from its latest read.
+pub fn job_output_view(state: &ChatState, job: &str) -> JobOutputView {
+    match &state.job_output {
+        Some(output) if output.job == job => match &output.error {
+            Some(error) => JobOutputView::Failed(error.clone()),
+            None if output.text.trim().is_empty() => JobOutputView::Empty,
+            None => JobOutputView::Text {
+                text: output.text.clone(),
+                truncated: output.truncated,
+            },
+        },
+        _ => JobOutputView::Reading,
+    }
+}
+
 /// Cuts `lines` at `PANEL_LINES` and says how many were cut.
 fn capped(lines: &mut Vec<JobLine>) -> usize {
     let more = lines.len().saturating_sub(PANEL_LINES);
@@ -206,7 +234,7 @@ fn shell_command(state: &ChatState, job: &Job) -> String {
 mod tests {
     use super::*;
     use crate::protocol::{WorkflowAgent, WorkflowProgress};
-    use crate::state::TurnKind;
+    use crate::state::{JobOutput, TurnKind};
     use tandem_core::chat::{ActivityKind, ChatItem};
 
     fn shell(id: &str) -> Job {
@@ -549,6 +577,48 @@ mod tests {
         let cases = [(1, "1 shell"), (2, "2 shells"), (5, "5 shells")];
         for (count, label) in cases {
             assert_eq!(shells_label(count), label, "{count} shells");
+        }
+    }
+
+    #[test]
+    fn job_output_view_says_what_the_panel_shows() {
+        let read = |job: &str, text: &str, truncated: bool, error: Option<&str>| JobOutput {
+            job: job.into(),
+            text: text.into(),
+            truncated,
+            error: error.map(Into::into),
+        };
+        // (the last read, what the panel shows of task_shell, what it is)
+        let cases = [
+            (None, JobOutputView::Reading, "nothing read yet"),
+            (
+                Some(read("task_other", "ready", false, None)),
+                JobOutputView::Reading,
+                "another shell's output",
+            ),
+            (
+                Some(read("task_shell", "", false, Some("No task found"))),
+                JobOutputView::Failed("No task found".into()),
+                "a failed read",
+            ),
+            (
+                Some(read("task_shell", " \n\t\n", false, None)),
+                JobOutputView::Empty,
+                "whitespace only",
+            ),
+            (
+                Some(read("task_shell", "ready\n", true, None)),
+                JobOutputView::Text {
+                    text: "ready\n".into(),
+                    truncated: true,
+                },
+                "text whose start was cut",
+            ),
+        ];
+        for (output, shown, what) in cases {
+            let mut state = ChatState::starting();
+            state.job_output = output;
+            assert_eq!(job_output_view(&state, "task_shell"), shown, "{what}");
         }
     }
 

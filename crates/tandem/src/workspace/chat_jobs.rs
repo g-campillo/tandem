@@ -1,5 +1,7 @@
 //! The work Claude Code runs beside the conversation, drawn above the message box:
-//! workflows with their progress, subagents and background shells.
+//! workflows with their progress, subagents and background shells with the output of the
+//! one selected.
+use super::chat_timeline::plain_output;
 use super::chat_tools::spark;
 use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
@@ -9,14 +11,85 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
-use tandem_claude::ChatState;
-use tandem_claude::view::{self, JobLine, JobPanel, WorkflowLine};
+use tandem_claude::view::{self, JobLine, JobOutputView, JobPanel, ShellLine, WorkflowLine};
+use tandem_claude::{ChatState, JobKind};
 
 /// How far the lines under a workflow or a subagent are indented: past the spark and the
 /// gap after it, so they line up with its title.
 const INDENT: f32 = 20.;
 
+/// What the view remembers about the work panel. It is window state, never stored.
+#[derive(Default)]
+pub(super) struct JobsUi {
+    /// The shells list under the panel's shells line is open.
+    pub shells_open: bool,
+    /// The shell whose output shows; it is read once a second.
+    pub shell: Option<String>,
+    reader: Option<Task<()>>,
+}
+
 impl ConversationView {
+    /// Opens the shells list with its first shell selected, or closes it.
+    fn toggle_shells(&mut self, state: &ChatState, cx: &mut Context<Self>) {
+        if self.jobs.shells_open {
+            self.jobs = JobsUi::default();
+            cx.notify();
+            return;
+        }
+        self.jobs.shells_open = true;
+        let first = view::job_panel(state, now_ms())
+            .and_then(|panel| panel.shells.into_iter().next())
+            .map(|shell| shell.id);
+        match first {
+            Some(job) => self.select_shell(job, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// Shows the output of shell `job`: reads it now, then once a second while a shell is
+    /// selected.
+    fn select_shell(&mut self, job: String, cx: &mut Context<Self>) {
+        self.send(Command::ReadJobOutput(job.clone()));
+        self.jobs.shell = Some(job);
+        if self.jobs.reader.is_none() {
+            self.jobs.reader = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    smol::Timer::after(Duration::from_secs(1)).await;
+                    let read = this.update(cx, |this, _| {
+                        let shell = this.jobs.shell.clone()?;
+                        this.send(Command::ReadJobOutput(shell));
+                        Some(())
+                    });
+                    if !matches!(read, Ok(Some(()))) {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Follows a new state of the shown conversation: another task, or no shell left,
+    /// closes the shells list; when the selected shell ended, the first one left shows.
+    pub(super) fn follow_jobs(&mut self, state: &ChatState, task_changed: bool) {
+        let shells: Vec<&str> = state
+            .jobs
+            .iter()
+            .filter(|job| job.kind == JobKind::Shell)
+            .map(|job| job.id.as_str())
+            .collect();
+        let Some(first) = shells.first().filter(|_| !task_changed) else {
+            self.jobs = JobsUi::default();
+            return;
+        };
+        if let Some(selected) = &self.jobs.shell
+            && !shells.contains(&selected.as_str())
+        {
+            self.send(Command::ReadJobOutput((*first).to_owned()));
+            self.jobs.shell = Some((*first).to_owned());
+        }
+    }
+
     /// The panel of the work Claude Code runs beside the conversation, in the interface font
     /// at the chat's small size; none while it runs nothing.
     pub(super) fn job_panel(
@@ -46,17 +119,16 @@ impl ConversationView {
         lines.extend(agents.iter().map(|agent| self.job_row(agent, p, cx)));
         lines.extend(more_row(more_agents, p));
         if !shells.is_empty() {
-            lines.push(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .text_color(p.secondary_foreground)
-                    .child(Icon::new(Lucide::SquareTerminal).xsmall())
-                    .child(view::shells_label(shells.len()))
-                    .into_any_element(),
-            );
+            lines.push(self.shells_row(shells.len(), p, cx));
+            if self.jobs.shells_open {
+                lines.extend(shells.iter().map(|shell| self.shell_row(shell, p, cx)));
+                lines.extend(
+                    self.jobs
+                        .shell
+                        .as_deref()
+                        .map(|shell| self.shell_output(state, shell, p, cx)),
+                );
+            }
         }
         Some(
             solid_section(div(), cx)
@@ -160,6 +232,119 @@ impl ConversationView {
             )
             .child(self.stop_button(&job.id, cx))
             .into_any_element()
+    }
+
+    /// "1 shell" or "<n> shells"; a click opens or closes the list of the shells.
+    fn shells_row(&self, count: usize, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.jobs.shells_open;
+        div()
+            .id("chat-jobs-shells")
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .cursor_pointer()
+            .rounded(px(4.))
+            .hover(|style| style.bg(p.hover()))
+            .role(Role::Button)
+            .aria_label(if open {
+                "Hide the shells"
+            } else {
+                "Show the shells"
+            })
+            .text_color(p.secondary_foreground)
+            .child(Icon::new(Lucide::SquareTerminal).xsmall())
+            .child(view::shells_label(count))
+            .child(
+                Icon::new(if open {
+                    Lucide::ChevronDown
+                } else {
+                    Lucide::ChevronRight
+                })
+                .xsmall(),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(state) = this.state() {
+                    this.toggle_shells(&state, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// A shell in the open list: its command and how long it has run, which a click
+    /// selects, beside its Stop button.
+    fn shell_row(&self, shell: &ShellLine, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.jobs.shell.as_deref() == Some(shell.id.as_str());
+        let job = shell.id.clone();
+        let select = div()
+            .id(SharedString::from(format!("chat-job-shell:{}", shell.id)))
+            .flex_1()
+            .min_w_0()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .px_1()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .when(selected, |area| area.bg(p.selected))
+            .when(!selected, |area| area.hover(|style| style.bg(p.hover())))
+            .child(
+                cut(shell.command.clone())
+                    .flex_1()
+                    .face_family(&ui_fonts(cx).chat_code),
+            )
+            .children(
+                shell
+                    .elapsed
+                    .clone()
+                    .map(|elapsed| fixed(elapsed).text_color(p.secondary_foreground)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.select_shell(job.clone(), cx)));
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .pl(px(INDENT))
+            .child(select)
+            .child(self.stop_button(&shell.id, cx))
+            .into_any_element()
+    }
+
+    /// The output of the selected shell `job` as last read, without its escape sequences.
+    fn shell_output(
+        &self,
+        state: &ChatState,
+        job: &str,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let output = div().v_flex().gap_1().min_w_0().pl(px(INDENT));
+        match view::job_output_view(state, job) {
+            JobOutputView::Reading => output
+                .text_color(p.secondary_foreground)
+                .child("Reading output…"),
+            JobOutputView::Empty => output
+                .text_color(p.secondary_foreground)
+                .child("No output yet."),
+            JobOutputView::Text { text, truncated } => {
+                let lines: Vec<SharedString> = plain_output(&text)
+                    .lines()
+                    .map(|line| SharedString::from(line.to_owned()))
+                    .collect();
+                output
+                    .child(self.plain_card("chat-job-output", &lines, false, p, cx))
+                    .when(truncated, |output| {
+                        output.child(
+                            div()
+                                .text_color(p.secondary_foreground)
+                                .child("Earlier output is not shown."),
+                        )
+                    })
+            }
+            JobOutputView::Failed(message) => output.text_color(p.error).child(message),
+        }
+        .into_any_element()
     }
 
     /// Stops the job `job`. An icon-only button, so the rows that hold it are not clickable.

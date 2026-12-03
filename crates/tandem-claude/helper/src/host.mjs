@@ -177,6 +177,13 @@ export function createHelper({
           await session.stopJob(frame.job);
           reply({});
           return;
+        case 'read_job_output':
+          checkJobFrame(frame);
+          if (!session) {
+            throw codedError('no_session', 'No Claude session is open.');
+          }
+          reply(await session.readJobOutput(frame.job));
+          return;
         case 'shutdown':
           close();
           reply({});

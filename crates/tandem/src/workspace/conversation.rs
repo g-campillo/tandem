@@ -1,5 +1,6 @@
 //! The conversation view: one conversation's transcript, cards and composer, in an entity
 //! of its own, apart from the editor.
+use super::chat_jobs::JobsUi;
 use super::chat_logic::{ChatTab, CodeHover, TabMemory, host_branch_replaces, tab_memory_after};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
@@ -83,6 +84,8 @@ pub(crate) struct ConversationView {
     pub(super) tools: RefCell<ToolCache>,
     /// Re-renders the chat once a second while Claude works, so its times count up.
     ticker: Option<Task<()>>,
+    /// The work panel's shells list and the shell whose output it reads.
+    pub(super) jobs: JobsUi,
     /// The usage rings under the composer's message box.
     pub(super) rings: Entity<UsageRings>,
     /// Asks for the plan's usage again each time the window becomes active: Claude Code used
@@ -177,6 +180,7 @@ impl ConversationView {
             expanded: HashSet::new(),
             tools: RefCell::default(),
             ticker: None,
+            jobs: JobsUi::default(),
             rings: cx.new(|_| UsageRings::new()),
             _activation: activation,
             copied: CopyConfirmation::default(),
@@ -215,6 +219,7 @@ impl ConversationView {
         self.expanded.clear();
         self.tools.borrow_mut().clear();
         self.ticker = None;
+        self.jobs = JobsUi::default();
         self.copied.clear();
         self.copied_timer = None;
         self.rings.update(cx, |rings, cx| rings.clear(cx));
@@ -478,6 +483,7 @@ impl ConversationView {
                 }
             }));
         }
+        self.follow_jobs(&state, task_changed);
         cx.notify();
     }
 

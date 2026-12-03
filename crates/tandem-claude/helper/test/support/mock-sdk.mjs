@@ -767,7 +767,8 @@ export function query({ prompt, options }) {
   /**
    * The calls on one task, left out when MOCK_NO_TASK_CALLS is `1`, as from a Claude Code
    * that lacks them. `stopTask` stops one of the jobs scenario's live tasks and tells the
-   * session, even between turns.
+   * session, even between turns. `getTaskOutput` reads the jobs scenario's shell, as
+   * Claude Code returns it: the last 8 KiB, escape sequences and all.
    */
   function taskCalls() {
     if (options.env?.MOCK_NO_TASK_CALLS === '1') {
@@ -791,6 +792,17 @@ export function query({ prompt, options }) {
           }, 0);
         }
         return Promise.resolve();
+      },
+      getTaskOutput(id) {
+        record.calls.push(['getTaskOutput', id]);
+        if (id === 'task_shell') {
+          return Promise.resolve({
+            output: '\u001b[32mVITE\u001b[0m ready on http://localhost:5173\n',
+            total_bytes: 46,
+            truncated: false,
+          });
+        }
+        return Promise.reject(new Error(`No task found with ID: ${id}`));
       },
     };
   }

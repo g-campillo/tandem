@@ -1670,6 +1670,65 @@ test('stop_job needs a session, a job id and a Claude Code that can stop one tas
   }
 });
 
+test("read_job_output answers with the end of the shell's output", async () => {
+  const h = start();
+  const { query } = await h.open();
+  await runJobs(h);
+  const from = h.frames.length;
+  const id = h.send({ type: 'read_job_output', job: 'task_shell' });
+  const reply = await h.waitFor(isReply(id), from);
+  assert.deepEqual(reply, {
+    type: 'reply',
+    id,
+    ok: true,
+    data: { output: '\u001b[32mVITE\u001b[0m ready on http://localhost:5173\n', truncated: false },
+  });
+  const reads = query.calls.filter(([name]) => name === 'getTaskOutput');
+  assert.deepEqual(reads, [['getTaskOutput', 'task_shell']]);
+});
+
+test('read_job_output of an unknown job is an error reply', async () => {
+  const h = start();
+  await h.open();
+  const id = h.send({ type: 'read_job_output', job: 'task_gone' });
+  const reply = await h.waitFor(isReply(id));
+  assert.deepEqual(reply, {
+    type: 'reply',
+    id,
+    ok: false,
+    error: { code: 'internal', message: 'No task found with ID: task_gone' },
+  });
+});
+
+test('read_job_output needs a session, a job id and a Claude Code that can read one', async () => {
+  // (environment, open a session first, the frame's job field, code, message)
+  const cases = [
+    [{}, false, { job: 'task_shell' }, 'no_session', 'No Claude session is open.'],
+    [{}, true, { job: '' }, 'bad_request', 'stop_job and read_job_output need a job id.'],
+    [{}, true, {}, 'bad_request', 'stop_job and read_job_output need a job id.'],
+    [
+      { MOCK_NO_TASK_CALLS: '1' },
+      true,
+      { job: 'task_shell' },
+      'unsupported',
+      "This Claude Code cannot read a task's output.",
+    ],
+  ];
+  for (const [env, opened, job, code, message] of cases) {
+    const h = start(env);
+    if (opened) {
+      await h.open();
+    }
+    const id = h.send({ type: 'read_job_output', ...job });
+    const reply = await h.waitFor(isReply(id));
+    assert.deepEqual(
+      reply,
+      { type: 'reply', id, ok: false, error: { code, message } },
+      `${code}: ${JSON.stringify(job)}`,
+    );
+  }
+});
+
 // --- turns Claude Code starts on its own ----------------------------------------------
 
 test('a turn Claude Code starts on its own runs from its first main message to its result', async () => {

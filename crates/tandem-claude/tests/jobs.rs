@@ -4,10 +4,10 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::{Harness, event, expect, preamble, reply_ok, turn_finished, turn_ok};
+use support::{Harness, event, expect, preamble, reply_error, reply_ok, turn_finished, turn_ok};
 use tandem_claude::protocol::JobKind;
 use tandem_claude::view;
-use tandem_claude::{Command, Connection, Progress, ProgressState};
+use tandem_claude::{Command, Connection, JobOutput, Progress, ProgressState};
 use tandem_core::chat::ItemKind;
 
 /// A job as the helper sends it, with its id as its description, started at 1000 ms.
@@ -100,6 +100,56 @@ fn stop_job_asks_the_helper_to_stop_that_job() {
     let state = harness.wait_for("no jobs", |state| state.jobs.is_empty());
     assert!(!view::claude_works(&state), "nothing runs any more");
     harness.finish();
+}
+
+/// Asks for the output of the shell `task_shell` and waits for its answer, which the
+/// helper gives with `reply`.
+fn read_shell_output(reply: Value) -> JobOutput {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                jobs(&[job("task_shell", "shell", true)]),
+                expect(json!({"type": "read_job_output", "job": "task_shell"})),
+                reply,
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.wait_for("the shell", |state| !state.jobs.is_empty());
+    harness.send(Command::ReadJobOutput("task_shell".into()));
+    let state = harness.wait_for("the shell's output", |state| state.job_output.is_some());
+    harness.finish();
+    state.job_output.clone().unwrap()
+}
+
+#[test]
+fn read_job_output_fills_the_job_output() {
+    let output = read_shell_output(reply_ok(json!({"output": "ready\n", "truncated": true})));
+    assert_eq!(
+        output,
+        JobOutput {
+            job: "task_shell".into(),
+            text: "ready\n".into(),
+            truncated: true,
+            error: None,
+        }
+    );
+}
+
+#[test]
+fn a_failed_read_keeps_its_reason() {
+    let output = read_shell_output(reply_error("internal", "No task found with ID: task_shell"));
+    assert_eq!(
+        output,
+        JobOutput {
+            job: "task_shell".into(),
+            text: String::new(),
+            truncated: false,
+            error: Some("No task found with ID: task_shell".into()),
+        }
+    );
 }
 
 #[test]

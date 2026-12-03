@@ -199,6 +199,16 @@ impl UsageState {
     }
 }
 
+/// The latest output read of one job (`Command::ReadJobOutput`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobOutput {
+    pub job: String,
+    pub text: String,
+    pub truncated: bool,
+    /// Why it could not be read.
+    pub error: Option<String>,
+}
+
 /// An immutable snapshot of everything the chat panel shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatState {
@@ -232,6 +242,8 @@ pub struct ChatState {
     /// The work Claude Code runs beside the conversation now, oldest first. It goes on after
     /// a turn ends.
     pub jobs: Vec<Job>,
+    /// The output of the shell the panel shows, as last read.
+    pub job_output: Option<JobOutput>,
     /// `Some` while Claude Code runs a turn of its own, one Tandem did not send (such as
     /// after a background task finished): when it started (epoch ms). `turn` stays `None`.
     pub unprompted_turn: Option<i64>,
@@ -260,6 +272,7 @@ impl ChatState {
             progress: None,
             turn_started_ms: None,
             jobs: Vec::new(),
+            job_output: None,
             unprompted_turn: None,
             usage: UsageState::default(),
         }
@@ -276,6 +289,9 @@ pub enum Command {
     /// Stop one job Claude Code runs (`ChatState::jobs`), such as a background shell. A
     /// finished or unknown job changes nothing.
     StopJob(String),
+    /// Read the latest output of job `job` (a shell) into `ChatState::job_output`. The panel
+    /// asks once a second while it shows that shell.
+    ReadJobOutput(String),
     Permission {
         allow: bool,
     },

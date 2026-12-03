@@ -875,6 +875,21 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       }
       await q.stopTask(job);
     },
+    /** The latest output of job `job` (a shell or a monitor): its last 8 KiB, with escape sequences. */
+    async readJobOutput(job) {
+      if (!q) {
+        throw codedError('no_session', 'No Claude session is open.');
+      }
+      // A runtime method of the SDK's query that its type declarations leave out.
+      if (typeof q.getTaskOutput !== 'function') {
+        throw codedError('unsupported', "This Claude Code cannot read a task's output.");
+      }
+      const read = await q.getTaskOutput(job);
+      return {
+        output: typeof read?.output === 'string' ? read.output : '',
+        truncated: read?.truncated === true,
+      };
+    },
     close,
     /** Fetches the plan's limits now unless one started under 10 s ago; never awaited. */
     refreshUsage: requestLimits,

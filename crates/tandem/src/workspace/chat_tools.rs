@@ -577,7 +577,7 @@ impl ConversationView {
     }
 
     /// `lines` as plain text in the chat code font; tinted red for an error.
-    fn plain_card(
+    pub(super) fn plain_card(
         &self,
         id: impl Into<ElementId>,
         lines: &[SharedString],

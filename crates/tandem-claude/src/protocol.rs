@@ -90,6 +90,11 @@ pub enum Outgoing {
         id: u64,
         job: String,
     },
+    /// Asks for the latest output of job `job`, a shell; the reply carries `JobOutputData`.
+    ReadJobOutput {
+        id: u64,
+        job: String,
+    },
     /// Answers a helper `request` with the same id.
     Response {
         id: String,
@@ -406,6 +411,16 @@ pub struct HelloData {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct NameData {
     pub title: String,
+}
+
+/// Reply data for `read_job_output`: the end of the job's output, escape sequences and all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct JobOutputData {
+    #[serde(default)]
+    pub output: String,
+    /// Earlier output is left out.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// Reply data for `open_session`.

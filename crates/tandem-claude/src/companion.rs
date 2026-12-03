@@ -10,12 +10,13 @@ use crate::guided::{self, TurnProgress};
 use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
 use crate::protocol::{
-    Event, HelloData, HostRequest, Incoming, NameData, OpenSession, Outgoing, PROTOCOL_VERSION,
-    Policy, ResponseBody, SessionData, Turn, TurnStatus, WireError,
+    Event, HelloData, HostRequest, Incoming, JobOutputData, NameData, OpenSession, Outgoing,
+    PROTOCOL_VERSION, Policy, ResponseBody, SessionData, Turn, TurnStatus, WireError,
 };
 use crate::state::{
     BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
-    HostAnswer, HostAsk, HostQuestion, InstallInfo, LimitWindow, Progress, Signal, TurnKind,
+    HostAnswer, HostAsk, HostQuestion, InstallInfo, JobOutput, LimitWindow, Progress, Signal,
+    TurnKind,
 };
 use crate::takeover;
 use crate::view::claude_works;
@@ -68,6 +69,7 @@ const PLAN_LOCKED: &str = "The plan cannot change during Build. Adapt inside the
 const TOOL_UNAVAILABLE: &str = "This tool is not available right now.";
 const PATH_OUTSIDE: &str = "Give a path inside the project.";
 const ANSWER_FAILED: &str = "Tandem could not send this answer.";
+const OUTPUT_UNREADABLE: &str = "The output could not be read.";
 /// What the transcript shows for the user's Commit and Commit & push.
 const COMMIT: &str = "Commit the changes";
 const COMMIT_AND_PUSH: &str = "Commit and push the changes";
@@ -259,6 +261,7 @@ fn run(
                 progress: TurnProgress::default(),
                 tool_items: HashMap::new(),
                 naming: HashMap::new(),
+                reading: HashMap::new(),
                 claim: None,
                 opened_with: None,
             };
@@ -423,6 +426,8 @@ pub(crate) struct Controller {
     tool_items: HashMap<String, i64>,
     /// Names asked of Claude and not answered yet, by the id of their `name_task` command.
     naming: HashMap<u64, PendingName>,
+    /// The jobs whose output was asked for, by the id of the request.
+    reading: HashMap<u64, String>,
     /// The active task's claim on the project's `TurnGate`, held from just before a turn
     /// (or a takeover's snapshot) until the turn ends.
     pub(crate) claim: Option<GateTicket>,
@@ -520,6 +525,7 @@ impl Controller {
             Command::Send(text) => self.send_message(&text),
             Command::Stop => self.stop(),
             Command::StopJob(job) => self.stop_job(job),
+            Command::ReadJobOutput(job) => self.read_job_output(job),
             Command::Permission { allow } => self.answer_permission(allow),
             Command::SetModel(value) => self.set_model(value),
             Command::SetEffort(value) => self.set_effort(value),
@@ -788,6 +794,49 @@ impl Controller {
         }
     }
 
+    /// Asks for the output of job `job`. The reply is not waited for; `helper` puts it in
+    /// `ChatState::job_output`. A read of the same job still waiting is not repeated.
+    fn read_job_output(&mut self, job: String) {
+        if !matches!(self.snapshot().connection, Connection::Ready { .. })
+            || self.reading.values().any(|pending| *pending == job)
+        {
+            return;
+        }
+        if let Some(client) = &self.client
+            && let Ok(id) = client.command(|id| Outgoing::ReadJobOutput {
+                id,
+                job: job.clone(),
+            })
+        {
+            self.reading.insert(id, job);
+        }
+    }
+
+    /// The helper's answer to a `read_job_output`.
+    fn job_output_read(&mut self, job: String, ok: bool, data: Value, error: Option<WireError>) {
+        let output = match (ok, serde_json::from_value::<JobOutputData>(data)) {
+            (true, Ok(data)) => JobOutput {
+                job,
+                text: data.output,
+                truncated: data.truncated,
+                error: None,
+            },
+            (true, Err(_)) => JobOutput {
+                job,
+                text: String::new(),
+                truncated: false,
+                error: Some(OUTPUT_UNREADABLE.into()),
+            },
+            (false, _) => JobOutput {
+                job,
+                text: String::new(),
+                truncated: false,
+                error: Some(error.map_or_else(|| OUTPUT_UNREADABLE.into(), |error| error.message)),
+            },
+        };
+        self.update(|state| state.job_output = Some(output));
+    }
+
     /// The connection failed. A helper that already stopped is reported by its `Closed`
     /// message instead, which carries the end of its stderr.
     fn fail(&mut self, message: String) {
@@ -815,13 +864,17 @@ impl Controller {
         // The next helper numbers its commands from 1 again, so the names asked of this one
         // are forgotten.
         self.naming.clear();
+        self.reading.clear();
         self.forget_jobs();
     }
 
     /// Forgets the jobs of a session that is gone: closing a session or its helper ends
     /// them in Claude Code. A turn Claude Code runs on its own ends with them.
     fn forget_jobs(&mut self) {
-        self.update(|state| state.jobs.clear());
+        self.update(|state| {
+            state.jobs.clear();
+            state.job_output = None;
+        });
         self.end_unprompted_turn();
     }
 
@@ -950,12 +1003,20 @@ impl Controller {
                     command,
                 }),
             },
-            // Claude's name for a task; any other reply has nobody waiting for it any more.
-            Received::Frame(Incoming::Reply { id, ok, data, .. }) => {
+            // Claude's name for a task, or a job's output; any other reply has nobody waiting
+            // for it any more.
+            Received::Frame(Incoming::Reply {
+                id,
+                ok,
+                data,
+                error,
+            }) => {
                 if let Some(pending) = self.naming.remove(&id)
                     && ok
                 {
                     self.task_named(pending, data);
+                } else if let Some(job) = self.reading.remove(&id) {
+                    self.job_output_read(job, ok, data, error);
                 }
             }
         }
