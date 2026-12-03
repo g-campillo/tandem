@@ -30,8 +30,10 @@ pub struct Conversations {
     store: Arc<Mutex<Store>>,
     /// Never start the helper (`TANDEM_CLAUDE_OFFLINE=1`).
     offline: bool,
-    /// The live conversations, by task id.
+    /// The live conversations, by the id of the task each serves (`settle_keys`).
     live: HashMap<String, Live>,
+    /// The serial of the newest live conversation.
+    next_serial: u64,
     /// The turn gate of each project, by project key, shared by its companions.
     gates: HashMap<String, TurnGate>,
     /// The projects whose interrupted takeovers this process settled: only the first
@@ -47,6 +49,9 @@ pub struct Conversations {
 
 /// A conversation with a running companion.
 struct Live {
+    /// Tells this conversation's signals apart from the others'. The task id cannot: the
+    /// task a companion serves can change (`settle_keys`).
+    serial: u64,
     /// The project key.
     project: String,
     companion: Companion,
@@ -73,6 +78,8 @@ impl EventEmitter<ConversationEvent> for Conversations {}
 
 /// A view's hold on a conversation: while one exists, the conversation is not suspended.
 pub struct ConversationLink {
+    /// The task the view asked for. The task menu can switch the companion to another task;
+    /// the registry's events then go on naming this task until the next `show`.
     pub task: String,
     /// The project key.
     pub project: String,
@@ -125,6 +132,7 @@ impl Conversations {
             store,
             offline,
             live: HashMap::new(),
+            next_serial: 0,
             gates: HashMap::new(),
             recovered: HashSet::new(),
             hosts: HashMap::new(),
@@ -133,10 +141,12 @@ impl Conversations {
         }
     }
 
-    /// Shows `task` of the project at `project` (its root): starts its companion when it has
-    /// none, resumes a suspended one, and selects the task, so a restart opens it.
+    /// Shows `task` of the project at `project` (its root): starts its companion when no
+    /// companion serves it, resumes a suspended one, and selects the task, so a restart
+    /// opens it.
     pub fn show(&mut self, project: &Path, task: &str, cx: &mut Context<Self>) -> ConversationLink {
         let key = project_key(project);
+        settle_keys(&mut self.live, &key);
         if !self.live.contains_key(task) {
             let (companion, signals) = Companion::start(CompanionConfig {
                 project: project.to_path_buf(),
@@ -148,12 +158,13 @@ impl Conversations {
                 recover: self.recovered.insert(key.clone()),
                 gate: self.gates.entry(key.clone()).or_default().clone(),
             });
-            let id = task.to_owned();
+            self.next_serial += 1;
+            let serial = self.next_serial;
             // Ends when the controller does, or when the registry is gone.
             cx.spawn(async move |this, cx| {
                 while let Ok(signal) = signals.recv().await {
                     if this
-                        .update(cx, |this, cx| this.on_signal(&id, signal, cx))
+                        .update(cx, |this, cx| this.on_signal(serial, signal, cx))
                         .is_err()
                     {
                         break;
@@ -161,17 +172,8 @@ impl Conversations {
                 }
             })
             .detach();
-            self.live.insert(
-                task.to_owned(),
-                Live {
-                    project: key.clone(),
-                    companion,
-                    viewers: Vec::new(),
-                    idle_since: None,
-                    was_running: false,
-                    decided: Vec::new(),
-                },
-            );
+            self.live
+                .insert(task.to_owned(), Live::new(serial, key.clone(), companion));
         }
         let live = self.live.get_mut(task).expect("the conversation is live");
         if live.companion.state().connection == Connection::Suspended {
@@ -247,10 +249,13 @@ impl Conversations {
             .count()
     }
 
-    fn on_signal(&mut self, task: &str, signal: Signal, cx: &mut Context<Self>) {
-        let Some(live) = self.live.get_mut(task) else {
+    fn on_signal(&mut self, serial: u64, signal: Signal, cx: &mut Context<Self>) {
+        let Some((task, live)) = self.live.iter_mut().find(|(_, live)| live.serial == serial)
+        else {
+            // `settle_keys` closed this conversation's companion.
             return;
         };
+        let task = task.clone();
         match signal {
             Signal::Changed => {
                 let state = live.companion.state();
@@ -268,15 +273,12 @@ impl Conversations {
                 if self.prefs.as_ref() != Some(&state.prefs) {
                     self.prefs = Some(state.prefs.clone());
                     for (id, other) in &self.live {
-                        if id != task {
+                        if *id != task {
                             other.companion.send(Command::RefreshPrefs);
                         }
                     }
                 }
-                cx.emit(ConversationEvent::Changed {
-                    task: task.to_owned(),
-                    project,
-                });
+                cx.emit(ConversationEvent::Changed { task, project });
             }
             Signal::Host(ask) => {
                 // Without an editor, `ask` is dropped, and the controller reads that as
@@ -293,15 +295,8 @@ impl Conversations {
         let now = Instant::now();
         for live in self.live.values_mut() {
             live.viewers.retain(|viewer| viewer.strong_count() > 0);
-            let state = live.companion.state();
-            let facts = IdleFacts {
-                viewers: live.viewers.len(),
-                running: state.turn.is_some(),
-                waiting: state.pending_permission.is_some(),
-                preparing: state.preparing_takeover,
-                suspended: state.connection == Connection::Suspended,
-            };
-            let held = facts.viewers > 0 || facts.running || facts.waiting || facts.preparing;
+            let facts = live.facts();
+            let held = facts.viewers > 0 || facts.busy();
             let idle_for = if held {
                 live.idle_since = None;
                 Duration::ZERO
@@ -315,7 +310,77 @@ impl Conversations {
     }
 }
 
-/// What the sweep knows about a live conversation.
+impl Live {
+    fn new(serial: u64, project: String, companion: Companion) -> Live {
+        Live {
+            serial,
+            project,
+            companion,
+            viewers: Vec::new(),
+            idle_since: None,
+            was_running: false,
+            decided: Vec::new(),
+        }
+    }
+
+    /// What holds this conversation open now.
+    fn facts(&self) -> IdleFacts {
+        let state = self.companion.state();
+        IdleFacts {
+            viewers: self
+                .viewers
+                .iter()
+                .filter(|viewer| viewer.strong_count() > 0)
+                .count(),
+            running: state.turn.is_some(),
+            waiting: state.pending_permission.is_some(),
+            preparing: state.preparing_takeover,
+            suspended: state.connection == Connection::Suspended,
+        }
+    }
+}
+
+/// Files each live conversation of `project` under the task its companion serves now. The
+/// task menu can switch a companion to another task (`Command::SelectTask`,
+/// `Command::NewTask`), and the registry then still has it under the task it was shown
+/// with. When two companions serve one task, the one that `holds_more` stays and the other
+/// is dropped, which shuts it down.
+fn settle_keys(live: &mut HashMap<String, Live>, project: &str) {
+    let moved: Vec<(String, String)> = live
+        .iter()
+        .filter(|(_, live)| live.project == project)
+        .filter_map(|(key, live)| {
+            // A companion that is still loading serves the task it was started with.
+            let served = live.companion.state().task.as_ref()?.id.clone();
+            (served != *key).then(|| (key.clone(), served))
+        })
+        .collect();
+    // Take out every moved conversation first, so two that swapped tasks swap places.
+    let moving: Vec<(String, Live)> = moved
+        .into_iter()
+        .filter_map(|(key, served)| Some((served, live.remove(&key)?)))
+        .collect();
+    for (served, mover) in moving {
+        match live.remove(&served) {
+            Some(filed) if !holds_more(mover.facts(), filed.facts()) => {
+                live.insert(served, filed);
+            }
+            // Drops the conversation filed under `served`, if any.
+            _ => {
+                live.insert(served, mover);
+            }
+        }
+    }
+}
+
+/// Whether a conversation with `a` stays rather than one with `b` when both serve one
+/// task: a turn, a permission card or a takeover being prepared counts first, then a view.
+pub fn holds_more(a: IdleFacts, b: IdleFacts) -> bool {
+    let rank = |facts: IdleFacts| (facts.busy(), facts.viewers > 0);
+    rank(a) > rank(b)
+}
+
+/// What holds a live conversation open, for the sweep and for `settle_keys`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IdleFacts {
     /// The views that show it.
@@ -328,6 +393,13 @@ pub struct IdleFacts {
     pub preparing: bool,
     /// Its helper is closed already.
     pub suspended: bool,
+}
+
+impl IdleFacts {
+    /// A turn runs, a permission card waits, or a takeover is being prepared.
+    pub fn busy(self) -> bool {
+        self.running || self.waiting || self.preparing
+    }
 }
 
 /// The task to open first: `selected` when `tasks` lists it, else the newest (`tasks` is
@@ -379,6 +451,7 @@ pub fn files_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use tandem_core::chat::Phase;
 
     fn summary(id: &str) -> TaskSummary {
@@ -494,5 +567,189 @@ mod tests {
         assert!(!files_changed(false, true, &sets, &sets));
         assert!(!files_changed(true, true, &sets, &sets));
         assert!(!files_changed(false, false, &sets, &sets));
+    }
+
+    /// A project with two tasks, `a` and `b`, whose companions never start the helper.
+    struct Fixture {
+        _temp: tempfile::TempDir,
+        project: PathBuf,
+        store: Arc<Mutex<Store>>,
+        gate: TurnGate,
+        a: String,
+        b: String,
+        next_serial: u64,
+    }
+
+    impl Fixture {
+        fn new() -> Fixture {
+            let temp = tempfile::tempdir().expect("temp dir");
+            let project = temp.path().join("project");
+            std::fs::create_dir_all(project.join("src")).expect("project folder");
+            let project = project.canonicalize().expect("canonical project");
+            let mut store = Store::open(&temp.path().join("state")).expect("open the store");
+            let key = project_key(&project);
+            let a = store.create_chat_task(&key).expect("task a").id;
+            let b = store.create_chat_task(&key).expect("task b").id;
+            Fixture {
+                _temp: temp,
+                project,
+                store: Arc::new(Mutex::new(store)),
+                gate: TurnGate::default(),
+                a,
+                b,
+                next_serial: 0,
+            }
+        }
+
+        fn key(&self) -> String {
+            project_key(&self.project)
+        }
+
+        /// A live conversation whose companion has opened `task`.
+        fn live(&mut self, task: &str) -> Live {
+            let (companion, _signals) = Companion::start(CompanionConfig {
+                project: self.project.clone(),
+                store: self.store.clone(),
+                launch: None,
+                offline: true,
+                name_tasks: false,
+                task: Some(task.to_owned()),
+                recover: false,
+                gate: self.gate.clone(),
+            });
+            self.next_serial += 1;
+            let live = Live::new(self.next_serial, self.key(), companion);
+            wait_until_it_serves(&live, task);
+            live
+        }
+    }
+
+    /// Waits up to 5 s for the companion of `live` to serve `task`.
+    fn wait_until_it_serves(live: &Live, task: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while live.companion.state().task.as_ref().map(|t| t.id.as_str()) != Some(task) {
+            assert!(
+                Instant::now() < deadline,
+                "the companion serves {:?}, not {task}",
+                live.companion.state().task.as_ref().map(|t| &t.id)
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Switches the companion of `live` to `task`, as the task menu does.
+    fn switch(live: &Live, task: &str) {
+        live.companion.send(Command::SelectTask(task.to_owned()));
+        wait_until_it_serves(live, task);
+    }
+
+    fn serial_of(live: &HashMap<String, Live>, task: &str) -> Option<u64> {
+        live.get(task).map(|live| live.serial)
+    }
+
+    #[test]
+    fn a_conversation_whose_companion_switched_tasks_is_filed_under_its_new_task() {
+        let mut fixture = Fixture::new();
+        let (a, b, key) = (fixture.a.clone(), fixture.b.clone(), fixture.key());
+        let shown = fixture.live(&a);
+        let serial = shown.serial;
+        switch(&shown, &b);
+        let mut live = HashMap::from([(a.clone(), shown)]);
+
+        settle_keys(&mut live, &key);
+        assert_eq!(serial_of(&live, &b), Some(serial), "b reuses its companion");
+        assert!(!live.contains_key(&a), "a gets a companion of its own");
+
+        switch(&live[&b], &a);
+        settle_keys(&mut live, &key);
+        assert_eq!(serial_of(&live, &a), Some(serial), "a reuses its companion");
+        assert!(!live.contains_key(&b), "b gets a companion of its own");
+    }
+
+    #[test]
+    fn two_conversations_that_swapped_tasks_swap_places() {
+        let mut fixture = Fixture::new();
+        let (a, b, key) = (fixture.a.clone(), fixture.b.clone(), fixture.key());
+        let first = fixture.live(&a);
+        let second = fixture.live(&b);
+        let (first_serial, second_serial) = (first.serial, second.serial);
+        switch(&first, &b);
+        switch(&second, &a);
+        let mut live = HashMap::from([(a.clone(), first), (b.clone(), second)]);
+
+        settle_keys(&mut live, &key);
+        assert_eq!(serial_of(&live, &a), Some(second_serial));
+        assert_eq!(serial_of(&live, &b), Some(first_serial));
+    }
+
+    #[test]
+    fn of_two_companions_on_one_task_the_shown_one_stays() {
+        let mut fixture = Fixture::new();
+        let (a, b, key) = (fixture.a.clone(), fixture.b.clone(), fixture.key());
+        let idle = fixture.live(&a);
+        let mut shown = fixture.live(&b);
+        let viewer = Rc::new(());
+        shown.viewers.push(Rc::downgrade(&viewer));
+        let shown_serial = shown.serial;
+        switch(&shown, &a);
+        let mut live = HashMap::from([(a.clone(), idle), (b.clone(), shown)]);
+
+        settle_keys(&mut live, &key);
+        assert_eq!(live.len(), 1, "one companion serves a");
+        assert_eq!(serial_of(&live, &a), Some(shown_serial));
+    }
+
+    #[test]
+    fn of_two_idle_companions_on_one_task_the_one_filed_there_stays() {
+        let mut fixture = Fixture::new();
+        let (a, b, key) = (fixture.a.clone(), fixture.b.clone(), fixture.key());
+        let filed = fixture.live(&a);
+        let moved = fixture.live(&b);
+        let filed_serial = filed.serial;
+        switch(&moved, &a);
+        let mut live = HashMap::from([(a.clone(), filed), (b.clone(), moved)]);
+
+        settle_keys(&mut live, &key);
+        assert_eq!(live.len(), 1, "one companion serves a");
+        assert_eq!(serial_of(&live, &a), Some(filed_serial));
+    }
+
+    #[test]
+    fn settling_leaves_the_conversations_of_other_projects_alone() {
+        let mut fixture = Fixture::new();
+        let (a, b) = (fixture.a.clone(), fixture.b.clone());
+        let shown = fixture.live(&a);
+        switch(&shown, &b);
+        let mut live = HashMap::from([(a.clone(), shown)]);
+
+        settle_keys(&mut live, "/another/project");
+        assert!(live.contains_key(&a));
+    }
+
+    #[test]
+    fn a_busy_conversation_holds_more_than_a_shown_one_and_a_shown_one_more_than_an_idle_one() {
+        let idle = IdleFacts::default();
+        let shown = IdleFacts { viewers: 1, ..idle };
+        for busy in [
+            IdleFacts {
+                running: true,
+                ..idle
+            },
+            IdleFacts {
+                waiting: true,
+                ..idle
+            },
+            IdleFacts {
+                preparing: true,
+                ..idle
+            },
+        ] {
+            assert!(holds_more(busy, shown), "{busy:?}");
+            assert!(!holds_more(shown, busy), "{busy:?}");
+        }
+        assert!(holds_more(shown, idle));
+        assert!(!holds_more(idle, shown));
+        assert!(!holds_more(idle, idle), "a tie keeps the one filed there");
+        assert!(!holds_more(shown, IdleFacts { viewers: 2, ..idle }));
     }
 }
