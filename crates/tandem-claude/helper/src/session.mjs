@@ -173,6 +173,12 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   /** The work Claude Code runs beside the conversation, and the list last sent to Tandem. */
   const jobs = createJobTracker();
   let sentJobs = '[]';
+  /**
+   * Claude Code runs a turn of its own, one Tandem did not send (such as after a background
+   * task finished). The SDK sends nothing when such a turn starts, so its first main
+   * message starts it and its result ends it.
+   */
+  let unprompted = false;
 
   async function preToolUse(input) {
     try {
@@ -335,7 +341,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   /** Sends `progress` while a turn runs, when it differs from the last one sent. */
   function reportProgress(state, tool = null) {
     const key = `${state}:${tool ?? ''}`;
-    if (!current || key === progress) {
+    if ((!current && !unprompted) || key === progress) {
       return;
     }
     progress = key;
@@ -347,6 +353,16 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       sessionModel = model;
       emit({ event: 'session_info', model });
     }
+  }
+
+  /** A main message came: when no turn runs, it starts a turn of Claude Code's own. */
+  function noticeUnprompted() {
+    if (current || unprompted || closed) {
+      return;
+    }
+    unprompted = true;
+    progress = null;
+    emit({ event: 'unprompted_turn_started' });
   }
 
   /** Sends the whole job list when it differs from the last one sent. */
@@ -422,6 +438,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     }
     const main = message.parent_tool_use_id === null;
     if (main) {
+      noticeUnprompted();
       onMainUsage(message);
     }
     const content = message.message?.content;
@@ -478,6 +495,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     if (message.parent_tool_use_id !== null) {
       return;
     }
+    noticeUnprompted();
     const event = message.event;
     switch (event?.type) {
       case 'message_start':
@@ -621,6 +639,13 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     // A turn Claude Code started on its own ends its foreground jobs too.
     if (jobs.endTurn()) {
       reportJobs();
+    }
+    if (unprompted) {
+      unprompted = false;
+      if (!current) {
+        progress = null;
+      }
+      emit({ event: 'unprompted_turn_finished' });
     }
     if (!current) {
       return;
@@ -812,14 +837,17 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     turn.queued = true;
   }
 
+  /** Stops the running turn: Tandem's, or one Claude Code started on its own. */
   async function interrupt() {
-    if (!current || !q) {
+    if ((!current && !unprompted) || !q) {
       return;
     }
-    current.interrupting = true;
-    if (!current.queued) {
-      // Nothing is running in Claude Code yet; runTurn sees the flag and finishes the turn.
-      return;
+    if (current) {
+      current.interrupting = true;
+      if (!current.queued) {
+        // Nothing is running in Claude Code yet; runTurn sees the flag and finishes the turn.
+        return;
+      }
     }
     try {
       await q.interrupt();

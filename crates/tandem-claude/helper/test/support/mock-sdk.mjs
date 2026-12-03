@@ -657,6 +657,23 @@ export function query({ prompt, options }) {
           yield SUCCESS;
           break;
         }
+        case 'unprompted':
+          // The turn ends. A background subagent goes on working, which is no turn. When it
+          // finishes, Claude Code starts a turn of its own, which runs until it is interrupted.
+          yield assistantText('Started.');
+          yield SUCCESS;
+          yield toolUse('toolu_w', 'Read', { file_path: `${options.cwd}/src/main.rs` }, 'toolu_bg');
+          yield stream({ type: 'message_start', message: { id: 'msg_own' } });
+          yield blockStart({ type: 'text', text: '' });
+          yield assistantText('The background agent finished.');
+          await interrupted();
+          yield {
+            type: 'result',
+            subtype: 'error_during_execution',
+            is_error: true,
+            errors: ['interrupted'],
+          };
+          break;
         case 'hold':
           await interrupted();
           yield {

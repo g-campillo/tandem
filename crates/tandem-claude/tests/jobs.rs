@@ -1,0 +1,188 @@
+//! The work Claude Code runs beside the conversation, and the turns it starts on its own,
+//! against the scripted fake helper.
+
+mod support;
+
+use serde_json::{Value, json};
+use support::{Harness, event, expect, preamble, reply_ok, turn_finished, turn_ok};
+use tandem_claude::protocol::JobKind;
+use tandem_claude::view;
+use tandem_claude::{Command, Connection, Progress, ProgressState};
+use tandem_core::chat::ItemKind;
+
+/// A job as the helper sends it, with its id as its description, started at 1000 ms.
+fn job(id: &str, kind: &str, background: bool) -> Value {
+    json!({
+        "id": id, "kind": kind, "description": id, "tool_use_id": null, "agent_type": null,
+        "background": background, "started_ms": 1000, "last_tool": null, "summary": null,
+        "workflow": null
+    })
+}
+
+fn jobs(list: &[Value]) -> Value {
+    event(json!({"event": "jobs", "jobs": list}))
+}
+
+#[test]
+fn jobs_replace_the_list_and_outlive_the_turn() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                jobs(&[
+                    job("task_agent", "agent", false),
+                    job("task_shell", "shell", true),
+                ]),
+                turn_finished(3, "completed"),
+                jobs(&[job("task_shell", "shell", true)]),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Run it".into()));
+    let state = harness.wait_for("one job after the turn", |state| {
+        state.turn.is_none() && state.jobs.len() == 1
+    });
+    assert_eq!(state.jobs[0].id, "task_shell");
+    assert_eq!(state.jobs[0].kind, JobKind::Shell);
+    assert_eq!(state.turn, None);
+    assert!(view::claude_works(&state), "the shell still runs");
+    harness.finish();
+}
+
+#[test]
+fn a_conversation_with_jobs_is_not_suspended() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                jobs(&[job("task_shell", "shell", true)]),
+                expect(json!({"type": "refresh_usage"})),
+                reply_ok(json!({})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.wait_for("the jobs", |state| !state.jobs.is_empty());
+    harness.send(Command::Suspend);
+    harness.send(Command::RefreshUsage);
+    harness.wait_sent("refresh_usage", |sent| {
+        sent.iter().any(|frame| frame["type"] == "refresh_usage")
+    });
+    assert!(harness.sent_of("close_session").is_empty());
+    assert!(matches!(
+        harness.state().connection,
+        Connection::Ready { .. }
+    ));
+    harness.finish();
+}
+
+#[test]
+fn jobs_are_forgotten_when_the_helper_stops() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                jobs(&[job("task_shell", "shell", true)]),
+                json!({"exit": 1}),
+            ],
+        ]
+        .concat(),
+    );
+    let state = harness.wait_for("a failed connection", |state| {
+        matches!(state.connection, Connection::Failed { .. })
+    });
+    assert!(state.jobs.is_empty(), "{:?}", state.jobs);
+}
+
+#[test]
+fn stop_interrupts_a_turn_claude_code_started_on_its_own() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                event(json!({"event": "unprompted_turn_started"})),
+                event(json!({"event": "progress", "state": "thinking", "tool": null})),
+                expect(json!({"type": "interrupt"})),
+                reply_ok(json!({})),
+                event(json!({"event": "unprompted_turn_finished"})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    let state = harness.wait_for("Claude Code's own turn", |state| {
+        state.unprompted_turn.is_some() && state.progress.is_some()
+    });
+    assert_eq!(state.turn, None);
+    assert!(view::claude_works(&state), "its own turn is work");
+    assert_eq!(
+        state.progress,
+        Some(Progress {
+            state: ProgressState::Thinking,
+            tool: None,
+        })
+    );
+
+    harness.send(Command::Stop);
+    let state = harness.wait_for("the Stopped notice", |state| {
+        state.unprompted_turn.is_none()
+            && state.items.last().map(|item| &item.kind)
+                == Some(&ItemKind::Notice {
+                    text: "Stopped.".into(),
+                })
+    });
+    assert!(!state.stopping);
+    assert_eq!(state.progress, None);
+    assert!(!view::claude_works(&state));
+    harness.finish();
+}
+
+#[test]
+fn a_turn_claude_code_started_on_its_own_keeps_the_conversation_open_until_it_ends() {
+    let mut harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                event(json!({"event": "unprompted_turn_started"})),
+                event(json!({"event": "assistant_text", "text": "The logs are quiet."})),
+                expect(json!({"type": "refresh_usage"})),
+                reply_ok(json!({})),
+                event(json!({"event": "unprompted_turn_finished"})),
+                expect(json!({"type": "close_session"})),
+                expect(json!({"type": "shutdown"})),
+                json!({"expect_eof": true}),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.wait_for("Claude Code's own turn and its text", |state| {
+        state.unprompted_turn.is_some() && !state.items.is_empty()
+    });
+    harness.send(Command::Suspend);
+    harness.send(Command::RefreshUsage);
+    harness.wait_sent("refresh_usage", |sent| {
+        sent.iter().any(|frame| frame["type"] == "refresh_usage")
+    });
+    assert!(harness.sent_of("close_session").is_empty());
+
+    let state = harness.wait_for("the end of its own turn", |state| {
+        state.unprompted_turn.is_none()
+    });
+    assert_eq!(
+        state.items.last().map(|item| &item.kind),
+        Some(&ItemKind::Assistant {
+            text: "The logs are quiet.".into()
+        }),
+        "a turn that was not stopped ends without a notice"
+    );
+    harness.send(Command::Suspend);
+    harness.wait_for("a suspended conversation", |state| {
+        state.connection == Connection::Suspended
+    });
+    assert_eq!(harness.stop(), Some(0), "sent: {:#?}", harness.sent());
+}

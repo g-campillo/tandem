@@ -18,6 +18,7 @@ use crate::state::{
     HostAnswer, HostAsk, HostQuestion, InstallInfo, LimitWindow, Progress, Signal, TurnKind,
 };
 use crate::takeover;
+use crate::view::claude_works;
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -742,14 +743,16 @@ impl Controller {
         }
         // Opening a session replaces any open one, so a failed close changes nothing.
         let _ = self.request(|id| Outgoing::CloseSession { id }, COMMAND_TIMEOUT);
+        self.forget_jobs();
         self.open_session();
     }
 
     /// Closes the session and the helper of an idle conversation; `Reconnect` resumes it.
-    /// A conversation that runs, waits for a permission or prepares a takeover stays open.
+    /// A conversation where Claude works (a turn, or work it started), waits for a permission
+    /// or prepares a takeover stays open.
     fn suspend(&mut self) {
         let state = self.snapshot();
-        if state.turn.is_some() || state.pending_permission.is_some() || state.preparing_takeover {
+        if claude_works(&state) || state.pending_permission.is_some() || state.preparing_takeover {
             return;
         }
         if let Some(client) = &self.client {
@@ -799,6 +802,14 @@ impl Controller {
         // The next helper numbers its commands from 1 again, so the names asked of this one
         // are forgotten.
         self.naming.clear();
+        self.forget_jobs();
+    }
+
+    /// Forgets the jobs of a session that is gone: closing a session or its helper ends
+    /// them in Claude Code. A turn Claude Code runs on its own ends with them.
+    fn forget_jobs(&mut self) {
+        self.update(|state| state.jobs.clear());
+        self.end_unprompted_turn();
     }
 
     /// Sends a command and waits for its reply, queueing everything else that arrives
@@ -985,8 +996,13 @@ impl Controller {
                     truncated,
                 },
             ),
+            Event::Jobs { jobs } => self.update(|state| state.jobs = jobs),
+            Event::UnpromptedTurnStarted => self.update(|state| {
+                state.unprompted_turn.get_or_insert_with(now_ms);
+            }),
+            Event::UnpromptedTurnFinished => self.end_unprompted_turn(),
             Event::Progress { state, tool } => self.update(|chat| {
-                if chat.turn.is_some() {
+                if chat.turn.is_some() || chat.unprompted_turn.is_some() {
                     chat.progress = Some(Progress { state, tool });
                 }
             }),
@@ -1134,6 +1150,33 @@ impl Controller {
             state.progress = None;
             state.turn_started_ms = None;
             state.items.extend(item);
+        });
+    }
+
+    /// Ends Claude Code's own turn. Unless a turn of Tandem's runs too, what the running turn
+    /// showed goes, as at the end of a turn, and a turn the user stopped says so.
+    fn end_unprompted_turn(&mut self) {
+        let state = self.snapshot();
+        if state.unprompted_turn.is_none() {
+            return;
+        }
+        if state.turn.is_some() {
+            return self.update(|state| state.unprompted_turn = None);
+        }
+        self.deny_permissions(false);
+        let notice = if state.stopping {
+            self.store_item(ItemKind::Notice {
+                text: STOPPED_NOTICE.into(),
+            })
+        } else {
+            None
+        };
+        self.update(|state| {
+            state.unprompted_turn = None;
+            state.streaming = None;
+            state.stopping = false;
+            state.progress = None;
+            state.items.extend(notice);
         });
     }
 
@@ -1577,9 +1620,10 @@ impl Controller {
         }
     }
 
+    /// Interrupts the running turn: Tandem's, or one Claude Code started on its own.
     fn stop(&mut self) {
         let state = self.snapshot();
-        if state.turn.is_none() || state.stopping {
+        if (state.turn.is_none() && state.unprompted_turn.is_none()) || state.stopping {
             return;
         }
         self.deny_permissions(true);

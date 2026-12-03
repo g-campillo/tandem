@@ -18,6 +18,8 @@ use tandem_core::chat::{
 
 mod rings;
 pub use rings::*;
+mod jobs;
+pub use jobs::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerMode {

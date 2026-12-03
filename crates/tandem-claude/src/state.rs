@@ -2,7 +2,7 @@
 
 use crate::gate::TurnGate;
 use crate::install::Launch;
-use crate::protocol::{ModelChoice, ProgressState, WireLimit};
+use crate::protocol::{Job, ModelChoice, ProgressState, WireLimit};
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -229,6 +229,12 @@ pub struct ChatState {
     pub progress: Option<Progress>,
     /// When the running turn started (epoch ms).
     pub turn_started_ms: Option<i64>,
+    /// The work Claude Code runs beside the conversation now, oldest first. It goes on after
+    /// a turn ends.
+    pub jobs: Vec<Job>,
+    /// `Some` while Claude Code runs a turn of its own, one Tandem did not send (such as
+    /// after a background task finished): when it started (epoch ms). `turn` stays `None`.
+    pub unprompted_turn: Option<i64>,
     pub usage: UsageState,
 }
 
@@ -253,6 +259,8 @@ impl ChatState {
             preparing_takeover: false,
             progress: None,
             turn_started_ms: None,
+            jobs: Vec::new(),
+            unprompted_turn: None,
             usage: UsageState::default(),
         }
     }

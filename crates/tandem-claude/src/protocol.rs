@@ -127,6 +127,78 @@ pub struct WireError {
     pub message: String,
 }
 
+/// Work Claude Code runs beside the conversation: a subagent, a background shell, a
+/// workflow or another task. The helper sends the whole list each time it changes.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Job {
+    /// Claude Code's task id.
+    pub id: String,
+    #[serde(default)]
+    pub kind: JobKind,
+    #[serde(default)]
+    pub description: String,
+    /// The tool use id of the Agent or Bash call that started it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub tool_use_id: Option<String>,
+    /// The subagent type, such as "explorer".
+    #[serde(default, deserialize_with = "lenient")]
+    pub agent_type: Option<String>,
+    /// It goes on after the turn.
+    #[serde(default)]
+    pub background: bool,
+    /// When the helper saw it start (epoch ms).
+    #[serde(default, deserialize_with = "lenient")]
+    pub started_ms: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub last_tool: Option<String>,
+    /// Claude Code's one-line status of it, when it gives one.
+    #[serde(default, deserialize_with = "lenient")]
+    pub summary: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub workflow: Option<WorkflowProgress>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    Agent,
+    Shell,
+    Workflow,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+/// A workflow's agents so far. A workflow script adds agents as it goes, so `total`
+/// grows while it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct WorkflowProgress {
+    #[serde(default, deserialize_with = "lenient")]
+    pub name: Option<String>,
+    /// Done or skipped.
+    #[serde(default)]
+    pub done: u32,
+    #[serde(default)]
+    pub failed: u32,
+    #[serde(default)]
+    pub queued: u32,
+    #[serde(default)]
+    pub total: u32,
+    /// The agents running now.
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub agents: Vec<WorkflowAgent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct WorkflowAgent {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pub started_ms: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub last_tool: Option<String>,
+}
+
 /// A list field read leniently: anything but a list of the right shape is empty.
 fn lenient_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
@@ -177,6 +249,15 @@ pub enum Event {
         #[serde(default)]
         truncated: bool,
     },
+    /// The work Claude Code runs beside the conversation, all of it.
+    Jobs {
+        #[serde(default, deserialize_with = "lenient_list")]
+        jobs: Vec<Job>,
+    },
+    /// Claude Code started a turn of its own, one Tandem did not send, such as after a
+    /// background task finished. `unprompted_turn_finished` follows when it ends.
+    UnpromptedTurnStarted,
+    UnpromptedTurnFinished,
     /// What Claude is doing in the running turn; `tool` names the tool being called.
     Progress {
         #[serde(default)]
@@ -737,5 +818,96 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// The jobs of a `jobs` event.
+    fn jobs(line: &str) -> Vec<Job> {
+        match event(line) {
+            Event::Jobs { jobs } => jobs,
+            other => panic!("not a jobs event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_job_of_an_unknown_kind_is_another_task() {
+        let cases = [
+            ("agent", JobKind::Agent),
+            ("shell", JobKind::Shell),
+            ("workflow", JobKind::Workflow),
+            ("other", JobKind::Other),
+            ("teammate", JobKind::Other),
+        ];
+        for (wire, kind) in cases {
+            let line = format!(
+                r#"{{"v":1,"type":"event","event":"jobs","jobs":[{{"id":"t1","kind":"{wire}"}}]}}"#
+            );
+            assert_eq!(jobs(&line)[0].kind, kind, "{wire}");
+        }
+    }
+
+    #[test]
+    fn damaged_job_fields_are_dropped_instead_of_closing_the_connection() {
+        let decoded = jobs(
+            r#"{"v":1,"type":"event","event":"jobs","jobs":[{"id":"t1","kind":"shell","started_ms":"soon","workflow":5,"tool_use_id":7}]}"#,
+        );
+        assert_eq!(
+            decoded,
+            vec![Job {
+                id: "t1".into(),
+                kind: JobKind::Shell,
+                description: String::new(),
+                tool_use_id: None,
+                agent_type: None,
+                background: false,
+                started_ms: None,
+                last_tool: None,
+                summary: None,
+                workflow: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_jobs_value_that_is_not_a_list_is_no_jobs() {
+        for value in [r#""many""#, "5", "null", r#"{"id":"t1"}"#] {
+            let line = format!(r#"{{"v":1,"type":"event","event":"jobs","jobs":{value}}}"#);
+            assert_eq!(event(&line), Event::Jobs { jobs: Vec::new() }, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_workflow_job_carries_its_agents() {
+        let decoded = jobs(
+            r#"{"v":1,"type":"event","event":"jobs","jobs":[{"id":"t1","kind":"workflow","background":true,"started_ms":1000,"workflow":{"name":"build-execute","done":1,"failed":1,"queued":1,"total":4,"agents":[{"label":"plan #2 implement","started_ms":70000,"last_tool":"Edit"}]}}]}"#,
+        );
+        assert_eq!(
+            decoded[0].workflow,
+            Some(WorkflowProgress {
+                name: Some("build-execute".into()),
+                done: 1,
+                failed: 1,
+                queued: 1,
+                total: 4,
+                agents: vec![WorkflowAgent {
+                    label: "plan #2 implement".into(),
+                    started_ms: Some(70_000),
+                    last_tool: Some("Edit".into()),
+                }],
+            })
+        );
+        assert!(decoded[0].background);
+        assert_eq!(decoded[0].started_ms, Some(1000));
+    }
+
+    #[test]
+    fn the_start_and_end_of_an_unprompted_turn_decode() {
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"unprompted_turn_started"}"#),
+            Event::UnpromptedTurnStarted
+        );
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"unprompted_turn_finished","status":"x"}"#),
+            Event::UnpromptedTurnFinished
+        );
     }
 }

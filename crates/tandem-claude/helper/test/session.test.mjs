@@ -1626,6 +1626,53 @@ test('the end of a turn keeps background jobs', async () => {
   assert.deepEqual(last.jobs.map((job) => job.id), ['task_wf', 'task_shell', 'task_bg']);
 });
 
+// --- turns Claude Code starts on its own ----------------------------------------------
+
+test('a turn Claude Code starts on its own runs from its first main message to its result', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const from = h.frames.length;
+  const id = h.turn('unprompted');
+  await h.waitFor(isEvent('assistant_text', { text: 'The background agent finished.' }), from);
+  const frames = h.frames.slice(from);
+  const finished = frames.findIndex(isEvent('turn_finished', { turn: id }));
+  const after = frames.slice(finished + 1);
+  assert.deepEqual(
+    after.map((frame) => frame.event),
+    ['activity', 'unprompted_turn_started', 'progress', 'assistant_text'],
+    'a subagent at work between turns starts no turn; the first main message does',
+  );
+  assert.equal(after[0].parent, 'toolu_bg');
+  assert.deepEqual(after[1], { type: 'event', event: 'unprompted_turn_started' });
+  assert.deepEqual([after[2].state, after[2].tool], ['responding', null]);
+
+  const stop = h.send({ type: 'interrupt' });
+  assert.deepEqual(await h.waitFor(isReply(stop)), { type: 'reply', id: stop, ok: true, data: {} });
+  const ended = await h.waitFor(isEvent('unprompted_turn_finished'), from);
+  assert.deepEqual(ended, { type: 'event', event: 'unprompted_turn_finished' });
+  assert.ok(query.calls.some(([name]) => name === 'interrupt'), 'Claude Code was interrupted');
+  await settle();
+  const end = h.frames.indexOf(ended);
+  assert.deepEqual(h.frames.slice(end + 1), [], 'no turn_finished: Tandem sent no turn');
+
+  const next = h.turn('hello');
+  const done = await h.waitFor(isEvent('turn_finished', { turn: next }), end);
+  assert.equal(done.status, 'completed');
+  assert.ok(
+    !h.frames.slice(end).some(isEvent('unprompted_turn_started')),
+    "Tandem's own turn is not one Claude Code started",
+  );
+});
+
+test('an interrupt while no turn runs asks Claude Code for nothing', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const id = h.send({ type: 'interrupt' });
+  assert.deepEqual(await h.waitFor(isReply(id)), { type: 'reply', id, ok: true, data: {} });
+  await settle();
+  assert.ok(!query.calls.some(([name]) => name === 'interrupt'));
+});
+
 // --- host frames -----------------------------------------------------------------------
 
 test('hello replies with the versions', async () => {
