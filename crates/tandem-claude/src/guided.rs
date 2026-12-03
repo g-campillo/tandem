@@ -266,7 +266,7 @@ impl Controller {
     pub(crate) fn set_help_level(&mut self, language: &str, level: HelpLevel) {
         let language = normalize_language(language);
         let state = self.snapshot();
-        let mut prefs = state.prefs.clone();
+        let mut prefs = self.fresh_prefs();
         prefs.help_levels.insert(language.clone(), level);
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);

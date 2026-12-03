@@ -311,6 +311,8 @@ pub enum Command {
     /// Fetch the plan's usage limits now, as when the window becomes active. Ignored unless
     /// the chat is connected; new figures come as a `limits` event.
     RefreshUsage,
+    /// Another conversation saved preferences: read them again.
+    RefreshPrefs,
     Shutdown,
 }
 

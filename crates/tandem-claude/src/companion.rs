@@ -90,6 +90,15 @@ pub(crate) fn chat_turn(task: &ChatTask) -> (TurnKind, Policy) {
     }
 }
 
+/// What a Claude session is launched with: Use my Claude Code setup, and Bypass. A session
+/// takes a change to either only when it opens again.
+fn session_launch(prefs: &ChatPrefs) -> (bool, bool) {
+    (
+        prefs.use_my_setup,
+        prefs.permission_mode == PermissionMode::Bypass,
+    )
+}
+
 /// The UI's handle on the controller thread.
 pub struct Companion {
     inbox: Sender<Inbound>,
@@ -250,6 +259,7 @@ fn run(
                 tool_items: HashMap::new(),
                 naming: HashMap::new(),
                 claim: None,
+                opened_with: None,
             };
             controller.connect();
             controller.serve();
@@ -415,6 +425,8 @@ pub(crate) struct Controller {
     /// The active task's claim on the project's `TurnGate`, held from just before a turn
     /// (or a takeover's snapshot) until the turn ends.
     pub(crate) claim: Option<GateTicket>,
+    /// What the open session was launched with (`session_launch`); `None` without a helper.
+    opened_with: Option<(bool, bool)>,
 }
 
 impl Controller {
@@ -433,6 +445,23 @@ impl Controller {
 
     pub(crate) fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
         work(&mut lock(&self.config.store))
+    }
+
+    /// The saved preferences. Another conversation may have changed them since this
+    /// controller's snapshot, so every change starts from these, never from the snapshot.
+    pub(crate) fn fresh_prefs(&self) -> ChatPrefs {
+        self.with_store(|store| store.chat_prefs())
+            .unwrap_or_else(|_| self.snapshot().prefs.clone())
+    }
+
+    /// Shows the saved preferences when they differ from the shown ones, and returns them.
+    fn refresh_prefs(&self) -> ChatPrefs {
+        let prefs = self.fresh_prefs();
+        if self.snapshot().prefs != prefs {
+            let shown = prefs.clone();
+            self.update(|state| state.prefs = shown);
+        }
+        prefs
     }
 
     /// Claims the project's gate for a turn of the active task and holds the claim in
@@ -505,6 +534,9 @@ impl Controller {
             Command::CommitWork { push } => self.commit_work(push),
             Command::CloseTask => self.close_task(),
             Command::RefreshUsage => self.refresh_usage(),
+            Command::RefreshPrefs => {
+                self.refresh_prefs();
+            }
             Command::Reconnect => {
                 if self.snapshot().turn.is_none() {
                     self.connect();
@@ -620,6 +652,7 @@ impl Controller {
             } else {
                 (Some(task.session_id.clone()), None)
             };
+            let launched = session_launch(&state.prefs);
             let open = OpenSession {
                 cwd: self.project.key().to_owned(),
                 session_id,
@@ -631,7 +664,7 @@ impl Controller {
                 system_append: prompts::SYSTEM_APPEND.to_owned(),
             };
             match self.request(|id| Outgoing::OpenSession { id, open }, OPEN_TIMEOUT) {
-                Ok(data) => return self.session_opened(data),
+                Ok(data) => return self.session_opened(data, launched),
                 Err(error) if error.code.as_deref() == Some("resume_failed") && !retried => {
                     retried = true;
                     let mut task = task;
@@ -644,10 +677,12 @@ impl Controller {
         }
     }
 
-    fn session_opened(&mut self, data: Value) {
+    /// `launched` is what the session was opened with (`session_launch`).
+    fn session_opened(&mut self, data: Value, launched: (bool, bool)) {
         let Ok(session) = serde_json::from_value::<SessionData>(data) else {
             return self.fail(UNEXPECTED_REPLY.into());
         };
+        self.opened_with = Some(launched);
         if !session.auth.ok {
             let connection = if session.auth.reason.as_deref() == Some("signed_out") {
                 Connection::SignedOut {
@@ -675,7 +710,7 @@ impl Controller {
             .account
             .subscription
             .unwrap_or_else(|| "Claude subscription".into());
-        let mut prefs = self.snapshot().prefs.clone();
+        let mut prefs = self.fresh_prefs();
         let stale = prefs.model != DEFAULT_MODEL
             && !session
                 .models
@@ -760,6 +795,7 @@ impl Controller {
         // Whatever the old helper still sends is ignored.
         self.generation += 1;
         self.hello = None;
+        self.opened_with = None;
         // The next helper numbers its commands from 1 again, so the names asked of this one
         // are forgotten.
         self.naming.clear();
@@ -1323,6 +1359,9 @@ impl Controller {
     // ----- Commands -----
 
     fn send_message(&mut self, text: &str) {
+        // The message tells Claude what the permission mode allows, so it follows the
+        // saved mode, as the turn does.
+        self.refresh_prefs();
         let state = self.snapshot();
         let text = text.trim();
         let problem = if !matches!(state.connection, Connection::Ready { .. }) {
@@ -1493,7 +1532,17 @@ impl Controller {
         if !self.claim_turn(false) {
             return false;
         }
-        let prefs = self.snapshot().prefs.clone();
+        let mut prefs = self.refresh_prefs();
+        // Another conversation switched Use my Claude Code setup, or switched to or from
+        // Bypass: the session follows the saved prefs before the turn.
+        if self
+            .opened_with
+            .is_some_and(|launched| launched != session_launch(&prefs))
+        {
+            self.reopen_session();
+            // The reopened session may have replaced a model it no longer offers.
+            prefs = self.snapshot().prefs.clone();
+        }
         self.turn_mode = prefs.permission_mode;
         let turn = Turn {
             text,
@@ -1606,7 +1655,7 @@ impl Controller {
         if value != DEFAULT_MODEL && model.is_none() {
             return self.set_banner(MODEL_UNAVAILABLE);
         }
-        let mut prefs = state.prefs.clone();
+        let mut prefs = self.fresh_prefs();
         let effort_fits = prefs
             .effort
             .as_ref()
@@ -1620,33 +1669,37 @@ impl Controller {
     }
 
     fn set_effort(&mut self, value: Option<String>) {
-        let state = self.snapshot();
+        let mut prefs = self.fresh_prefs();
         if let Some(effort) = &value {
-            let listed = state
+            let listed = self
+                .snapshot()
                 .models
                 .iter()
-                .find(|model| model.value == state.prefs.model)
+                .find(|model| model.value == prefs.model)
                 .is_some_and(|model| model.efforts.contains(effort));
             if !listed {
                 return self.set_banner(EFFORT_UNAVAILABLE);
             }
         }
-        let mut prefs = state.prefs.clone();
         prefs.effort = value;
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
     }
 
     fn set_use_my_setup(&mut self, value: bool) {
-        let state = self.snapshot();
-        if state.turn.is_some() {
+        if self.snapshot().turn.is_some() {
             return;
         }
-        let mut prefs = state.prefs.clone();
+        let mut prefs = self.fresh_prefs();
         prefs.use_my_setup = value;
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
-        self.reopen_session();
+        if self
+            .opened_with
+            .is_some_and(|(use_my_setup, _)| use_my_setup != value)
+        {
+            self.reopen_session();
+        }
     }
 
     /// Who builds in the active task, from its next message; a running turn keeps its kind.
@@ -1658,8 +1711,8 @@ impl Controller {
             task.builder = builder;
             self.save_task(task);
         }
-        if state.prefs.last_builder != builder {
-            let mut prefs = state.prefs.clone();
+        let mut prefs = self.fresh_prefs();
+        if prefs.last_builder != builder {
             prefs.last_builder = builder;
             self.save_prefs(&prefs);
             self.update(|state| state.prefs = prefs);
@@ -1667,19 +1720,20 @@ impl Controller {
     }
 
     /// Saves the permission mode; it rides on the next turn. Claude Code accepts its bypass
-    /// mode only in a session launched for it, so crossing into or out of Bypass reopens
-    /// the session (resumed), which has to wait until Claude is idle.
+    /// mode only in a session launched for it, so crossing into or out of Bypass, compared
+    /// with the open session, reopens the session (resumed), which has to wait until Claude
+    /// is idle.
     fn set_permission_mode(&mut self, mode: PermissionMode) {
-        let state = self.snapshot();
-        let current = state.prefs.permission_mode;
-        if mode == current {
+        let mut prefs = self.fresh_prefs();
+        let reopens = self
+            .opened_with
+            .is_some_and(|(_, bypass)| bypass != (mode == PermissionMode::Bypass));
+        if mode == prefs.permission_mode && !reopens {
             return;
         }
-        let reopens = (mode == PermissionMode::Bypass) != (current == PermissionMode::Bypass);
-        if reopens && state.turn.is_some() {
+        if reopens && self.snapshot().turn.is_some() {
             return self.set_banner(BYPASS_WHILE_WORKING);
         }
-        let mut prefs = state.prefs.clone();
         prefs.permission_mode = mode;
         self.save_prefs(&prefs);
         self.update(|state| state.prefs = prefs);
@@ -1692,7 +1746,7 @@ impl Controller {
     /// user chooses again.
     fn permission_mode_fallback(&mut self, wanted: PermissionMode, reason: &str) {
         self.turn_mode = PermissionMode::Ask;
-        let mut prefs = self.snapshot().prefs.clone();
+        let mut prefs = self.fresh_prefs();
         if prefs.permission_mode == wanted {
             prefs.permission_mode = PermissionMode::Ask;
             self.save_prefs(&prefs);

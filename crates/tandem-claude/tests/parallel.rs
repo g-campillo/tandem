@@ -2,8 +2,8 @@
 //! project's selection alone, only the first companion of a project settles the takeovers
 //! that Tandem closed during, an idle conversation can be suspended and resumed, a link
 //! drives a companion without owning it, conversations of one project run turns at the same
-//! time, and a takeover never overlaps another conversation's turn. Against the scripted
-//! fake helper: no Node, no Claude.
+//! time, a takeover never overlaps another conversation's turn, and conversations share the
+//! saved preferences. Against the scripted fake helper: no Node, no Claude.
 
 mod support;
 
@@ -12,12 +12,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use support::{
-    Harness, Peer, event, expect, preamble, reply_ok, turn_finished, turn_ok, turn_ok_with,
+    Harness, Peer, event, expect, open_ok, preamble, reply_ok, turn_finished, turn_ok, turn_ok_with,
 };
 use tandem_claude::gate::{HANDOVER_RUNNING, HANDOVER_WAITS};
 use tandem_claude::{ChatState, Command, Connection, TakeoverRequest, TurnKind};
 use tandem_core::chat::{
-    Builder, ChangeSetStatus, ChatTask, ItemKind, Mode, Phase, Plan, PlanStep, StepKind,
+    Builder, ChangeSetStatus, ChatPrefs, ChatTask, ItemKind, Mode, PermissionMode, Phase, Plan,
+    PlanStep, StepKind,
 };
 
 const CLI: &str = "pub struct Args {}\n";
@@ -503,5 +504,145 @@ fn a_claude_mode_conversation_runs_beside_a_me_conversation() {
 
     finished_with(&harness, "A done.");
     peer.finish();
+    harness.finish();
+}
+
+/// Changes the saved preferences through the store, as another conversation does.
+fn save_prefs_elsewhere(harness: &Harness, change: impl FnOnce(&mut ChatPrefs)) {
+    harness.with_store(|store| {
+        let mut prefs = store.chat_prefs().unwrap();
+        change(&mut prefs);
+        store.save_chat_prefs(&prefs).unwrap();
+    });
+}
+
+fn saved_prefs(harness: &Harness) -> ChatPrefs {
+    harness.with_store(|store| store.chat_prefs().unwrap())
+}
+
+/// The `type` of every frame Tandem has written to the harness's helper so far.
+fn sent_types(harness: &Harness) -> Vec<String> {
+    harness
+        .sent()
+        .iter()
+        .map(|frame| frame["type"].as_str().expect("a frame type").to_owned())
+        .collect()
+}
+
+#[test]
+fn a_turn_uses_the_model_another_conversation_chose() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            quick_turn(turn_ok_with(json!({"model": "opus"})), "Hello."),
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    save_prefs_elsewhere(&harness, |prefs| prefs.model = "opus".into());
+
+    harness.send(Command::Send("hi".into()));
+    let state = finished_with(&harness, "Hello.");
+    assert_eq!(state.prefs.model, "opus");
+    harness.finish();
+}
+
+#[test]
+fn a_change_in_one_conversation_keeps_the_others_changes() {
+    let harness = Harness::started(&preamble());
+    harness.wait_ready();
+    save_prefs_elsewhere(&harness, |prefs| prefs.model = "opus".into());
+
+    harness.send(Command::SetEffort(Some("high".into())));
+    let state = harness.wait_for("the high effort", |state| {
+        state.prefs.effort.as_deref() == Some("high")
+    });
+    assert_eq!(state.prefs.model, "opus");
+    let saved = saved_prefs(&harness);
+    assert_eq!(saved.model, "opus");
+    assert_eq!(saved.effort.as_deref(), Some("high"));
+    harness.finish();
+}
+
+#[test]
+fn refresh_prefs_updates_the_shown_prefs() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                expect(json!({"type": "refresh_usage"})),
+                reply_ok(json!({})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    save_prefs_elsewhere(&harness, |prefs| {
+        prefs.model = "opus".into();
+        prefs.permission_mode = PermissionMode::Bypass;
+    });
+
+    harness.send(Command::RefreshPrefs);
+    let state = harness.wait_for("the saved prefs", |state| state.prefs.model == "opus");
+    assert_eq!(state.prefs, saved_prefs(&harness));
+    // Handled after RefreshPrefs, so every frame RefreshPrefs sent comes before it.
+    harness.send(Command::RefreshUsage);
+    harness.wait_sent("the refresh_usage frame", |sent| {
+        sent.iter().any(|frame| frame["type"] == "refresh_usage")
+    });
+    assert_eq!(
+        sent_types(&harness),
+        ["hello", "open_session", "refresh_usage"]
+    );
+    harness.finish();
+}
+
+#[test]
+fn a_turn_after_bypass_was_chosen_elsewhere_reopens_the_session() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok_with(json!({"permission_mode": "ask"})),
+            vec![
+                assistant("first"),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "close_session"})),
+                reply_ok(json!({})),
+            ],
+            open_ok(json!({"permission_mode": "bypass", "session_id": null})),
+            turn_ok_with(json!({"permission_mode": "bypass"})),
+            vec![assistant("second"), turn_finished(6, "completed")],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("hi".into()));
+    finished_with(&harness, "first");
+
+    save_prefs_elsewhere(&harness, |prefs| {
+        prefs.permission_mode = PermissionMode::Bypass;
+    });
+    harness.send(Command::Send("again".into()));
+    let state = finished_with(&harness, "second");
+    assert_eq!(state.prefs.permission_mode, PermissionMode::Bypass);
+    assert_eq!(
+        sent_types(&harness),
+        [
+            "hello",
+            "open_session",
+            "turn",
+            "close_session",
+            "open_session",
+            "turn"
+        ]
+    );
+    let opened = harness.sent_of("open_session");
+    let session = opened[0]["session_id"].as_str().expect("a new session");
+    assert_eq!(opened[1]["resume"], session);
+    // The message says what Bypass allows, as when Bypass was chosen in this conversation.
+    assert_eq!(
+        harness.sent_of("turn")[1]["text"],
+        format!("again\n\n{}", tandem_claude::prompts::BYPASS_EDITS)
+    );
     harness.finish();
 }
