@@ -6,6 +6,7 @@
 //! nothing is drawn.
 
 use crate::appearance::{Palette, RADIUS_CARD, RADIUS_CONTROL, interface_text, palette, ui_fonts};
+use gpui_kit::component::ThemeMode;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
@@ -14,12 +15,18 @@ use gpui_kit::*;
 use std::sync::Arc;
 use std::time::Duration;
 use tandem_claude::view::{self, CardLine, LimitLevel, RingView};
+use tandem_claude::view::{PartLine, PartTone, StackBar};
 use tandem_claude::{ChatState, UsageState};
 use tandem_core::now_ms;
 
 /// The hover card's narrowest and widest: it fits its longest line in between.
 const CARD_MIN_WIDTH: f32 = 200.;
 const CARD_MAX_WIDTH: f32 = 340.;
+/// The narrowest a card with the context breakdown is; it grows with the interface font.
+const BREAKDOWN_MIN_WIDTH: f32 = 360.;
+/// The stacked bar's height and corner radius.
+const STACK_HEIGHT: f32 = 8.;
+const STACK_RADIUS: f32 = 3.;
 
 pub(super) struct UsageRings {
     usage: UsageState,
@@ -152,9 +159,158 @@ fn ring_color(level: Option<LimitLevel>, p: Palette) -> Hsla {
     }
 }
 
+/// The width of a card with the context breakdown for an interface font of `size` px:
+/// room for a category's name, its bar and its figure.
+fn breakdown_width(size: f32) -> f32 {
+    (size * 28.).round().max(BREAKDOWN_MIN_WIDTH)
+}
+
+/// The colour of a part of the context window. Each category has its own muted colour,
+/// like Claude Code's /context, so each row is the legend of its segment in the bar. This
+/// card is the one place outside status where Tandem uses colour.
+fn part_color(tone: PartTone, mode: ThemeMode) -> Hsla {
+    let p = palette(mode);
+    let (dark, light) = match tone {
+        // Clay.
+        PartTone::SystemPrompt => (0xD98E62, 0xB4612F),
+        // Ochre.
+        PartTone::SystemTools => (0xC7A464, 0x8C6A1F),
+        // Teal.
+        PartTone::McpTools => (0x5FB0B7, 0x2B7A82),
+        // Sage.
+        PartTone::McpInstructions => (0x83B48C, 0x3F7A4B),
+        // Slate blue.
+        PartTone::CustomAgents => (0x7C9CD8, 0x3B5FA5),
+        // Rose.
+        PartTone::MemoryFiles => (0xCF8AA8, 0xA0486F),
+        // Olive.
+        PartTone::Skills => (0xB5B26A, 0x76722A),
+        // Lavender.
+        PartTone::Messages => (0xA391D9, 0x6851AD),
+        PartTone::Other => return p.secondary_foreground.opacity(0.7),
+        PartTone::Buffer => return p.secondary_foreground.opacity(0.45),
+        // The bar's empty track.
+        PartTone::Free => return p.foreground.opacity(0.14),
+    };
+    rgb(if mode.is_dark() { dark } else { light }).into()
+}
+
+/// The whole context window as one bar: the parts in use from the left over the free
+/// track, the buffer at the right end, and a dashed line where auto-compact runs.
+fn stack_bar(bar: &StackBar, mode: ThemeMode) -> Div {
+    let p = palette(mode);
+    let used_width: f32 = bar.used.iter().map(|(_, width)| width).sum();
+    let last = bar.used.len().saturating_sub(1);
+    let segments = bar.used.iter().enumerate().map(|(i, (tone, pct))| {
+        div()
+            .h_full()
+            .flex_shrink_0()
+            .w(relative(pct / 100.))
+            .min_w(px(2.))
+            .bg(part_color(*tone, mode))
+            // The track clips to a rectangle, not its rounded corners.
+            .when(i == 0, |segment| segment.rounded_l(px(STACK_RADIUS)))
+            .when(
+                i == last && bar.buffer <= 0. && used_width >= 99.5,
+                |segment| segment.rounded_r(px(STACK_RADIUS)),
+            )
+    });
+    let track = div()
+        .h_flex()
+        .size_full()
+        .rounded(px(STACK_RADIUS))
+        .overflow_hidden()
+        .bg(part_color(PartTone::Free, mode))
+        .children(segments)
+        .child(div().flex_1())
+        .when(bar.buffer > 0., |track| {
+            track.child(
+                div()
+                    .h_full()
+                    .flex_shrink_0()
+                    .w(relative(bar.buffer / 100.))
+                    .rounded_r(px(STACK_RADIUS))
+                    .bg(part_color(PartTone::Buffer, mode)),
+            )
+        });
+    div()
+        .relative()
+        .my(px(4.))
+        .h(px(STACK_HEIGHT))
+        .w_full()
+        .child(track)
+        .when_some(bar.marker, |stack, marker| {
+            stack.child(
+                div()
+                    .absolute()
+                    .top(px(-3.))
+                    .bottom(px(-3.))
+                    .left(relative(marker / 100.))
+                    .w(px(1.))
+                    .border_l_1()
+                    .border_dashed()
+                    .border_color(p.foreground.opacity(0.75)),
+            )
+        })
+}
+
+/// One row of the context card: the part's swatch, name, a small bar of its share and its
+/// figure, in columns that line up from row to row.
+fn part_row(part: &PartLine, mode: ThemeMode, size: f32) -> Div {
+    let p = palette(mode);
+    let color = part_color(part.tone, mode);
+    div()
+        .h_flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(8.))
+                .rounded(px(2.))
+                .bg(color)
+                // The free space is the faint track colour, so it gets an outline.
+                .when(part.tone == PartTone::Free, |swatch| {
+                    swatch.border_1().border_color(p.border)
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px((size * 10.).round()))
+                .truncate()
+                .child(part.name.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(24.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(p.foreground.opacity(0.06))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(part.pct / 100.))
+                        .rounded_full()
+                        .bg(color)
+                        .when(part.pct > 0., |fill| fill.min_w(px(2.))),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px((size * 7.).round()))
+                .text_right()
+                .text_color(p.secondary_foreground)
+                .child(part.figure.clone()),
+        )
+}
+
 /// The card shown over a ring: its title, then its lines in the interface face.
 fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
-    let p = palette(cx.theme().mode);
+    let mode = cx.theme().mode;
+    let p = palette(mode);
     let face = &ui_fonts(cx).interface;
     let color = ring_color(ring.level, p);
     let lines = ring.lines.iter().map(|line| match line {
@@ -180,7 +336,13 @@ fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
                     .rounded_full()
                     .bg(color),
             ),
+        CardLine::Stack(bar) => stack_bar(bar, mode),
+        CardLine::Part(part) => part_row(part, mode, face.size),
     });
+    let wide = ring
+        .lines
+        .iter()
+        .any(|line| matches!(line, CardLine::Part(_)));
     interface_text(0., cx)
         .font_features(tabular_figures(&face.features))
         .id(SharedString::from(format!(
@@ -189,8 +351,13 @@ fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
         )))
         .v_flex()
         .gap(px(4.))
-        .min_w(px(CARD_MIN_WIDTH))
-        .max_w(px(CARD_MAX_WIDTH))
+        .map(|card| {
+            if wide {
+                card.w(px(breakdown_width(face.size)))
+            } else {
+                card.min_w(px(CARD_MIN_WIDTH)).max_w(px(CARD_MAX_WIDTH))
+            }
+        })
         .p(px(12.))
         .line_height(px((face.size * 1.4).round()))
         .whitespace_normal()
@@ -207,9 +374,25 @@ fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
         }])
         .text_color(p.foreground)
         .child(
+            // A filler rather than `justify_between`, which toolkit rows have not always
+            // honoured.
             div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(ring.title.clone()),
+                .h_flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(ring.title.clone()),
+                )
+                .when_some(ring.aside.clone(), |header, aside| {
+                    header.child(div().flex_1()).child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(p.secondary_foreground)
+                            .child(aside),
+                    )
+                }),
         )
         .children(lines)
 }
@@ -230,9 +413,11 @@ fn tabular_figures(features: &FontFeatures) -> FontFeatures {
 mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
-    use super::tabular_figures;
-    use gpui_kit::FontFeatures;
+    use super::{breakdown_width, palette, part_color, tabular_figures};
+    use gpui_kit::component::ThemeMode;
+    use gpui_kit::{FontFeatures, Hsla};
     use std::sync::Arc;
+    use tandem_claude::view::PartTone;
 
     #[test]
     fn cards_use_tabular_figures_and_keep_the_faces_other_features() {
@@ -249,5 +434,46 @@ mod tests {
                 ("tnum".to_owned(), 1)
             ]
         );
+    }
+
+    #[test]
+    fn the_breakdown_card_grows_with_the_interface_font() {
+        assert_eq!(breakdown_width(13.), 364.);
+        assert_eq!(breakdown_width(11.), 360.);
+        assert_eq!(breakdown_width(16.), 448.);
+    }
+
+    #[test]
+    fn each_category_has_its_own_colour_apart_from_the_status_colours() {
+        let categories = [
+            PartTone::SystemPrompt,
+            PartTone::SystemTools,
+            PartTone::McpTools,
+            PartTone::McpInstructions,
+            PartTone::CustomAgents,
+            PartTone::MemoryFiles,
+            PartTone::Skills,
+            PartTone::Messages,
+        ];
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let p = palette(mode);
+            let colors: Vec<Hsla> = categories
+                .iter()
+                .map(|tone| part_color(*tone, mode))
+                .collect();
+            for (i, a) in colors.iter().enumerate() {
+                for b in &colors[i + 1..] {
+                    assert_ne!(a, b, "{mode:?}: {categories:?}");
+                }
+                for status in [p.success, p.warning, p.error] {
+                    assert_ne!(*a, status, "{mode:?}: {:?}", categories[i]);
+                }
+            }
+            assert_ne!(
+                part_color(PartTone::Buffer, mode),
+                part_color(PartTone::Free, mode),
+                "{mode:?}"
+            );
+        }
     }
 }
