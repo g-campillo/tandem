@@ -216,6 +216,8 @@ impl Workspace {
             launch: None,
             offline: std::env::var_os("TANDEM_CLAUDE_OFFLINE").is_some_and(|value| value == "1"),
             name_tasks: true,
+            task: None,
+            recover: true,
         });
         self.chat.companion = Some(companion);
         let weak = cx.entity().downgrade();

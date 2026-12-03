@@ -36,6 +36,9 @@ pub enum Connection {
     Failed {
         message: String,
     },
+    /// The helper is closed because nobody shows this conversation; `Command::Reconnect`
+    /// resumes it.
+    Suspended,
 }
 
 /// Which Node and helper the current connection uses.
@@ -302,6 +305,8 @@ pub enum Command {
     /// "Close task" on the Task complete card: mark the finished task closed.
     CloseTask,
     Reconnect,
+    /// Closes the session and the helper when the conversation is idle.
+    Suspend,
     /// Fetch the plan's usage limits now, as when the window becomes active. Ignored unless
     /// the chat is connected; new figures come as a `limits` event.
     RefreshUsage,
@@ -354,6 +359,13 @@ pub struct CompanionConfig {
     /// scripted tests switch it off, because their helper script lists every frame Tandem
     /// sends.
     pub name_tasks: bool,
+    /// The task to open. `None` opens the project's selected task as before (the newest, or
+    /// a new one, when none is selected). A given task never changes the project's selection.
+    pub task: Option<String>,
+    /// Settle the takeovers that Tandem closed during (`takeover::recover`). Only the first
+    /// companion of a project in a process may do this: a second one would settle the
+    /// takeover that the first one runs.
+    pub recover: bool,
 }
 
 #[cfg(test)]

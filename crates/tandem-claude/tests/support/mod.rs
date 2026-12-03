@@ -69,6 +69,11 @@ pub struct Harness {
     abandoned: Vec<Run>,
     /// Passed to `CompanionConfig::name_tasks` by the next `start`; off by default.
     pub name_tasks: bool,
+    /// Passed to `CompanionConfig::task` by the next `start`: the task to open, or `None`
+    /// for the project's selected one (the default).
+    pub task: Option<String>,
+    /// Passed to `CompanionConfig::recover` by the next `start`; on by default.
+    pub recover: bool,
 }
 
 /// The files of one helper run.
@@ -97,6 +102,8 @@ impl Harness {
             run: None,
             abandoned: Vec::new(),
             name_tasks: false,
+            task: None,
+            recover: true,
         }
     }
 
@@ -133,6 +140,8 @@ impl Harness {
             launch,
             offline,
             name_tasks: self.name_tasks,
+            task: self.task.clone(),
+            recover: self.recover,
         });
         let buffers = Arc::clone(&self.buffers);
         self.host = Some(thread::spawn(move || answer_host(&signals, &buffers)));
@@ -216,6 +225,12 @@ impl Harness {
         if let Some(host) = self.host.take() {
             let _ = host.join();
         }
+        exit_status(&self.run.as_ref()?.status)
+    }
+
+    /// The fake helper's exit status in the current run, once it has exited. The companion
+    /// keeps running.
+    pub fn exit_status(&self) -> Option<i32> {
         exit_status(&self.run.as_ref()?.status)
     }
 

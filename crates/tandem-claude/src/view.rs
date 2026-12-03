@@ -151,7 +151,9 @@ pub fn connection_notice(connection: &Connection) -> Option<ConnectionNotice> {
     };
     match connection {
         Connection::Ready { .. } => None,
-        Connection::Starting => notice("Starting Claude…", String::new(), None, false),
+        Connection::Starting | Connection::Suspended => {
+            notice("Starting Claude…", String::new(), None, false)
+        }
         Connection::Unavailable { reason, hint } => {
             let body = if hint.is_empty() {
                 reason.clone()
@@ -1317,6 +1319,7 @@ mod tests {
         let starting = connection_notice(&Connection::Starting).unwrap();
         assert_eq!(starting.title, "Starting Claude…");
         assert!(!starting.can_retry);
+        assert_eq!(connection_notice(&Connection::Suspended), Some(starting));
 
         let unavailable = connection_notice(&Connection::Unavailable {
             reason: "Claude is switched off for this run.".into(),

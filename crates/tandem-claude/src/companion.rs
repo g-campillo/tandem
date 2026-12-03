@@ -138,6 +138,14 @@ impl Companion {
         let _ = self.inbox.send(Inbound::Command(command));
     }
 
+    /// A handle that reads the state and sends commands, for as long as the companion runs.
+    pub fn link(&self) -> CompanionLink {
+        CompanionLink {
+            inbox: self.inbox.clone(),
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
     /// Sends Shutdown and waits up to about 4 s for the controller to end.
     pub fn shutdown(mut self) {
         let _ = self.inbox.send(Inbound::Command(Command::Shutdown));
@@ -158,6 +166,25 @@ impl Companion {
 impl Drop for Companion {
     fn drop(&mut self) {
         let _ = self.inbox.send(Inbound::Command(Command::Shutdown));
+    }
+}
+
+/// Reads the state of a companion and sends it commands, without owning it: dropping a
+/// link does not shut the companion down.
+#[derive(Clone)]
+pub struct CompanionLink {
+    inbox: Sender<Inbound>,
+    shared: Arc<Mutex<Arc<ChatState>>>,
+}
+
+impl CompanionLink {
+    /// The latest snapshot; cheap, it clones an `Arc`.
+    pub fn state(&self) -> Arc<ChatState> {
+        Arc::clone(&lock(&self.shared))
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.inbox.send(Inbound::Command(command));
     }
 }
 
@@ -241,18 +268,31 @@ fn run(
     }
 }
 
-/// Opens the project, settles takeovers that Tandem closed during, and loads the
-/// preferences, the task list and the selected task (a new one when the project has none)
-/// with its items and change sets.
+/// Opens the project, settles takeovers that Tandem closed during when `config.recover` is
+/// set, and loads the preferences, the task list and the task with its items and change
+/// sets. The task is `config.task`, which must belong to the project, or else the selected
+/// task (a new one when the project has none).
 fn load(config: &CompanionConfig) -> Result<(Project, ChatState)> {
     let project = Project::open(&config.project)?;
-    let recovery_problem = takeover::recover(&project, &config.store);
+    let recovery_problem = if config.recover {
+        takeover::recover(&project, &config.store)
+    } else {
+        None
+    };
     let key = project.key().to_owned();
     let mut store = lock(&config.store);
     let prefs = store.chat_prefs()?;
-    let selected = match store.selected_chat_task(&key)? {
-        Some(id) => store.chat_task(&id)?,
-        None => None,
+    let selected = match &config.task {
+        Some(id) => Some(
+            store
+                .chat_task(id)?
+                .filter(|task| task.project == key)
+                .ok_or_else(|| anyhow!("That conversation no longer exists."))?,
+        ),
+        None => match store.selected_chat_task(&key)? {
+            Some(id) => store.chat_task(&id)?,
+            None => None,
+        },
     };
     let task = match selected {
         Some(task) => task,
@@ -443,6 +483,7 @@ impl Controller {
                     self.connect();
                 }
             }
+            Command::Suspend => self.suspend(),
             // `serve` ends the loop on Shutdown before it gets here.
             Command::Shutdown => {}
         }
@@ -640,6 +681,21 @@ impl Controller {
         // Opening a session replaces any open one, so a failed close changes nothing.
         let _ = self.request(|id| Outgoing::CloseSession { id }, COMMAND_TIMEOUT);
         self.open_session();
+    }
+
+    /// Closes the session and the helper of an idle conversation; `Reconnect` resumes it.
+    /// A conversation that runs, waits for a permission or prepares a takeover stays open.
+    fn suspend(&mut self) {
+        let state = self.snapshot();
+        if state.turn.is_some() || state.pending_permission.is_some() || state.preparing_takeover {
+            return;
+        }
+        if let Some(client) = &self.client {
+            let _ = client.command(|id| Outgoing::CloseSession { id });
+            let _ = client.command(|id| Outgoing::Shutdown { id });
+        }
+        self.drop_client();
+        self.update(|state| state.connection = Connection::Suspended);
     }
 
     /// Asks the helper to fetch the plan's usage now. The reply is not waited for, so the

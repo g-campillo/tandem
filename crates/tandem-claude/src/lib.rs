@@ -12,7 +12,7 @@ mod takeover;
 pub mod view;
 
 pub use client::*;
-pub use companion::Companion;
+pub use companion::{Companion, CompanionLink};
 pub use install::*;
 pub use protocol::*;
 pub use state::*;

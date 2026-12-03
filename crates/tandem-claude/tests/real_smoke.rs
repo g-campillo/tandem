@@ -50,6 +50,8 @@ fn real_claude_turn_round_trips() {
         launch: None,
         offline: false,
         name_tasks: true,
+        task: None,
+        recover: true,
     });
     // The editor has no open buffers: the host thread ends with the controller.
     thread::spawn(move || {

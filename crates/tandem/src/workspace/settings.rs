@@ -959,6 +959,10 @@ mod tests {
     fn any_other_connection_shows_its_notice_title_then_its_explanation() {
         assert_eq!(connection_status(&Connection::Starting), "Starting Claude…");
         assert_eq!(
+            connection_status(&Connection::Suspended),
+            "Starting Claude…"
+        );
+        assert_eq!(
             connection_status(&Connection::SignedOut {
                 hint: "claude auth login".into()
             }),
