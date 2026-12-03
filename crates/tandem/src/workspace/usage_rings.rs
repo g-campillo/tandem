@@ -27,6 +27,9 @@ const BREAKDOWN_MIN_WIDTH: f32 = 360.;
 /// The stacked bar's height and corner radius.
 const STACK_HEIGHT: f32 = 8.;
 const STACK_RADIUS: f32 = 3.;
+/// The auto-compact marker's dashes: 2 px each with 1 px gaps, over the bar's 8 px and
+/// 3 px past it at the top and the bottom.
+const MARKER_DASHES: usize = 5;
 
 pub(super) struct UsageRings {
     usage: UsageState,
@@ -240,6 +243,9 @@ fn stack_bar(bar: &StackBar, mode: ThemeMode) -> Div {
         .w_full()
         .child(track)
         .when_some(bar.marker, |stack, marker| {
+            // A column of small boxes: GPUI draws no border on a box one pixel wide, so a
+            // dashed border would not show.
+            let dash = || div().w_full().h(px(2.)).bg(p.foreground.opacity(0.75));
             stack.child(
                 div()
                     .absolute()
@@ -247,9 +253,9 @@ fn stack_bar(bar: &StackBar, mode: ThemeMode) -> Div {
                     .bottom(px(-3.))
                     .left(relative(marker / 100.))
                     .w(px(1.))
-                    .border_l_1()
-                    .border_dashed()
-                    .border_color(p.foreground.opacity(0.75)),
+                    .v_flex()
+                    .justify_between()
+                    .children((0..MARKER_DASHES).map(|_| dash())),
             )
         })
 }
