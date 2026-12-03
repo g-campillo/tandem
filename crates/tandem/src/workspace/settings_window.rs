@@ -15,17 +15,21 @@ pub(super) struct SettingsWindow {
     _workspace_changed: Subscription,
 }
 
+/// The view of the Settings window, recorded when the window opens. The window's own root
+/// is the toolkit's `Root`, which wraps this view, so the window handle cannot be downcast
+/// to it.
+struct SettingsView(WeakEntity<SettingsWindow>);
+
+impl Global for SettingsView {}
+
 /// Shows the settings of `workspace` in the Settings window: opens the window when it is
 /// closed, and makes the open one draw `workspace` otherwise. It runs once the current
 /// update is over, because the window draws from `workspace`.
 pub(crate) fn open_or_retarget(workspace: Entity<Workspace>, cx: &mut App) {
     cx.defer(move |cx| {
-        if let Some(handle) = routing::settings_window(cx)
-            .filter(|handle| cx.windows().contains(handle))
-            .and_then(|handle| handle.downcast::<SettingsWindow>())
-        {
+        if let Some(settings) = open_view(cx) {
             let weak = workspace.downgrade();
-            let _ = handle.update(cx, |settings, _, cx| settings.retarget(weak, cx));
+            settings.update(cx, |settings, cx| settings.retarget(weak, cx));
         } else {
             match open(workspace.clone(), cx) {
                 // The activity bar shows whether Settings is open.
@@ -36,6 +40,27 @@ pub(crate) fn open_or_retarget(workspace: Entity<Workspace>, cx: &mut App) {
             }
         }
     });
+}
+
+/// The view of the Settings window while the window is open.
+fn open_view(cx: &App) -> Option<Entity<SettingsWindow>> {
+    let view = cx
+        .try_global::<SettingsView>()
+        .and_then(|view| view.0.upgrade());
+    view_to_retarget(routing::settings_window(cx), &cx.windows(), view)
+}
+
+/// `view`, the view of the Settings window `window`, while `open_windows` still has that
+/// window. `window` is `None` once the window was closed with ⌘W, and `view` is `None`
+/// once the view was released.
+fn view_to_retarget<W: PartialEq, V>(
+    window: Option<W>,
+    open_windows: &[W],
+    view: Option<V>,
+) -> Option<V> {
+    window
+        .filter(|window| open_windows.contains(window))
+        .and(view)
 }
 
 /// Opens the Settings window of `workspace`, and records it as the app's Settings window.
@@ -53,11 +78,12 @@ fn open(workspace: Entity<Workspace>, cx: &mut App) -> Result<()> {
         window_min_size: Some(size(px(560.), px(420.))),
         ..Default::default()
     };
-    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let (handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
         let handle = window.window_handle();
         cx.new(|cx| SettingsWindow::new(workspace, handle, cx))
     })?;
     routing::set_settings_window(Some(handle), cx);
+    cx.set_global(SettingsView(view.downgrade()));
     Ok(())
 }
 
@@ -109,5 +135,28 @@ impl Render for SettingsWindow {
             .face(&ui_fonts(cx).interface)
             .line_height(relative(1.43))
             .children(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::view_to_retarget;
+
+    #[test]
+    fn the_recorded_view_is_retargeted_while_its_window_is_open() {
+        assert_eq!(
+            view_to_retarget(Some(1), &[3, 1], Some("view")),
+            Some("view")
+        );
+    }
+
+    #[test]
+    fn nothing_is_retargeted_once_the_settings_window_is_closed() {
+        // ⌘W forgets the window at once.
+        assert_eq!(view_to_retarget(None, &[3], Some("view")), None);
+        // The traffic lights close it before its view is released.
+        assert_eq!(view_to_retarget(Some(1), &[3], Some("view")), None);
+        // Its view was released.
+        assert_eq!(view_to_retarget::<u32, &str>(Some(1), &[3, 1], None), None);
     }
 }
