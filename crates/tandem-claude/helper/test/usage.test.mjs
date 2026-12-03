@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  autoCompactAt,
+  contextCategories,
   contextTokens,
   contextWindowOf,
   createCacheLedger,
@@ -11,6 +13,7 @@ import {
   utilizationPercent,
   writtenTtl,
 } from '../src/usage.mjs';
+import { CONTEXT_USAGE } from './support/mock-sdk.mjs';
 
 // --- context -------------------------------------------------------------------------------
 
@@ -44,6 +47,91 @@ test('the context window comes from the model of the main conversation', () => {
   assert.equal(contextWindowOf(modelUsage, 'unknown'), 1_000_000, 'the largest otherwise');
   assert.equal(contextWindowOf(undefined, 'x'), null);
   assert.equal(contextWindowOf({ a: { contextWindow: 0 } }, 'a'), null);
+});
+
+// --- context categories --------------------------------------------------------------------
+
+test('the categories are the rows inside the window in Claude Code\'s order', () => {
+  assert.deepEqual(contextCategories(CONTEXT_USAGE), [
+    { id: 'system_prompt', name: 'System prompt', tokens: 3_100, kind: 'used' },
+    { id: 'system_tools', name: 'System tools', tokens: 14_200, kind: 'used' },
+    { id: 'mcp_tools', name: 'MCP tools', tokens: 1_300, kind: 'used' },
+    { id: 'memory_files', name: 'Memory files', tokens: 2_400, kind: 'used' },
+    { id: 'skills', name: 'Skills', tokens: 900, kind: 'used' },
+    { id: 'messages', name: 'Messages', tokens: 62_310, kind: 'used' },
+    { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: 33_000, kind: 'buffer' },
+    { id: 'free_space', name: 'Free space', tokens: 82_790, kind: 'free' },
+  ]);
+});
+
+test('a row without a known kind is classified by its id', () => {
+  const rows = [
+    { id: 'free_space', name: 'Free space', tokens: 10 },
+    { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: 20 },
+    { id: 'compact_buffer', name: 'Compact buffer', tokens: 30 },
+    { id: 'mcp_tools_deferred', name: 'MCP tools (deferred)', tokens: 40, isDeferred: true },
+    { id: 'skills', name: 'Skills', tokens: 50 },
+  ];
+  const expected = [
+    { id: 'free_space', name: 'Free space', tokens: 10, kind: 'free' },
+    { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: 20, kind: 'buffer' },
+    { id: 'compact_buffer', name: 'Compact buffer', tokens: 30, kind: 'buffer' },
+    { id: 'skills', name: 'Skills', tokens: 50, kind: 'used' },
+  ];
+  assert.deepEqual(contextCategories({ categories: rows }), expected, 'no kind');
+  assert.deepEqual(
+    contextCategories({ categories: rows.map((row) => ({ ...row, kind: 'reserved' })) }),
+    expected,
+    'an unknown kind',
+  );
+});
+
+test('rows without a text name or a finite token count are dropped', () => {
+  assert.deepEqual(
+    contextCategories({
+      categories: [
+        null,
+        { id: 'a', name: 42, tokens: 1, kind: 'used' },
+        { id: 'b', tokens: 1, kind: 'used' },
+        { id: 'c', name: 'C', tokens: 'many', kind: 'used' },
+        { id: 'd', name: 'D', tokens: NaN, kind: 'used' },
+        { id: 'e', name: 'E', tokens: Infinity, kind: 'used' },
+        { id: 'f', name: 'F', tokens: 12.6, kind: 'used' },
+        { id: 'g', name: 'G', tokens: -4, kind: 'free' },
+        { id: 7, name: 'H', tokens: 5, kind: 'used' },
+      ],
+    }),
+    [
+      { id: 'f', name: 'F', tokens: 13, kind: 'used' },
+      { id: 'g', name: 'G', tokens: 0, kind: 'free' },
+      { id: null, name: 'H', tokens: 5, kind: 'used' },
+    ],
+  );
+});
+
+test('an answer without rows inside the window has no categories', () => {
+  assert.equal(contextCategories(undefined), null);
+  assert.equal(contextCategories({ totalTokens: 10, maxTokens: 100 }), null);
+  assert.equal(contextCategories({ categories: [] }), null);
+  assert.equal(
+    contextCategories({
+      categories: [
+        { id: 'mcp_tools_deferred', name: 'MCP tools (deferred)', tokens: 5_000, kind: 'deferred' },
+        { id: 'system_tools_deferred', name: 'System tools (deferred)', tokens: 9, isDeferred: true },
+      ],
+    }),
+    null,
+  );
+});
+
+test('the auto-compact point is known only while auto-compact is on', () => {
+  assert.equal(autoCompactAt({ isAutoCompactEnabled: true, autoCompactThreshold: 167_000 }), 167_000);
+  assert.equal(autoCompactAt({ isAutoCompactEnabled: true, autoCompactThreshold: 167_000.4 }), 167_000);
+  assert.equal(autoCompactAt({ isAutoCompactEnabled: false, autoCompactThreshold: 167_000 }), null);
+  assert.equal(autoCompactAt({ isAutoCompactEnabled: true }), null);
+  assert.equal(autoCompactAt({ isAutoCompactEnabled: true, autoCompactThreshold: NaN }), null);
+  assert.equal(autoCompactAt({ isAutoCompactEnabled: true, autoCompactThreshold: 0 }), null);
+  assert.equal(autoCompactAt(undefined), null);
 });
 
 // --- prompt cache --------------------------------------------------------------------------

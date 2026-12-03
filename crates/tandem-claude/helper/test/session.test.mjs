@@ -1251,6 +1251,18 @@ test('without getContextUsage the context comes from the last main response', as
   assert.ok(h.frames.indexOf(context[0]) > finished, 'reported once the window is known');
 });
 
+/** The categories of the mock's context answer as the `usage_context` event carries them. */
+const MOCK_CATEGORIES = [
+  { id: 'system_prompt', name: 'System prompt', tokens: 3_100, kind: 'used' },
+  { id: 'system_tools', name: 'System tools', tokens: 14_200, kind: 'used' },
+  { id: 'mcp_tools', name: 'MCP tools', tokens: 1_300, kind: 'used' },
+  { id: 'memory_files', name: 'Memory files', tokens: 2_400, kind: 'used' },
+  { id: 'skills', name: 'Skills', tokens: 900, kind: 'used' },
+  { id: 'messages', name: 'Messages', tokens: 62_310, kind: 'used' },
+  { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: 33_000, kind: 'buffer' },
+  { id: 'free_space', name: 'Free space', tokens: 82_790, kind: 'free' },
+];
+
 test('the context size is asked for after open and after each turn, the plan usage after open', async () => {
   const h = start({ MOCK_USAGE: 'ok' });
   const { query } = await h.open();
@@ -1262,6 +1274,8 @@ test('the context size is asked for after open and after each turn, the plan usa
     max: 200_000,
     percent: 42.1,
     model: TOOLS_MODEL,
+    categories: MOCK_CATEGORIES,
+    auto_compact_at: 167_000,
   });
   const limits = await h.waitFor(isEvent('limits'));
   assert.deepEqual(limits, {
@@ -1295,6 +1309,9 @@ test('the context size is asked for after open and after each turn, the plan usa
     ],
     'live estimates while the turn runs, then the answer after it',
   );
+  assert.ok(!('categories' in live[0]), 'a live figure has no categories');
+  assert.ok(!('categories' in live[1]), 'a live figure has no categories');
+  assert.deepEqual(live[2].categories, MOCK_CATEGORIES, 'the answer says what fills the window');
   assert.deepEqual(
     query.calls.filter(([name]) => name === 'getContextUsage' || name === 'usage'),
     [
@@ -1304,6 +1321,58 @@ test('the context size is asked for after open and after each turn, the plan usa
     ],
     'the plan usage is not asked for after a turn',
   );
+});
+
+test('a context answer with new categories goes out even when its size is the same', async () => {
+  const h = start({ MOCK_USAGE: 'ok' });
+  const { query } = await h.open();
+  await h.waitFor(isEvent('usage_context'));
+  const tokens = { memory_files: 3_400, messages: 61_310 };
+  const moved = {
+    ...mockSdk.CONTEXT_USAGE,
+    categories: mockSdk.CONTEXT_USAGE.categories.map((row) => ({
+      ...row,
+      tokens: tokens[row.id] ?? row.tokens,
+    })),
+  };
+  let asks = 0;
+  query.query.getContextUsage = async () => {
+    asks += 1;
+    return moved;
+  };
+
+  const first = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: first }));
+  const update = await h.waitFor(
+    (frame) =>
+      isEvent('usage_context')(frame) &&
+      frame.categories?.find(({ id }) => id === 'memory_files')?.tokens === 3_400,
+  );
+  assert.equal(update.used, 84_210);
+
+  const second = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: second }));
+  await settle();
+  assert.equal(asks, 2);
+  assert.equal(eventsNamed(h, 'usage_context').length, 2, 'the same answer again is not sent');
+});
+
+test('a context answer without categories sends the size alone', async () => {
+  const h = start({ MOCK_USAGE: 'ok' });
+  const { query } = await h.open();
+  query.query.getContextUsage = async () => ({
+    ...mockSdk.CONTEXT_USAGE,
+    categories: [],
+    autoCompactThreshold: undefined,
+  });
+  assert.deepEqual(await h.waitFor(isEvent('usage_context')), {
+    type: 'event',
+    event: 'usage_context',
+    used: 84_210,
+    max: 200_000,
+    percent: 42.1,
+    model: TOOLS_MODEL,
+  });
 });
 
 test('the synthetic message of an API error leaves the context and cache alone', async () => {
