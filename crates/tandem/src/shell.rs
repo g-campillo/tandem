@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tandem_claude::Command;
 use tandem_core::sidebar::SidebarProject;
-use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
+use tandem_core::windows::{OpenWindow, Selected, SidebarSide, ViewKind, WindowKind};
 use tandem_core::{Project, Store};
 
 // The Agents view's render helpers and pure logic, in a file of their own beside this one.
@@ -33,6 +33,11 @@ use tandem_core::{Project, Store};
 mod agents_view;
 
 actions!(tandem, [ShowAgents, ShowCode, ToggleView]);
+
+/// The side of the Agents view's sidebar in every window, as Settings → Appearance sets it.
+pub(crate) struct SidebarSideGlobal(pub SidebarSide);
+
+impl Global for SidebarSideGlobal {}
 
 /// The title of the command that switches the view, as the registry lists it.
 const SWITCH_VIEW: &str = "Switch Agents and Code";
@@ -103,6 +108,8 @@ impl Shell {
             cx.observe_global_in::<SharedLook>(window, |this, window, cx| {
                 this.apply_look(window, cx)
             }),
+            // The Agents view moves its sidebar to the side chosen in Settings at once.
+            cx.observe_global_in::<SidebarSideGlobal>(window, |_, _, cx| cx.notify()),
             // With no window in front, shortcuts and menu commands go to the window that was
             // in front last.
             cx.observe_window_activation(window, |_, window, cx| {

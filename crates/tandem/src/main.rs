@@ -81,6 +81,9 @@ fn main() -> Result<()> {
                 let store = store.lock().unwrap();
                 cx.set_global(SharedLook(store.appearance_prefs().unwrap_or_default()));
                 cx.set_global(SharedPanes(store.pane_layout().unwrap_or_default()));
+                cx.set_global(shell::SidebarSideGlobal(
+                    store.sidebar_side().unwrap_or_default(),
+                ));
             }
             cx.set_global(EditorPrefsVersion(0));
             cx.bind_keys([

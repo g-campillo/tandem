@@ -1,7 +1,7 @@
 //! The Agents view: the projects and their conversations in a sidebar, beside the
 //! conversation shown in the middle of the window.
 
-use super::{Shell, view_switch};
+use super::{Shell, SidebarSideGlobal, view_switch};
 use crate::appearance::{
     PANEL_INSET, compact_button, glass_panel, interface_text, navigation_button, palette,
     panel_metadata, path_button, row_height, ui_fonts,
@@ -18,7 +18,7 @@ use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use tandem_core::chat::TaskSummary;
 use tandem_core::sidebar::{SidebarProject, sidebar_groups};
-use tandem_core::windows::ViewKind;
+use tandem_core::windows::{SidebarSide, ViewKind};
 
 /// A project lists at most this many of its conversations until its list is expanded.
 const COLLAPSED_CONVERSATIONS: usize = 8;
@@ -62,6 +62,11 @@ fn dot(activity: ConversationActivity) -> Option<Dot> {
     } else {
         None
     }
+}
+
+/// Whether the sidebar comes before the conversation in the Agents view's row: on the left.
+fn sidebar_first(side: SidebarSide) -> bool {
+    side == SidebarSide::Left
 }
 
 /// The accessible name of a conversation's row: its title and what Claude does there.
@@ -160,8 +165,8 @@ impl Shell {
     }
 
     /// The Agents view: the title bar with the view switch and the selected project's name,
-    /// then the sidebar beside the conversation. With no conversation selected, the middle
-    /// offers to open a folder.
+    /// then the sidebar beside the conversation, on the side the settings give. With no
+    /// conversation selected, the middle offers to open a folder.
     pub(super) fn agents_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let project = self
@@ -192,6 +197,13 @@ impl Shell {
             Some(_) => self.conversation.clone().into_any_element(),
             None => self.empty_state(cx),
         };
+        let middle = glass_panel(cx).flex_1().child(middle).into_any_element();
+        let sidebar = self.sidebar(cx);
+        let panels = if sidebar_first(cx.global::<SidebarSideGlobal>().0) {
+            [sidebar, middle]
+        } else {
+            [middle, sidebar]
+        };
         div()
             .v_flex()
             .size_full()
@@ -208,8 +220,7 @@ impl Shell {
                     .gap(px(PANEL_INSET))
                     .px(px(PANEL_INSET))
                     .pb(px(PANEL_INSET))
-                    .child(self.sidebar(cx))
-                    .child(glass_panel(cx).flex_1().child(middle)),
+                    .children(panels),
             )
             .into_any_element()
     }
@@ -546,9 +557,10 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings GPUI's `test` attribute in place of the standard one.
-    use super::{Dot, dot, row_label, visible_conversations};
+    use super::{Dot, dot, row_label, sidebar_first, visible_conversations};
     use crate::conversations::ConversationActivity;
     use tandem_core::chat::{Phase, TaskSummary};
+    use tandem_core::windows::SidebarSide;
 
     const IDLE: ConversationActivity = ConversationActivity {
         running: false,
@@ -582,6 +594,12 @@ mod tests {
             row_label("Fix the build", BOTH),
             "Fix the build, waiting for you"
         );
+    }
+
+    #[test]
+    fn the_sidebar_comes_first_on_the_left_and_last_on_the_right() {
+        assert!(sidebar_first(SidebarSide::Left));
+        assert!(!sidebar_first(SidebarSide::Right));
     }
 
     #[test]
