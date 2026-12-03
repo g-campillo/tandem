@@ -1,6 +1,7 @@
 //! Opens the windows and routes shortcuts and menu commands to them. GPUI runs only the
 //! newest app-wide listener of an action, so each action has one listener, installed once,
-//! and it picks the target window when the action runs.
+//! and it picks the target window when the action runs. The open windows are saved as they
+//! change, and come back at the next launch.
 //!
 //! The main window shows every project that has no window of its own. A project window
 //! shows one project. A project is in one window at a time.
@@ -30,6 +31,8 @@ pub(crate) struct Windows {
     last_active: Option<AnyWindowHandle>,
     /// The Settings window while it is open.
     settings: Option<AnyWindowHandle>,
+    /// The app quits, so the saved windows stay as they were at Quit while the windows close.
+    quitting: bool,
 }
 
 impl Global for Windows {}
@@ -103,6 +106,67 @@ pub(crate) fn own_window_projects<W>(windows: &[(W, WindowKind)]) -> HashSet<Str
             WindowKind::Main => None,
         })
         .collect()
+}
+
+/// The windows that open at launch. A folder argument opens only a window of its project, in
+/// the Code view, and --no-restore only the main window, with nothing selected. Otherwise the
+/// saved windows come back, the main window first. A project window whose folder is gone
+/// (`exists` says so) does not come back, and a project comes back in one window only. The
+/// main window keeps a conversation whose folder is gone: its sidebar says so. With no
+/// window left (an upgrade or a first launch), the main window opens in the Agents view on
+/// the last project, or with nothing selected.
+pub(crate) fn launch_windows(
+    mut saved: Vec<OpenWindow>,
+    folder: Option<String>,
+    no_restore: bool,
+    last_project: Option<String>,
+    exists: impl Fn(&str) -> bool,
+) -> Vec<OpenWindow> {
+    if let Some(root) = folder {
+        return vec![OpenWindow {
+            kind: WindowKind::Project { root },
+            view: ViewKind::Code,
+            selected: None,
+        }];
+    }
+    let main = |project: Option<String>| OpenWindow {
+        kind: WindowKind::Main,
+        view: ViewKind::Agents,
+        // With no task, the Shell opens the project's initial conversation.
+        selected: project.map(|project| Selected {
+            project,
+            task: String::new(),
+        }),
+    };
+    if no_restore {
+        return vec![main(None)];
+    }
+    // The main window first, as the windows are saved, so it keeps the project it shows.
+    saved.sort_by_key(|window| window.kind != WindowKind::Main);
+    let mut windows: Vec<OpenWindow> = Vec::new();
+    let mut shown = HashSet::new();
+    for window in saved {
+        let (keep, project) = match &window.kind {
+            WindowKind::Main => (
+                !windows.iter().any(|kept| kept.kind == WindowKind::Main),
+                window
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.project.clone()),
+            ),
+            WindowKind::Project { root } => {
+                (exists(root) && !shown.contains(root), Some(root.clone()))
+            }
+        };
+        if keep {
+            shown.extend(project);
+            windows.push(window);
+        }
+    }
+    if windows.is_empty() {
+        windows.push(main(last_project));
+    }
+    windows
 }
 
 /// Keeps the store for the windows that open later, and installs New Window and Open Folder
@@ -296,6 +360,7 @@ fn register(handle: AnyWindowHandle, shell: WeakEntity<Shell>, kind: WindowKind,
     let windows = cx.default_global::<Windows>();
     windows.entries.retain(|(entry, _, _)| *entry != handle);
     windows.entries.push((handle, shell, kind));
+    save_windows(cx);
     redraw_shells(cx);
 }
 
@@ -306,6 +371,7 @@ fn unregister(handle: AnyWindowHandle, cx: &mut App) {
     if windows.last_active == Some(handle) {
         windows.last_active = None;
     }
+    save_windows(cx);
     settings_follow_shells(cx);
     redraw_shells(cx);
 }
@@ -335,6 +401,51 @@ fn redraw_shells(cx: &mut App) {
             let _ = shell.update(cx, |_, cx| cx.notify());
         }
     });
+}
+
+/// Saves the open windows for the next launch (see `save_open_windows`), once the window
+/// that changed is released: a Shell calls it while it is updated, and a Shell cannot be read
+/// then.
+pub(crate) fn save_windows(cx: &mut App) {
+    cx.defer(save_open_windows);
+}
+
+/// Saves the open windows for the next launch now, and saves nothing after: as the app quits,
+/// its windows close one by one, and the saved list stays as it was at Quit.
+pub(crate) fn save_windows_for_quit(cx: &mut App) {
+    save_open_windows(cx);
+    cx.default_global::<Windows>().quitting = true;
+}
+
+/// Saves every Shell window as the next launch restores it: the main window first, then the
+/// project windows in the order they opened. An empty list is not saved, so the last window
+/// that closes comes back at the next launch.
+fn save_open_windows(cx: &mut App) {
+    let Some(windows) = cx.try_global::<Windows>() else {
+        return;
+    };
+    if windows.quitting {
+        return;
+    }
+    let shells: Vec<_> = windows
+        .entries
+        .iter()
+        .filter_map(|(_, shell, _)| shell.upgrade())
+        .collect();
+    let mut open: Vec<OpenWindow> = shells
+        .iter()
+        .map(|shell| shell.read(cx).snapshot())
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    open.sort_by_key(|window| window.kind != WindowKind::Main);
+    if let Some(AppStore(store)) = cx.try_global::<AppStore>()
+        && let Ok(mut store) = store.lock()
+    {
+        // Only the next launch reads it: a failure changes nothing now.
+        let _ = store.save_open_windows(&open);
+    }
 }
 
 /// Records that the window `handle` came to the front.
@@ -504,15 +615,170 @@ pub(crate) fn on_workspace<A: Action>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Placement, Target, action_window, own_window_projects, project_placement, settings_shell,
+        Placement, Target, action_window, launch_windows, own_window_projects, project_placement,
+        settings_shell,
     };
     use std::collections::HashSet;
-    use tandem_core::windows::WindowKind;
+    use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
 
     fn project(root: &str) -> WindowKind {
         WindowKind::Project {
             root: root.to_owned(),
         }
+    }
+
+    fn main_window(view: ViewKind, selected: Option<(&str, &str)>) -> OpenWindow {
+        OpenWindow {
+            kind: WindowKind::Main,
+            view,
+            selected: selected.map(|(project, task)| Selected {
+                project: project.to_owned(),
+                task: task.to_owned(),
+            }),
+        }
+    }
+
+    fn project_window(root: &str, view: ViewKind, task: &str) -> OpenWindow {
+        OpenWindow {
+            kind: project(root),
+            view,
+            selected: Some(Selected {
+                project: root.to_owned(),
+                task: task.to_owned(),
+            }),
+        }
+    }
+
+    /// Every folder exists but `/gone`.
+    fn exists(root: &str) -> bool {
+        root != "/gone"
+    }
+
+    #[test]
+    fn a_folder_argument_opens_only_a_window_of_its_project_in_the_code_view() {
+        let saved = vec![
+            main_window(ViewKind::Agents, Some(("/a", "1"))),
+            project_window("/b", ViewKind::Code, "2"),
+        ];
+        let expected = vec![OpenWindow {
+            kind: project("/folder"),
+            view: ViewKind::Code,
+            selected: None,
+        }];
+        assert_eq!(
+            launch_windows(
+                saved.clone(),
+                Some("/folder".to_owned()),
+                false,
+                Some("/last".to_owned()),
+                exists,
+            ),
+            expected
+        );
+        assert_eq!(
+            launch_windows(saved, Some("/folder".to_owned()), true, None, exists),
+            expected
+        );
+    }
+
+    #[test]
+    fn no_restore_opens_the_main_window_in_the_agents_view_with_nothing_selected() {
+        let saved = vec![
+            main_window(ViewKind::Code, Some(("/a", "1"))),
+            project_window("/b", ViewKind::Code, "2"),
+        ];
+        assert_eq!(
+            launch_windows(saved, None, true, Some("/last".to_owned()), exists),
+            vec![main_window(ViewKind::Agents, None)]
+        );
+    }
+
+    #[test]
+    fn the_saved_windows_come_back_in_their_views_with_their_conversations() {
+        let saved = vec![
+            main_window(ViewKind::Agents, Some(("/a", "1"))),
+            project_window("/b", ViewKind::Code, "2"),
+        ];
+        assert_eq!(
+            launch_windows(saved.clone(), None, false, Some("/last".to_owned()), exists),
+            saved
+        );
+    }
+
+    #[test]
+    fn a_saved_project_window_whose_folder_is_missing_does_not_come_back() {
+        let saved = vec![
+            main_window(ViewKind::Code, Some(("/a", "1"))),
+            project_window("/gone", ViewKind::Code, "2"),
+            project_window("/c", ViewKind::Agents, "3"),
+        ];
+        assert_eq!(
+            launch_windows(saved, None, false, None, exists),
+            vec![
+                main_window(ViewKind::Code, Some(("/a", "1"))),
+                project_window("/c", ViewKind::Agents, "3"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_saved_main_window_keeps_a_conversation_whose_folder_is_missing() {
+        let saved = vec![main_window(ViewKind::Code, Some(("/gone", "1")))];
+        assert_eq!(
+            launch_windows(saved.clone(), None, false, None, exists),
+            saved
+        );
+    }
+
+    #[test]
+    fn only_the_main_window_is_left_when_every_project_window_is_missing() {
+        let saved = vec![project_window("/gone", ViewKind::Code, "2")];
+        assert_eq!(
+            launch_windows(saved, None, false, Some("/last".to_owned()), exists),
+            vec![main_window(ViewKind::Agents, Some(("/last", "")))]
+        );
+    }
+
+    #[test]
+    fn a_project_comes_back_in_one_window_only() {
+        let saved = vec![
+            main_window(ViewKind::Agents, Some(("/a", "1"))),
+            project_window("/b", ViewKind::Code, "2"),
+            project_window("/b", ViewKind::Agents, "3"),
+            main_window(ViewKind::Code, Some(("/c", "4"))),
+        ];
+        assert_eq!(
+            launch_windows(saved, None, false, None, exists),
+            vec![
+                main_window(ViewKind::Agents, Some(("/a", "1"))),
+                project_window("/b", ViewKind::Code, "2"),
+            ]
+        );
+        // The main window shows its project; a window of the same project does not open.
+        let saved = vec![
+            project_window("/a", ViewKind::Code, "2"),
+            main_window(ViewKind::Agents, Some(("/a", "1"))),
+        ];
+        assert_eq!(
+            launch_windows(saved, None, false, None, exists),
+            vec![main_window(ViewKind::Agents, Some(("/a", "1")))]
+        );
+    }
+
+    #[test]
+    fn with_nothing_saved_the_main_window_opens_the_last_project_in_the_agents_view() {
+        assert_eq!(
+            launch_windows(Vec::new(), None, false, Some("/last".to_owned()), exists),
+            vec![main_window(ViewKind::Agents, Some(("/last", "")))]
+        );
+    }
+
+    #[test]
+    fn with_nothing_saved_and_no_last_project_the_main_window_opens_with_nothing_selected() {
+        assert_eq!(
+            launch_windows(Vec::new(), None, false, None, exists),
+            vec![main_window(ViewKind::Agents, None)]
+        );
     }
 
     #[test]

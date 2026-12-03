@@ -264,7 +264,7 @@ impl Shell {
         if self.view == ViewKind::Code {
             self.current_workspace(window, cx);
         }
-        self.save_windows();
+        routing::save_windows(cx);
         self.retarget_settings(window, cx);
         cx.notify();
     }
@@ -272,7 +272,7 @@ impl Shell {
     /// Shows `view`, and remembers it for the next launch.
     pub fn set_view(&mut self, view: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
         self.show_view(view, window, cx);
-        self.save_windows();
+        routing::save_windows(cx);
         self.retarget_settings(window, cx);
         cx.notify();
     }
@@ -330,7 +330,7 @@ impl Shell {
         if self.view == ViewKind::Code {
             self.current_workspace(window, cx);
         }
-        self.save_windows();
+        routing::save_windows(cx);
         self.retarget_settings(window, cx);
         cx.notify();
     }
@@ -659,20 +659,9 @@ impl Shell {
     /// The window as the next launch restores it.
     pub fn snapshot(&self) -> OpenWindow {
         OpenWindow {
-            kind: WindowKind::Main,
+            kind: self.kind.clone(),
             view: self.view,
             selected: self.selected.clone(),
-        }
-    }
-
-    /// Saves the window for the next launch. Only the main window comes back.
-    fn save_windows(&self) {
-        if self.kind != WindowKind::Main {
-            return;
-        }
-        if let Ok(mut store) = self.store.lock() {
-            // Only the next launch reads it: a failure changes nothing now.
-            let _ = store.save_open_windows(&[self.snapshot()]);
         }
     }
 
@@ -997,7 +986,7 @@ mod tests {
             initial_window(&WindowKind::Main, None, None),
             (ViewKind::Agents, None)
         );
-        // A folder argument and --no-restore start the main window this way.
+        // --no-restore starts the main window this way.
         assert_eq!(
             initial_window(
                 &WindowKind::Main,

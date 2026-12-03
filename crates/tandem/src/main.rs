@@ -8,10 +8,9 @@ mod workspace;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tandem_core::Store;
-use tandem_core::windows::{OpenWindow, ViewKind, WindowKind};
+use tandem_core::{Project, Store};
 use workspace::*;
 
 fn main() -> Result<()> {
@@ -52,25 +51,25 @@ fn main() -> Result<()> {
             }
         }
     }
+    // The folder argument opens as a project, by its canonical path.
+    let folder = match project.map(|path| Project::open(&path)).transpose() {
+        Ok(project) => project.map(|project| project.key().to_owned()),
+        Err(error) => {
+            eprintln!("Cannot open project: {error:#}");
+            std::process::exit(1);
+        }
+    };
     let store = Arc::new(Mutex::new(Store::open(&state_dir)?));
-    // The main window as it was at the last quit. Damaged saved windows count as none. A
-    // folder argument or --no-restore starts it with nothing selected; the folder opens
-    // once the window is open.
-    let saved = if project.is_some() || !restore {
-        Some(OpenWindow {
-            kind: WindowKind::Main,
-            view: ViewKind::Agents,
-            selected: None,
-        })
-    } else {
-        store
-            .lock()
-            .unwrap()
-            .open_windows()
-            .unwrap_or_default()
-            .into_iter()
-            .next()
-            .filter(|window| window.kind == WindowKind::Main)
+    // The windows open at the last quit. Damaged saved windows count as none.
+    let windows = {
+        let store = store.lock().unwrap();
+        routing::launch_windows(
+            store.open_windows().unwrap_or_default(),
+            folder,
+            !restore,
+            store.last_project().unwrap_or_default(),
+            |root| Path::new(root).is_dir(),
+        )
     };
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
@@ -189,17 +188,14 @@ fn main() -> Result<()> {
             shell::install_actions(cx);
             commands::install(cx);
             cx.on_action(|_: &Quit, cx| ask_to_quit(cx));
-            let window = routing::open_shell_window(WindowKind::Main, saved, cx)
-                .expect("open Tandem window");
-            if let Some(folder) = project {
-                routing::defer_on_shell(
-                    window,
-                    move |shell, window, cx| {
-                        shell.open_folder(folder, window, cx);
-                        shell.set_view(ViewKind::Code, window, cx);
-                    },
-                    cx,
-                );
+            let mut first = None;
+            for window in windows {
+                let handle = routing::open_shell_window(window.kind.clone(), Some(window), cx)
+                    .expect("open Tandem window");
+                first.get_or_insert(handle);
+            }
+            if let Some(first) = first {
+                let _ = first.update(cx, |_, window, _| window.activate_window());
             }
             cx.activate(true);
         });
@@ -254,8 +250,8 @@ fn ask_to_quit(cx: &mut App) {
     });
 }
 
-/// Saves every window, then quits once every Claude session has shut down. Stops when a
-/// window cannot close now; that window says why.
+/// Saves every window and the list of open windows, then quits once every Claude session has
+/// shut down. Stops when a window cannot close now; that window says why.
 fn quit(cx: &mut App) {
     // Every window flushes, so each one says why it cannot close.
     let mut close = true;
@@ -265,6 +261,7 @@ fn quit(cx: &mut App) {
             .unwrap_or(true);
     }
     if close {
+        routing::save_windows_for_quit(cx);
         shut_down_and_quit(cx);
     }
 }
