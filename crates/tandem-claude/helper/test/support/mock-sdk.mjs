@@ -2,9 +2,10 @@
 // text of each user message. It never starts Claude Code.
 
 /**
- * Every `query` call, in order: `{ options, calls, prompts, closed, query }`, where `prompts`
- * holds the user messages read so far, `closed` is true once the query was closed and
- * `query` is the returned object.
+ * Every `query` call, in order: `{ options, calls, prompts, cancelled, closed, query }`,
+ * where `prompts` holds the user messages read so far, `cancelled` the steered messages an
+ * interrupt dropped, `closed` is true once the query was closed and `query` is the returned
+ * object.
  */
 export const queries = [];
 
@@ -66,6 +67,26 @@ function assistantText(text) {
 }
 
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false };
+
+/** The text of a user message's content: the string, or the last text block's text. */
+function textOf(content) {
+  if (typeof content === 'string') {
+    return content;
+  }
+  const texts = Array.isArray(content) ? content.filter((block) => block?.type === 'text') : [];
+  return texts.at(-1)?.text ?? '';
+}
+
+/**
+ * `item` as Claude Code sends it in answer to `prompt`: a result without uuids of its own
+ * says it consumed the prompt and that nothing is queued after it.
+ */
+function consuming(item, prompt) {
+  if (item?.type !== 'result' || typeof prompt.uuid !== 'string' || item.user_message_uuids) {
+    return item;
+  }
+  return { ...item, user_message_uuids: [prompt.uuid], queued_turn_count: 0 };
+}
 
 /**
  * What the naming query answers by default: a title in quotes with a period, as a model
@@ -313,7 +334,7 @@ function* apiErrorScenario() {
 }
 
 export function query({ prompt, options }) {
-  const record = { options, calls: [], prompts: [], closed: false };
+  const record = { options, calls: [], prompts: [], cancelled: [], closed: false };
   queries.push(record);
   if (options.env?.MOCK_LOG) {
     // Stray library logging, which the helper must keep off stdout.
@@ -330,6 +351,8 @@ export function query({ prompt, options }) {
   // Interrupts are counted so one that arrives before `hold` starts waiting still ends it.
   let interrupts = 0;
   let wakeInterrupt = null;
+  /** Set by an interrupt with cancelQueued until the play loop reads an unsteered prompt. */
+  let cancelQueued = false;
   /** The `live` mode's default replies so far, which number their message ids. */
   let liveReplies = 0;
 
@@ -375,20 +398,19 @@ export function query({ prompt, options }) {
   }
 
   async function* play() {
-    for await (const message of prompt) {
-      record.prompts.push(message);
-      yield {
-        type: 'system',
-        subtype: 'init',
-        apiKeySource: options.env?.MOCK_INIT_KEY ?? 'none',
-        session_id: 's',
-        ...(message.message.content === 'tools' ? { model: TOOLS_MODEL } : {}),
-      };
-      // Only the naming query sets persistSession to false.
-      if (options.persistSession === false) {
-        yield* naming(message.message.content);
-        continue;
+    const input = prompt[Symbol.asyncIterator]();
+
+    /** The next prompt for the running scenario, as Claude Code reads a steered message. */
+    async function take() {
+      const { value, done } = await input.next();
+      if (!done) {
+        record.prompts.push(value);
       }
+      return value;
+    }
+
+    /** What Claude Code answers to the prompt `message`. */
+    async function* reply(message) {
       switch (message.message.content) {
         case 'tools':
           yield* toolsScenario(options.cwd);
@@ -482,6 +504,44 @@ export function query({ prompt, options }) {
           };
           yield { type: 'result', subtype: 'success', is_error: true };
           break;
+        case 'steer_fold': {
+          // Claude Code folds the steered message into the running turn.
+          const next = await take();
+          yield assistantText(`folded ${textOf(next.message.content)}`);
+          yield { ...SUCCESS, user_message_uuids: [message.uuid, next.uuid], queued_turn_count: 0 };
+          break;
+        }
+        case 'steer_late': {
+          // The steered message comes after the turn's result, as a turn of its own.
+          yield assistantText('first');
+          const next = await take();
+          yield { ...SUCCESS, user_message_uuids: [message.uuid], queued_turn_count: 1 };
+          yield assistantText(`then ${textOf(next.message.content)}`);
+          yield { ...SUCCESS, user_message_uuids: [next.uuid], queued_turn_count: 0 };
+          break;
+        }
+        case 'steer_between':
+          // A result says a steered message is queued; an interrupt then drops it unanswered.
+          await take();
+          yield { ...SUCCESS, user_message_uuids: [message.uuid], queued_turn_count: 1 };
+          await interrupted();
+          break;
+        case 'steer_then_hold': {
+          // Claude Code goes on with the steered message and works on it until interrupted.
+          const next = await take();
+          yield { ...SUCCESS, user_message_uuids: [message.uuid], queued_turn_count: 1 };
+          yield assistantText(`then ${textOf(next.message.content)}`);
+          await interrupted();
+          yield {
+            type: 'result',
+            subtype: 'error_during_execution',
+            is_error: true,
+            errors: ['interrupted'],
+            user_message_uuids: [next.uuid],
+            queued_turn_count: 0,
+          };
+          break;
+        }
         default:
           if (options.env?.MOCK_USAGE === 'live') {
             liveReplies += 1;
@@ -497,6 +557,35 @@ export function query({ prompt, options }) {
             yield SUCCESS;
           }
           break;
+      }
+    }
+
+    for (;;) {
+      const { value: message, done } = await input.next();
+      if (done) {
+        return;
+      }
+      if (cancelQueued && message.priority === 'next') {
+        // Claude Code drops the steered messages an interrupt with cancelQueued cancelled.
+        record.cancelled.push(message);
+        continue;
+      }
+      cancelQueued = false;
+      record.prompts.push(message);
+      yield {
+        type: 'system',
+        subtype: 'init',
+        apiKeySource: options.env?.MOCK_INIT_KEY ?? 'none',
+        session_id: 's',
+        ...(message.message.content === 'tools' ? { model: TOOLS_MODEL } : {}),
+      };
+      // Only the naming query sets persistSession to false.
+      if (options.persistSession === false) {
+        yield* naming(message.message.content);
+        continue;
+      }
+      for await (const item of reply(message)) {
+        yield consuming(item, message);
       }
     }
   }
@@ -570,8 +659,11 @@ export function query({ prompt, options }) {
         claude_code_version: '2.1.325',
       });
     },
-    interrupt() {
-      record.calls.push(['interrupt', undefined]);
+    interrupt(opts) {
+      record.calls.push(['interrupt', opts]);
+      if (opts?.cancelQueued) {
+        cancelQueued = true;
+      }
       interrupts += 1;
       const wake = wakeInterrupt;
       wakeInterrupt = null;

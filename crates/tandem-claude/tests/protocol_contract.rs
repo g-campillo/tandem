@@ -83,6 +83,35 @@ fn the_fixture_asks_for_fresh_usage() {
 }
 
 #[test]
+fn a_steer_without_a_running_turn_is_refused_with_no_turn() {
+    assert!(
+        frames("to_helper")
+            .iter()
+            .any(|frame| frame["type"] == "steer"),
+        "the fixture sends steer"
+    );
+    let error = frames("from_helper")
+        .iter()
+        .find_map(
+            |frame| match protocol::decode(&serde_json::to_vec(frame).unwrap()).unwrap() {
+                Incoming::Reply {
+                    id: 13,
+                    ok: false,
+                    error,
+                    ..
+                } => error,
+                _ => None,
+            },
+        )
+        .expect("the steer reply carries an error");
+    assert_eq!(error.code, "no_turn");
+    assert_eq!(
+        error.message,
+        "Claude is not working on a turn that can take a message."
+    );
+}
+
+#[test]
 fn helper_frames_carry_the_expected_values() {
     let decoded: Vec<Incoming> = frames("from_helper")
         .iter()

@@ -1,6 +1,7 @@
 // One long-lived Claude Agent SDK session per task. Turns are pushed into a streaming input
 // queue so the same session serves discuss, guided, check, takeover and agent turns.
 
+import { randomUUID } from 'node:crypto';
 import { checkAccount, checkInit } from './auth.mjs';
 import { activityFor, toolDetail, toolOutput } from './activity.mjs';
 import { scrubEnv } from './env.mjs';
@@ -79,6 +80,35 @@ export function commandList(commands) {
         ? command.aliases.filter((alias) => typeof alias === 'string')
         : [],
     }));
+}
+
+/** The uuids of the user messages a result says its turn consumed, or null when it does not say. */
+export function consumedUuids(message) {
+  if (Array.isArray(message?.user_message_uuids)) {
+    return message.user_message_uuids.filter((uuid) => typeof uuid === 'string');
+  }
+  return typeof message?.user_message_uuid === 'string' ? [message.user_message_uuid] : null;
+}
+
+/**
+ * Whether Claude Code goes on after `message` with a steered message it has not consumed
+ * yet (`waiting`). Without uuids, `queued_turn_count` tells; without either, it does not.
+ */
+export function turnContinues(message, waiting, consumed) {
+  if (waiting.size === 0) {
+    return false;
+  }
+  if (consumed !== null) {
+    return true;
+  }
+  return typeof message?.queued_turn_count === 'number' && message.queued_turn_count > 0;
+}
+
+/** The notice for steered messages Claude never read because the user stopped the turn. */
+export function unreadNotice(count) {
+  return count === 1
+    ? 'Claude stopped before reading your last message.'
+    : `Claude stopped before reading your last ${count} messages.`;
 }
 
 /**
@@ -621,6 +651,10 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     if (!current) {
       return;
     }
+    const consumed = consumedUuids(message);
+    for (const uuid of consumed ?? []) {
+      current.waiting.delete(uuid);
+    }
     let status = 'completed';
     if (current.interrupting) {
       status = 'interrupted';
@@ -637,12 +671,36 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
         error = message.subtype ?? 'error';
       }
     }
+    if (
+      current.steered > 0 &&
+      !current.interrupting &&
+      turnContinues(message, current.waiting, consumed)
+    ) {
+      // Claude Code goes on with a steered message: the turn is not over yet.
+      assistantError = null;
+      current.between = true;
+      refreshContext().catch(() => {});
+      return;
+    }
+    const unread =
+      current.interrupting && current.steered > 0 && consumed !== null ? current.waiting.size : 0;
     finishTurn(status, error);
+    if (unread > 0) {
+      emit({ event: 'notice', text: unreadNotice(unread) });
+    }
     // The plan's limits come from the timed fetches, not after each turn.
     refreshContext().catch(() => {});
   }
 
   function onMessage(message) {
+    if (
+      current &&
+      (message?.type === 'assistant' || message?.type === 'stream_event') &&
+      message.parent_tool_use_id === null
+    ) {
+      // Claude answers again, so the turn is no longer between two results.
+      current.between = false;
+    }
     switch (message?.type) {
       case 'system':
         onSystem(message);
@@ -750,6 +808,43 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     }
   }
 
+  /** Throws `no_turn` unless Claude Code runs a turn that Tandem has not asked to stop. */
+  function assertTurnTakesSteer() {
+    if (!current || !current.queued || current.interrupting) {
+      throw codedError('no_turn', 'Claude is not working on a turn that can take a message.');
+    }
+  }
+
+  function assertCanSteer(frame) {
+    if (refused) {
+      throw codedError('auth_refused', 'Claude Code is not using your Claude subscription.');
+    }
+    if (closed || !ready) {
+      throw codedError('no_session', 'The Claude session is not open.');
+    }
+    assertTurnTakesSteer();
+    // Files may be sent alone, as in a turn.
+    const attached = Array.isArray(frame.attachments) && frame.attachments.length > 0;
+    if (typeof frame.text !== 'string' || (frame.text === '' && !attached)) {
+      throw codedError('bad_request', 'A message needs a non-empty text or an attached file.');
+    }
+  }
+
+  /** Gives the running turn another user message, which Claude reads at its next step. */
+  function steer(content) {
+    assertTurnTakesSteer();
+    const uuid = randomUUID();
+    current.waiting.add(uuid);
+    current.steered += 1;
+    queue.push({
+      type: 'user',
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+      priority: 'next',
+      uuid,
+    });
+  }
+
   async function apply(what, key, value, change) {
     if (applied[key] === value) {
       return;
@@ -793,7 +888,20 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     effort,
     permission_mode: wanted = 'ask',
   }) {
-    const turn = { id, policy, mode: wanted, interrupting: false, queued: false };
+    const uuid = randomUUID();
+    const turn = {
+      id,
+      policy,
+      mode: wanted,
+      interrupting: false,
+      queued: false,
+      /** The uuids of the turn's user messages Claude Code has not consumed yet. */
+      waiting: new Set([uuid]),
+      /** How many steered messages the turn was given. */
+      steered: 0,
+      /** True after a result when Claude Code goes on with a steered message. */
+      between: false,
+    };
     current = turn;
     const wantedModel = model ?? 'default';
     const wantedEffort = effort ?? null;
@@ -820,6 +928,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       type: 'user',
       message: { role: 'user', content: content ?? text },
       parent_tool_use_id: null,
+      uuid,
     });
     turn.queued = true;
   }
@@ -833,10 +942,21 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       // Nothing is running in Claude Code yet; runTurn sees the flag and finishes the turn.
       return;
     }
+    const turn = current;
+    const between = turn.between;
     try {
-      await q.interrupt();
+      // Steered messages Claude has not read yet are dropped with the turn.
+      await q.interrupt(turn.steered > 0 ? { cancelQueued: true } : undefined);
     } catch {
       // The turn ends on its own; a failed interrupt changes nothing Tandem can act on.
+    }
+    if (between && current === turn) {
+      // Claude Code is idle with nothing left to answer, so no result ends the turn.
+      const unread = turn.waiting.size;
+      finishTurn('interrupted', null);
+      if (unread > 0) {
+        emit({ event: 'notice', text: unreadNotice(unread) });
+      }
     }
   }
 
@@ -848,6 +968,8 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     open: openSession,
     assertCanStart,
     runTurn,
+    assertCanSteer,
+    steer,
     interrupt,
     close,
     /** Fetches the plan's limits now unless one started under 10 s ago; never awaited. */

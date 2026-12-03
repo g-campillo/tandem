@@ -133,6 +133,21 @@ export function createHelper({
           await current.runTurn({ ...frame, content: userContent(frame.text, blocks) });
           return;
         }
+        case 'steer': {
+          const current = session;
+          if (!current) {
+            throw codedError('no_session', 'No Claude session is open.');
+          }
+          current.assertCanSteer(frame);
+          const blocks = await readAttachments(frame.attachments);
+          // The session may have closed while the files were read; steer checks the turn.
+          if (session !== current) {
+            throw codedError('no_session', 'No Claude session is open.');
+          }
+          current.steer(userContent(frame.text, blocks));
+          reply({});
+          return;
+        }
         case 'name_task': {
           checkNameFrame(frame);
           // Not tied to the session: a separate one-shot query that sends no events.

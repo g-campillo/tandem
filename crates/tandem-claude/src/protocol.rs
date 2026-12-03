@@ -37,6 +37,15 @@ pub struct Turn {
     pub attachments: Vec<String>,
 }
 
+/// A message for the running turn: Claude reads it at its next step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Steer {
+    pub text: String,
+    /// Absolute paths of the files attached to the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
 /// Which tool permissions the helper applies during a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +74,13 @@ pub enum Outgoing {
         id: u64,
         #[serde(flatten)]
         turn: Turn,
+    },
+    /// Gives the running turn another user message; the error code `no_turn` means no turn
+    /// can take it.
+    Steer {
+        id: u64,
+        #[serde(flatten)]
+        steer: Steer,
     },
     Interrupt {
         id: u64,
@@ -124,8 +140,8 @@ pub enum Incoming {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct WireError {
-    /// One of `bad_request`, `no_session`, `busy`, `auth_refused`, `resume_failed`,
-    /// `spawn_failed`, `timeout`, `attachment`, `internal`.
+    /// One of `bad_request`, `no_session`, `busy`, `no_turn`, `auth_refused`,
+    /// `resume_failed`, `spawn_failed`, `timeout`, `attachment`, `internal`.
     pub code: String,
     pub message: String,
 }
@@ -584,6 +600,24 @@ mod tests {
             json!(["/tmp/a.txt", "/tmp/shot.png"]),
             "{line}"
         );
+    }
+
+    #[test]
+    fn a_steer_without_attachments_has_only_its_text() {
+        let frame = Outgoing::Steer {
+            id: 1,
+            steer: Steer {
+                text: "x".into(),
+                attachments: Vec::new(),
+            },
+        };
+        let line = encode(&frame).unwrap();
+        assert_eq!(
+            line,
+            b"{\"v\":1,\"type\":\"steer\",\"id\":1,\"text\":\"x\"}\n"
+        );
+        let decoded: Outgoing = serde_json::from_slice(&line[..line.len() - 1]).unwrap();
+        assert_eq!(decoded, frame);
     }
 
     #[test]
