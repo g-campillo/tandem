@@ -1,6 +1,6 @@
 # Tandem
 
-Tandem is a code editor written in Rust with a Claude chat beside the code. The chat walks you through a feature from discussion to plan to build. Or let Claude do the work: each conversation says who builds, you or Claude. You can write the code yourself, with Claude's guidance at the help level you choose, or hand one step, or the rest of the plan, to Claude and then keep or undo each file it changed.
+Tandem is a code editor written in Rust with a Claude chat. It has two views: the **Agents view** shows your projects and their conversations beside the chat, and the **Code view** shows the editor with the same chat beside the code. The chat walks you through a feature from discussion to plan to build. Or let Claude do the work: each conversation says who builds, you or Claude. You can write the code yourself, with Claude's guidance at the help level you choose, or hand one step, or the rest of the plan, to Claude and then keep or undo each file it changed.
 
 Claude runs through Claude Code on your own Claude subscription. Tandem never asks for or uses an API key.
 
@@ -23,6 +23,21 @@ Install the Claude helper's packages once (and again whenever `crates/tandem-cla
 `~/.cargo/bin/cargo run -p tandem -- --runtime-status` prints which helper and which Node.js Tandem would use, without opening a window.
 
 Tandem keeps its state (open tabs, drafts, chat tasks) in `~/Library/Application Support/Tandem/workspace`, the same folder an installed release uses. This build upgrades that database to schema 6, which older releases cannot open. Add `--state-dir /some/folder` to keep a separate development profile.
+
+## Agents view
+
+Tandem opens in the Agents view. Your projects are on the left, each with its conversations, newest first. The selected conversation is in the middle.
+
+- **Open Folder…** (the folder icon above the projects, or ⌘O) opens a project and shows its conversation. The **+** that shows when you point at a project starts a new conversation in that project.
+- A new conversation asks who builds: **Claude builds** or **I build**. Your last choice is selected.
+- A project lists its newest eight conversations. **Show all** lists the others, and **Show fewer** hides them again.
+- A dot after a conversation shows that Claude works in it (accent colour) or waits for you, for example on a permission card (warning colour).
+- The **Agents | Code** switch in the title bar, or ⌘E, shows the Code view: the editor for the selected conversation's project, with the same conversation in the chat pane. ⌘E again shows the Agents view.
+- **Open file** on a step card switches to the Code view and opens the file.
+- A project whose folder is gone shows `Folder not found`. Its conversations still show, and its Code view says `Folder not found: <path>`.
+- The sidebar is on the left. Settings → **Appearance** → **Layout** → **Agents sidebar** puts it on the right.
+
+A folder argument, as in `cargo run` above, opens that project in the Code view. At the next start, Tandem shows the view and the conversation that it showed at quit.
 
 ## How a task works
 

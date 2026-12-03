@@ -268,7 +268,7 @@ If Claude Code can no longer find the session, Tandem starts a new one and opens
 ## Architecture
 
 ```
-crates/tandem (GPUI app)      chat panel, step card, Settings
+crates/tandem (GPUI app)      Shell (Agents | Code), ConversationView, Conversations registry, Settings
    │  Command ▲ Signal (state snapshot changed, questions about open buffers)
    ▼         │
 crates/tandem-claude          Companion controller on its own thread
@@ -280,6 +280,10 @@ crates/tandem-claude/helper   Node helper (plain JavaScript ES modules, no build
    ▼
 Claude Code 2.1.334 (bundled with the SDK) → your Claude subscription
 ```
+
+**The window.** Each window has one `Shell`, which shows the Agents view or the Code view, and one `ConversationView`, the chat that both views show. The Code view is the project's `Workspace`, the editor, which the Shell makes the first time that it shows the project's Code view.
+
+**The Conversations registry** (`crates/tandem/src/conversations.rs`) is shared by every window. It runs one `Companion`, and so one helper and one Claude session, for each conversation that a view shows or in which Claude works, so conversations run at the same time. The project's `Workspace`, when it exists, is the host that answers the questions of the project's conversations about open buffers. Without a `Workspace`, Claude reads the files on disk. A conversation that no view shows and that is idle for 60 seconds closes its helper. When a view shows it again, it resumes its session.
 
 **The helper** (`crates/tandem-claude/helper`) wraps the Claude Agent SDK. It keeps one long-lived SDK session per task in streaming-input mode, so the same session serves discuss, guided, check, takeover and agent turns. A `PreToolUse` hook applies the tables above on every tool call, for the turn's policy and permission mode. Claude Code obeys a hook's refusal in every permission mode, so an edit outside the project is refused in Bypass too. Before each turn the helper sets Claude Code's permission mode: `default` (`acceptEdits` for a takeover and an agent turn) in Ask, `auto` in Auto and `bypassPermissions` in Bypass; a session is started with `allowDangerouslySkipPermissions` only when it is opened in Bypass. The SDK's `canUseTool` callback forwards what still needs approval to Tandem as a permission request, and in Bypass allows it instead. Tandem's own tools are an in-process MCP server named `tandem`:
 
