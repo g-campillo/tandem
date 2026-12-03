@@ -102,6 +102,12 @@ fn helper_frames_carry_the_expected_values() {
     assert_eq!(session.account.provider.as_deref(), Some("firstParty"));
     assert_eq!(session.models[1].name, "Haiku");
     assert!(session.models[1].efforts.is_empty());
+    assert_eq!(session.commands[0].name, "compact");
+    assert_eq!(
+        session.commands[0].argument_hint,
+        "<optional custom summarization instructions>"
+    );
+    assert_eq!(session.commands[1].aliases, ["pr-review"]);
     let name = decoded
         .iter()
         .find_map(|frame| match frame {

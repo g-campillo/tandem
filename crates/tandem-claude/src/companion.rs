@@ -724,12 +724,14 @@ impl Controller {
             self.save_prefs(&prefs);
         }
         let models = session.models;
+        let commands = session.commands;
         self.update(|state| {
             state.connection = Connection::Ready {
                 subscription,
                 claude_code,
             };
             state.models = models;
+            state.commands = commands;
             state.prefs = prefs;
             if stale {
                 state.banner = Some(STALE_MODEL.into());
@@ -1042,6 +1044,7 @@ impl Controller {
                     self.update(|chat| chat.usage.model = model);
                 }
             }
+            Event::Commands { commands } => self.update(|state| state.commands = commands),
             Event::Notice { text } => self.append_item(ItemKind::Notice { text }),
             Event::AuthRefused { detail, .. } => {
                 let turn = self.snapshot().turn.clone();

@@ -26,6 +26,20 @@ const MODELS = [
   { value: 'haiku', displayName: 'Haiku', description: 'h' },
 ];
 
+const COMMANDS = [
+  {
+    name: 'compact',
+    description: 'Free up context by summarizing the conversation so far',
+    argumentHint: '<optional custom summarization instructions>',
+  },
+  {
+    name: 'review',
+    description: 'Review a pull request',
+    argumentHint: '',
+    aliases: ['pr-review'],
+  },
+];
+
 const SUBSCRIBER = {
   email: 'user@example.test',
   subscriptionType: 'Claude Ultra',
@@ -450,6 +464,15 @@ export function query({ prompt, options }) {
             errors: ['interrupted'],
           };
           break;
+        case 'commands':
+          yield {
+            type: 'system',
+            subtype: 'commands_changed',
+            commands: [{ name: 'deploy', description: 'Deploy', argumentHint: '<env>' }],
+          };
+          yield assistantText('ok');
+          yield SUCCESS;
+          break;
         case 'limit':
           yield {
             type: 'assistant',
@@ -543,6 +566,7 @@ export function query({ prompt, options }) {
       return Promise.resolve({
         account: accountFor(options.env),
         models: MODELS.map((model) => ({ ...model })),
+        commands: COMMANDS.map((command) => ({ ...command })),
         claude_code_version: '2.1.325',
       });
     },

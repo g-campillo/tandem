@@ -2,7 +2,7 @@
 
 use crate::gate::TurnGate;
 use crate::install::Launch;
-use crate::protocol::{ModelChoice, ProgressState, WireLimit};
+use crate::protocol::{ModelChoice, ProgressState, SlashCommand, WireLimit};
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -205,6 +205,8 @@ pub struct ChatState {
     pub connection: Connection,
     pub install: Option<InstallInfo>,
     pub models: Vec<ModelChoice>,
+    /// The slash commands Claude Code offers, from the open session.
+    pub commands: Vec<SlashCommand>,
     pub prefs: ChatPrefs,
     pub tasks: Vec<TaskSummary>,
     pub task: Option<ChatTask>,
@@ -239,6 +241,7 @@ impl ChatState {
             connection: Connection::Starting,
             install: None,
             models: Vec::new(),
+            commands: Vec::new(),
             prefs: ChatPrefs::default(),
             tasks: Vec::new(),
             task: None,

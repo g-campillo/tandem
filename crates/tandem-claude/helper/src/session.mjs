@@ -67,6 +67,20 @@ function messageOf(error) {
   return String(error?.message ?? error);
 }
 
+/** Claude Code's slash commands as Tandem takes them; entries without a name are dropped. */
+export function commandList(commands) {
+  return (Array.isArray(commands) ? commands : [])
+    .filter((command) => typeof command?.name === 'string' && command.name !== '')
+    .map((command) => ({
+      name: command.name,
+      description: typeof command.description === 'string' ? command.description : '',
+      argument_hint: typeof command.argumentHint === 'string' ? command.argumentHint : '',
+      aliases: Array.isArray(command.aliases)
+        ? command.aliases.filter((alias) => typeof alias === 'string')
+        : [],
+    }));
+}
+
 /**
  * The SDK's prompt: yields pushed user messages, waits while empty, and returns only after
  * `end()`. Keeping it open keeps the session alive between turns.
@@ -504,6 +518,9 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
         requestedAt = Date.now();
         reportProgress('working');
       }
+    } else if (message.subtype === 'commands_changed') {
+      // The SDK documents that clients replace their list with this one.
+      emit({ event: 'commands', commands: commandList(message.commands) });
     }
   }
 
@@ -706,6 +723,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
         description: model.description ?? '',
         efforts: model.supportedEffortLevels ?? [],
       })),
+      commands: commandList(init?.commands),
     };
   }
 

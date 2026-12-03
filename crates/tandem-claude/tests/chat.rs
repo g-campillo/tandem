@@ -550,6 +550,36 @@ fn refresh_usage_sends_nothing_without_a_ready_session() {
 }
 
 #[test]
+fn the_slash_commands_come_from_the_open_session_and_a_change_replaces_them() {
+    let mut session = session_data();
+    session["commands"] = json!([{"name": "compact"}]);
+    let harness = Harness::started(
+        &[
+            hello(),
+            vec![expect(json!({"type": "open_session"})), reply_ok(session)],
+            turn_ok(),
+            vec![
+                event(json!({"event": "commands", "commands": [{"name": "deploy"}]})),
+                assistant("ok"),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    let names = |state: &ChatState| -> Vec<String> {
+        state
+            .commands
+            .iter()
+            .map(|command| command.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&harness.wait_ready()), ["compact"]);
+    harness.send(Command::Send("hi".into()));
+    assert_eq!(names(&finished_with(&harness, "ok")), ["deploy"]);
+    harness.finish();
+}
+
+#[test]
 fn a_long_first_line_is_cut_for_the_title() {
     let harness = Harness::started(
         &[

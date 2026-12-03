@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as mockSdk from './support/mock-sdk.mjs';
 import { createHelper } from '../src/host.mjs';
+import { commandList } from '../src/session.mjs';
 import { GUIDED_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE } from '../src/policy.mjs';
 
 const { queries, TOOLS_MODEL } = mockSdk;
@@ -218,7 +219,7 @@ test('model default passes no model; a named model and effort pass through', asy
   assert.equal(named.query.options.effort, 'low');
 });
 
-test('the open_session reply describes the account and models', async () => {
+test('the open_session reply describes the account, models and slash commands', async () => {
   const { reply } = await start().open();
   assert.deepEqual(reply, {
     type: 'reply',
@@ -237,8 +238,30 @@ test('the open_session reply describes the account and models', async () => {
         },
         { value: 'haiku', name: 'Haiku', description: 'h', efforts: [] },
       ],
+      commands: [
+        {
+          name: 'compact',
+          description: 'Free up context by summarizing the conversation so far',
+          argument_hint: '<optional custom summarization instructions>',
+          aliases: [],
+        },
+        {
+          name: 'review',
+          description: 'Review a pull request',
+          argument_hint: '',
+          aliases: ['pr-review'],
+        },
+      ],
     },
   });
+});
+
+test('commandList drops entries without a name and fills what is missing', () => {
+  assert.deepEqual(commandList([{ name: '' }, null, { name: 'x', aliases: [1, 'y'] }]), [
+    { name: 'x', description: '', argument_hint: '', aliases: ['y'] },
+  ]);
+  assert.deepEqual(commandList(undefined), []);
+  assert.deepEqual(commandList('compact'), []);
 });
 
 test('open_session without a project folder or session id is a bad request', async () => {
@@ -963,6 +986,22 @@ test('the plan scenario produces its events in order after the turn reply', asyn
     { type: 'event', event: 'assistant_text', text: 'Here is the plan.' },
     { type: 'event', event: 'turn_finished', turn: id, status: 'completed', error: null },
   ]);
+});
+
+test('a change to the slash commands becomes a commands event before the turn finishes', async () => {
+  const h = start();
+  await h.open();
+  const from = h.frames.length;
+  const id = h.turn('commands');
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  const frames = h.frames.slice(from);
+  const commands = frames.findIndex(isEvent('commands'));
+  assert.deepEqual(frames[commands], {
+    type: 'event',
+    event: 'commands',
+    commands: [{ name: 'deploy', description: 'Deploy', argument_hint: '<env>', aliases: [] }],
+  });
+  assert.ok(commands < frames.findIndex(isEvent('turn_finished', { turn: id })));
 });
 
 test('a rate-limited turn finishes with the friendly text', async () => {
