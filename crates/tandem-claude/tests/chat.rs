@@ -303,10 +303,15 @@ fn usage_events_fill_the_usage_and_a_new_task_forgets_the_session_part() {
             preamble(),
             vec![
                 event(json!({"event": "session_info", "model": "claude-opus-5-5"})),
-                event(
-                    json!({"event": "usage_context", "used": 84210, "max": 200000,
-                    "percent": 42.1, "model": "claude-opus-5-5"}),
-                ),
+                event(json!({"event": "usage_context", "used": 84210, "max": 200000,
+                    "percent": 42.1, "model": "claude-opus-5-5",
+                    "categories": [
+                        {"id": "system_prompt", "name": "System prompt", "tokens": 3100, "kind": "used"},
+                        {"id": "messages", "name": "Messages", "tokens": 81110, "kind": "used"},
+                        {"id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": 900, "kind": "deferred"},
+                        {"id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000, "kind": "buffer"},
+                        {"id": "free_space", "name": "Free space", "tokens": 82790, "kind": "free"}],
+                    "auto_compact_at": 167000})),
                 event(
                     json!({"event": "limits", "five_hour": {"pct": 37, "resets_at": 1000},
                     "seven_day": null, "scoped": [{"name": "Fable", "pct": 64, "resets_at": 2000}],
@@ -339,6 +344,45 @@ fn usage_events_fill_the_usage_and_a_new_task_forgets_the_session_part() {
     });
     assert_eq!(opened.usage.model.as_deref(), Some("claude-opus-5-5"));
     assert_eq!(opened.usage.cache, None);
+    let category = |id: &str, name: &str, tokens: u64, kind: tandem_claude::ContextCategoryKind| {
+        tandem_claude::ContextCategory {
+            id: Some(id.into()),
+            name: name.into(),
+            tokens,
+            kind,
+        }
+    };
+    let categories = Some(tandem_claude::ContextCategories {
+        max: 200_000,
+        rows: vec![
+            category(
+                "system_prompt",
+                "System prompt",
+                3100,
+                tandem_claude::ContextCategoryKind::Used,
+            ),
+            category(
+                "messages",
+                "Messages",
+                81_110,
+                tandem_claude::ContextCategoryKind::Used,
+            ),
+            category(
+                "autocompact_buffer",
+                "Autocompact buffer",
+                33_000,
+                tandem_claude::ContextCategoryKind::Buffer,
+            ),
+            category(
+                "free_space",
+                "Free space",
+                82_790,
+                tandem_claude::ContextCategoryKind::Free,
+            ),
+        ],
+        auto_compact_at: Some(167_000),
+    });
+    assert_eq!(opened.usage.context_categories, categories);
 
     harness.send(Command::Send("hi".into()));
     let state = finished_with(&harness, "ok");
@@ -351,6 +395,10 @@ fn usage_events_fill_the_usage_and_a_new_task_forgets_the_session_part() {
             percent: 45.0
         }),
         "an incomplete context event changes nothing"
+    );
+    assert_eq!(
+        usage.context_categories, categories,
+        "a figure without categories keeps the last ones"
     );
     assert_eq!(
         usage.cache,
@@ -372,6 +420,7 @@ fn usage_events_fill_the_usage_and_a_new_task_forgets_the_session_part() {
         state.task.as_ref().is_some_and(|task| task.id != first.id)
     });
     assert_eq!(state.usage.context, None);
+    assert_eq!(state.usage.context_categories, None);
     assert_eq!(state.usage.cache, None);
     assert_eq!(state.usage.five_hour, Some(window(37.0, Some(1000))));
     assert_eq!(state.usage.scoped.len(), 1, "plan limits are the account's");

@@ -187,6 +187,8 @@ fn tool_calls_progress_and_usage_carry_the_expected_values() {
         max: Some(200_000),
         percent: Some(2.7),
         model: Some("claude-opus-5-5".into()),
+        categories: None,
+        auto_compact_at: None,
     }));
     assert!(events.contains(&Event::SessionInfo {
         model: Some("claude-opus-5-5".into()),

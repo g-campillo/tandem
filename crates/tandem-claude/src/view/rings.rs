@@ -382,6 +382,7 @@ mod tests {
         let in_a_day = Some(at(13, 26, 0) + 86_400_000);
         let usage = UsageState {
             context: context(1000, 200_000, 0.5),
+            context_categories: None,
             model: None,
             cache: Some(CacheState {
                 at_ms: now(),
