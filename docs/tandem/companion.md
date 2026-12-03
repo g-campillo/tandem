@@ -325,7 +325,8 @@ The reference conversation in `crates/tandem-claude/helper/test/fixtures/contrac
 
 ## Known limits
 
-- One window. Each conversation runs one turn at a time; a takeover needs the project's other conversations to be idle.
+- Several windows in one Tandem process; a second Tandem cannot open the same state folder. Each conversation runs one turn at a time; a takeover needs the project's other conversations to be idle.
+- Window sizes and positions are not restored: a window that comes back at launch opens at its default size in the middle of the screen.
 - A takeover's changes card can list files that a conversation where Claude builds changed during the takeover.
 - Each open conversation runs its own helper and asks for the plan's usage every minute.
 - The plan is fixed once Build starts; a different plan needs a new task.

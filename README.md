@@ -37,7 +37,15 @@ Tandem opens in the Agents view. Your projects are on the left, each with its co
 - A project whose folder is gone shows `Folder not found`. Its conversations still show, and its Code view says `Folder not found: <path>`.
 - The sidebar is on the left. Settings → **Appearance** → **Layout** → **Agents sidebar** puts it on the right.
 
-A folder argument, as in `cargo run` above, opens that project in the Code view. At the next start, Tandem shows the view and the conversation that it showed at quit.
+The main window shows every project. A project can also have a window of its own, which shows only that project:
+
+- **Open in New Window**, the icon that shows when you point at a project in the main window, opens that project in a window of its own.
+- **File → Open Folder in New Window…** (⌥⌘O) asks for a folder and opens it in a window of its own.
+- A folder argument, as in `cargo run` above or `tandem FOLDER`, opens that project in a window of its own, in the Code view.
+
+A project is in one window at a time. In the main window, a project that has a window of its own shows a window icon after its name, and a click on it brings that window to the front. When that window closes, the mark goes away and the main window shows the project's conversations again. **File → New Window** (⇧⌘N) brings the main window to the front, or opens it when it is closed. Each window has its own view and its own conversation, and ⌘E switches the view of the window in front.
+
+When Tandem starts again, it reopens the windows that were open at quit, each in its view and with its conversation. A start with a folder argument opens only that project's window.
 
 ## How a task works
 
@@ -129,6 +137,7 @@ Building, verifying, installing and rolling back a local release are described i
 
 - UTF-8 text files up to 2 MiB, and at most 32 open tabs.
 - One Claude turn at a time in each conversation. A takeover waits while another conversation of the project runs.
+- A folder given to `tandem` while Tandem runs is refused, because one Tandem runs at a time.
 - The plan is fixed once Build starts; a different plan needs a new task.
 - Undo does not cover ignored files (for example anything in `target/` or `node_modules/`), and cannot restore files over 2 MiB.
 - Keep and Undo cover takeovers only. Commands Claude runs in other turns, its edits when Claude builds, and its edits outside a takeover in Bypass cannot be undone in Tandem.
