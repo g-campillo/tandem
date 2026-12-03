@@ -3,9 +3,10 @@ use std::path::Path;
 use std::time::Duration;
 use tandem_core::Store;
 use tandem_core::chat::{
-    ActivityKind, BreakdownItem, ChangeKind, ChangeSet, ChangeSetStatus, ChatPrefs, Decision,
-    EditAction, EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode, PermissionMode,
-    Phase, Placement, Plan, PlanStep, StepKind, TakeoverScope, ToolDetail, ToolResult,
+    ActivityKind, BreakdownItem, Builder, ChangeKind, ChangeSet, ChangeSetStatus, ChatPrefs,
+    Decision, EditAction, EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode,
+    PermissionMode, Phase, Placement, Plan, PlanStep, StepKind, TakeoverScope, ToolDetail,
+    ToolResult,
 };
 
 /// Lets `now_ms()` move on so update-time ordering is observable.
@@ -86,6 +87,48 @@ fn preferences_default_when_absent_and_survive_a_reopen() {
         .unwrap();
     let store = Store::open(directory.path()).unwrap();
     assert_eq!(store.chat_prefs().unwrap(), prefs);
+}
+
+#[test]
+fn chat_prefs_remember_the_last_builder() {
+    let directory = tempfile::tempdir().unwrap();
+    assert_eq!(ChatPrefs::default().last_builder, Builder::Me);
+    let mut prefs = Store::open(directory.path()).unwrap().chat_prefs().unwrap();
+    assert_eq!(prefs.last_builder, Builder::Me);
+    prefs.last_builder = Builder::Claude;
+    Store::open(directory.path())
+        .unwrap()
+        .save_chat_prefs(&prefs)
+        .unwrap();
+    assert_eq!(
+        Store::open(directory.path())
+            .unwrap()
+            .chat_prefs()
+            .unwrap()
+            .last_builder,
+        Builder::Claude
+    );
+
+    Connection::open(directory.path().join("workspace.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value=?1 WHERE key='chat_prefs'",
+            params![
+                r#"{"model":"opus","effort":"high","use_my_setup":false,"permission_mode":"bypass","help_levels":{"rust":"expert"}}"#
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        Store::open(directory.path()).unwrap().chat_prefs().unwrap(),
+        ChatPrefs {
+            model: "opus".into(),
+            effort: Some("high".into()),
+            use_my_setup: false,
+            permission_mode: PermissionMode::Bypass,
+            help_levels: [("rust".to_string(), HelpLevel::Expert)].into(),
+            last_builder: Builder::Me,
+        }
+    );
 }
 
 #[test]
@@ -189,6 +232,66 @@ fn a_closed_task_stays_closed_after_a_reopen_and_in_the_list() {
     let summary = &store.chat_tasks("/p").unwrap()[0];
     assert!(summary.closed);
     assert_eq!(summary.phase, Phase::Done);
+}
+
+#[test]
+fn the_builder_round_trips_through_the_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut task = Store::open(directory.path())
+        .unwrap()
+        .create_chat_task("/p")
+        .unwrap();
+    assert_eq!(task.builder, Builder::Me);
+    task.builder = Builder::Claude;
+    Store::open(directory.path())
+        .unwrap()
+        .save_chat_task(&task)
+        .unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    assert_eq!(
+        store.chat_task(&task.id).unwrap().unwrap().builder,
+        Builder::Claude
+    );
+}
+
+#[test]
+fn a_task_saved_without_a_builder_reads_as_me() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut task = Store::open(directory.path())
+        .unwrap()
+        .create_chat_task("/p")
+        .unwrap();
+    // Saved as Claude first, so only the missing key can make it read as Me.
+    task.builder = Builder::Claude;
+    Store::open(directory.path())
+        .unwrap()
+        .save_chat_task(&task)
+        .unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let connection = Connection::open(&path).unwrap();
+    let data: String = connection
+        .query_row(
+            "SELECT data FROM chat_task WHERE id=?1",
+            params![task.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert!(
+        json.as_object_mut().unwrap().remove("builder").is_some(),
+        "the saved task has a builder: {data}"
+    );
+    connection
+        .execute(
+            "UPDATE chat_task SET data=?1 WHERE id=?2",
+            params![json.to_string(), task.id],
+        )
+        .unwrap();
+    drop(connection);
+    let store = Store::open(directory.path()).unwrap();
+    let loaded = store.chat_task(&task.id).unwrap().unwrap();
+    assert_eq!(loaded.builder, Builder::Me);
+    assert_eq!(loaded.title, task.title);
 }
 
 #[test]

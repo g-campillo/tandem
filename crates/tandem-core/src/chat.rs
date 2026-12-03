@@ -137,6 +137,8 @@ pub struct ChatPrefs {
     pub use_my_setup: bool,
     pub permission_mode: PermissionMode,
     pub help_levels: BTreeMap<String, HelpLevel>,
+    /// The builder that a new conversation starts with: the last one chosen.
+    pub last_builder: Builder,
 }
 
 impl Default for ChatPrefs {
@@ -147,6 +149,7 @@ impl Default for ChatPrefs {
             use_my_setup: true,
             permission_mode: PermissionMode::Ask,
             help_levels: BTreeMap::new(),
+            last_builder: Builder::Me,
         }
     }
 }
@@ -173,6 +176,28 @@ pub enum Mode {
     #[default]
     Guided,
     Takeover,
+}
+
+/// Who writes the code in a conversation. Tasks saved before this field existed read as `Me`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Builder {
+    /// Claude does the work and edits the project's files directly.
+    Claude,
+    /// The user writes the code with Claude's guidance: the guided flow.
+    #[default]
+    Me,
+}
+
+impl Builder {
+    pub const ALL: [Builder; 2] = [Builder::Claude, Builder::Me];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Builder::Claude => "Claude",
+            Builder::Me => "Me",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -916,6 +941,9 @@ pub struct ChatTask {
     /// tasks could be closed read as open.
     #[serde(default)]
     pub closed: bool,
+    /// Who builds in this conversation. See `Builder`.
+    #[serde(default)]
+    pub builder: Builder,
 }
 
 impl ChatTask {
@@ -935,6 +963,7 @@ impl ChatTask {
             created_at_ms: now,
             updated_at_ms: now,
             closed: false,
+            builder: Builder::Me,
         }
     }
 }
@@ -1141,6 +1170,7 @@ mod tests {
                 use_my_setup: false,
                 permission_mode: PermissionMode::Ask,
                 help_levels: BTreeMap::new(),
+                last_builder: Builder::Me,
             }
         );
     }
