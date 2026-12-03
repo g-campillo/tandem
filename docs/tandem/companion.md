@@ -33,8 +33,7 @@ Claude
 ┌───────────────────────────────────────────────┐
 │ Message Claude…                          [↑]  │
 └───────────────────────────────────────────────┘
-  Model ▾  Effort ▾  Permissions: Ask ▾
-                ◔ Context ◔ 5h ◔ Weekly ◔ Cache
+  Model ▾  Effort ▾  Ask ▾  Me ▾  ◔ Context ◔ 5h ◔ Weekly ◔ Cache
 ```
 
 The send button sits inside the message box, at its bottom right. The small rings under the box, after the Model, Effort, Permissions and Who builds buttons, show how full the session's context is, the plan's 5-hour and weekly limits (and any model's own weekly limit, such as Fable), and how much of the prompt cache's time is left: the Cache ring is full when Claude has just written the cache, empties as that time runs out, and is empty and grey once the cache is cold. They turn yellow at 50% and red at 80% (the Cache ring when that share of its time has gone), like the Claude Code status line; pointing at one shows its figures, reset times and countdowns. The rings are redrawn every second while they show. A ring without data is hidden, and so is a limit once its reset time has passed. Tandem asks Claude Code for the plan's usage when the chat connects, every 60 seconds after that and each time the Tandem window becomes active, so use of the same plan elsewhere, such as in the `claude` CLI, shows within a minute.
@@ -256,6 +255,8 @@ Turn it off for projects you do not trust. A project's `.claude` folder and `.mc
 ## Model and effort
 
 The composer has a **Model** button and, when the selected model supports effort levels, an **Effort** button. The model list is the one Claude Code reports for your account when the session opens. `Default` means Claude Code's default model, and `Effort: Default` means no effort override. Choices are saved for all projects and apply from the next message; nothing restarts. Choosing a model that does not support the saved effort clears the effort. If a saved model is no longer offered, Tandem switches back to Default and says so. The **Permissions** button beside them is described under [What Claude may do](#what-claude-may-do).
+
+The pickers and the usage rings stay on one line under the message box. When the line is too narrow for all of them, Permissions and Who builds show only their value (`Ask`, `Me`), then the rings lose their names, then every picker but Model shows only its icon, and last Model too. Each picker's accessible name is still its full text, a picker shown as an icon alone has a tooltip (Model and Effort name their choice; Permissions and Who builds keep their explanations), and pointing at a ring still shows its card. In the Agents view no line divides the transcript from the composer; the Code view's chat pane keeps it.
 
 ## Sessions and resume
 
