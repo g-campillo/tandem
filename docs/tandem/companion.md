@@ -49,7 +49,7 @@ Each project has its own list of tasks. The task button in the chat header shows
 
 Describe what you want in the composer (Enter sends, Shift+Enter adds a line). The message box is one line tall while empty and grows with your text up to eight lines; a longer message scrolls inside the box. Claude researches before it answers: it reads the project's code, searches the web when facts may have changed, and asks clarifying questions in the chat. What it does shows in the transcript as short activity lines such as `↳ read src/cli.rs`, `↳ searched "clap bool flag"` or ``↳ ran `cargo test` ``. Claude does not change files in this phase, unless Permissions is set to Bypass and you ask it to.
 
-A message that starts with `/` goes to Claude Code exactly as typed, so Claude Code's slash commands and your skills keep working.
+A message that starts with `/` goes to Claude Code exactly as typed, so Claude Code's slash commands and your skills keep working. Type `/` to choose one from a list (see [The message box](#the-message-box)).
 
 ### Plan
 
@@ -257,13 +257,74 @@ Turn it off for projects you do not trust. A project's `.claude` folder and `.mc
 
 The composer has a **Model** button and, when the selected model supports effort levels, an **Effort** button. The model list is the one Claude Code reports for your account when the session opens. `Default` means Claude Code's default model, and `Effort: Default` means no effort override. Choices are saved for all projects and apply from the next message; nothing restarts. Choosing a model that does not support the saved effort clears the effort. If a saved model is no longer offered, Tandem switches back to Default and says so. The **Permissions** button beside them is described under [What Claude may do](#what-claude-may-do).
 
+## The message box
+
+The message box has a **+** button at its left and Send at its bottom right, with Stop beside Send while Claude works. Its placeholder reads `Message Claude, / for commands, @ for files`.
+
+**The / list.** A `/` at the very start of a message opens a list of Claude Code's slash commands over the box, each with its argument hint and description. What follows the slash filters the list by name or alias, best match first. Picking a command writes `/<name> ` into the message and does not send it. The commands are the ones Claude Code reports for the session: the helper takes them from the SDK's initialization result when the session opens, and Tandem replaces its list each time Claude Code sends `commands_changed`. There is no other source, so until the session opens the list shows `Commands load when Claude connects.` Your user and project commands and your skills are in the list only with **Use my Claude Code setup** on; with it off, Claude Code loads none of them. A message that starts with `/` goes to Claude Code exactly as typed, picked from the list or not.
+
+**The @ list.** An `@` at the start of a word opens a list of files to attach:
+
+- A bare word, such as `@cli`, searches the project's files and ranks them as Quick Open does. The project's file index is read in the background (`Listing the project's files…`) and used again for 30 seconds.
+- A path that starts with `/` or `~`, such as `@~/Desktop/` or `@/tmp/`, lists that folder, read in the background: the entries whose name starts with what follows the last `/` (case ignored), folders first, then by name, at most 200. Hidden entries show only when that part starts with `.`. Picking a folder writes it into the message with a `/` after it and keeps the list open on its contents, so a path is built one folder at a time. Such a path may hold spaces.
+- Picking a file attaches it and takes its `@…` word out of the message.
+
+Up and Down move through the list, Enter or Tab picks the selected row, and Escape closes the list. A click picks a row and leaves the focus in the message. A list that shows only a note, such as `No project file matches cli.`, does not take Enter, so Enter still sends.
+
+**Attachments.** Files attach in three ways: from the @ list, with the **+** button, which opens the system's file picker, and by a drop on the message box. Each file shows as a chip above the message with its name, its whole path in a tooltip, and × to take it off. A file already attached is not added again. A message may be files alone. In the transcript the chips show under **You**, below the message's text, or alone for a message of files alone. The transcript keeps each file's path and kind, not its content, and messages saved before attachments load as before. After a lost session, the recap names the files attached to the messages it lists.
+
+Tandem checks a file when it is attached and again when the message is sent, since the file may have changed. The helper checks the same limits when it reads the files. `crates/tandem-core/src/attachment.rs` and `crates/tandem-claude/helper/src/attachments.mjs` hold them; change both together.
+
+| What | Limit |
+| --- | --- |
+| Files per message | 10 |
+| Text file | 256 KB (262,144 bytes), valid UTF-8 with no NUL byte |
+| Image: PNG, JPEG, GIF or WebP, told by its first bytes | 3,750,000 bytes |
+| PDF (starts with `%PDF-`) | 10 MB (10,485,760 bytes) |
+| All the files of one message | 16 MB (16,777,216 bytes), checked by the helper only |
+
+A file that cannot be attached shows `Could not attach <file name>: <reason>.` The reasons are `it cannot be read`, `it is a folder`, `it is not a regular file`, `its path is not absolute`, `its path is not valid UTF-8`, `it is larger than 256 KB, the limit for a text file`, `it is larger than 3.75 MB, the limit for an image`, `it is larger than 10 MB, the limit for a PDF` and `Claude reads only text files, PNG, JPEG, GIF and WebP images, and PDFs`. Past the limits of one message the errors are `Attach at most 10 files to one message.` and `These files add up to more than 16 MB, the limit for one message.`
+
+**How Claude gets the files.** Tandem sends only the absolute paths, in the `turn` or `steer` frame, so a large file does not count against the 8 MiB frame limit. The helper reads each file and gives Claude one user message whose content blocks are the files, in order, then the text:
+
+- a text file: one text block, `<file path="…">`, the file's text and `</file>`;
+- an image: a text block `Attached image: <path>`, then a base64 `image` block;
+- a PDF: a text block `Attached PDF: <path>`, then a base64 `document` block;
+- the text last, as a block of its own: your message with what Tandem adds to a turn, or your message alone for a steer. Text that is empty or only white space adds no block, because Claude's API refuses an empty text block.
+
+The text comes after the files, so a message that starts with `/` still runs as a slash command. The helper reads the files itself, so a file outside the project needs no permission card, and Claude Code's own `@` mentions play no part. Attaching a file lets Claude read it, nothing more: Claude's edits outside the project are still refused, as [What Claude may do](#what-claude-may-do) says.
+
+## Messages while Claude works
+
+While Claude works, Send stays enabled with Stop beside it, and Enter sends too. Settings (⌘,) → **Claude** → **While Claude works** chooses what such a message does, for all projects:
+
+- **Steer** (the default): Claude gets the message in the running turn and reads it at its next step, for example after its current tool call. The message shows in the transcript at once. Send's tooltip reads `Send to Claude now: it reads this at its next step`.
+- **Queue**: the message waits above the message box and goes as the next turn once Claude finishes. Send's tooltip reads `Queue: sends when Claude finishes`.
+
+Steer applies only while Claude answers a message: a chat turn, or an agent turn when Claude builds. Every other case queues, with **Steer** chosen too: a step's guidance, Check my work, the final check, a takeover and the moment before it starts, a chat turn while a takeover of the remaining steps waits for your answer, a turn that Tandem is stopping, and every message that starts with `/`. A steered message that the turn can no longer take, because it ended meanwhile, waits in the queue instead. A file the helper cannot read shows its error, and that message is not sent. `crates/tandem-claude/src/queue.rs` makes this choice, and `crates/tandem-claude/src/view/composer.rs` decides Send, Stop and the queue's text.
+
+**How the helper keeps a steered turn open.** The helper pushes a steered message into the running SDK query as another user message with `priority: 'next'`, so Claude Code takes it at its next step. Each user message the helper sends carries a uuid, and each result Claude Code returns lists the messages it consumed in `user_message_uuids`. The helper ends Tandem's turn, with one `turn_finished`, only once every message of the turn, the first and each steered one, was consumed. A result without uuids goes on when its `queued_turn_count` is above 0, and a result with neither field ends the turn. Between two results of one turn, Claude shows as working and Stop stays.
+
+**Stop after a steer.** When the turn had steered messages, Stop interrupts with `cancelQueued`, so Claude Code drops the messages it has not read. The turn ends as `interrupted`. When a steered message went unread, the chat notes `Claude stopped before reading your last message.`, or `Claude stopped before reading your last <n> messages.` for several. The unread messages stay in Tandem's transcript. If Stop comes while Claude Code is between two results with nothing left to answer, no further result comes, so the helper ends the turn itself.
+
+**The queue.** Queued messages wait above the message box, oldest first, under a heading: `<n> queued · sends when Claude finishes` while Claude works, `<n> queued · paused` when the queue is paused, and `<n> queued` otherwise. Each row shows the message's first line, cut to 80 characters, or the names of its files, then its chips and × to take it out. A click on a row puts the message back in the message box, above what you had typed and with its files before yours, and takes it out of the queue. The rules:
+
+- The queue belongs to the conversation and lives in the controller's state. It is not saved, so it is lost when Tandem quits.
+- A turn that completes or stops sends the next queued message, one turn at a time, unless the queue is paused.
+- Stop pauses a non-empty queue, and so does a turn that ends with an error.
+- Queueing a new message resumes a paused queue.
+- **Send now**, beside the heading while Claude is idle, resumes the queue and sends its next message.
+- The queue clears when the conversation's active task changes.
+
+A queued message goes with the Model, Effort and Permissions chosen when it is sent. If Tandem refuses it then, the error says why, a message that did not reach the transcript goes back to the front of the queue, and the queue pauses.
+
 ## Sessions and resume
 
 Each conversation has its own Claude Code session and its own helper, so conversations run at the same time, also in one project. A conversation that is idle and not shown for a minute closes its helper; showing it again resumes the session. A takeover waits while another conversation of the project runs, and the project's other conversations wait while a takeover runs. Restarting Tandem, **Reconnect**, switching **Use my Claude Code setup**, and switching Permissions to or from Bypass resume the session too, so Claude remembers the conversation.
 
 If Claude Code can no longer find the session, Tandem starts a new one and opens your next message with a short recap: the goal, the plan's steps marked done or active, and the last six messages. Tandem's own transcript is not affected.
 
-**Stop** (⌘. or the composer's square stop button) interrupts the running turn and notes `Stopped.` in the chat. A turn interrupted by a restart or a crash is never replayed.
+**Stop** (⌘. or the composer's square stop button beside Send) interrupts the running turn and notes `Stopped.` in the chat. It also pauses the queue of messages sent while Claude works (see [Messages while Claude works](#messages-while-claude-works)). A turn interrupted by a restart or a crash is never replayed.
 
 ## Architecture
 
@@ -295,7 +356,7 @@ Claude Code 2.1.334 (bundled with the SDK) → your Claude subscription
 | `step_done` | Records a finished step during a takeover |
 | `read_editor_buffer` | Reads a file as it is in the editor, including unsaved changes |
 
-Each tool call is forwarded to Rust and answered there, so validation lives in one place and Claude gets an error it can correct. The helper's modules are `frames` (framing), `env` (scrub), `auth` (account gate), `policy`, `activity` (transcript labels, tool call details and results), `usage` (context size, prompt cache and plan limits), `naming` (the task name from Claude Haiku), `tools`, `session` and `host`; `main.mjs` is the entry point and writes only protocol frames to stdout.
+Each tool call is forwarded to Rust and answered there, so validation lives in one place and Claude gets an error it can correct. The helper's modules are `frames` (framing), `env` (scrub), `auth` (account gate), `policy`, `activity` (transcript labels, tool call details and results), `usage` (context size, prompt cache and plan limits), `naming` (the task name from Claude Haiku), `attachments` (attached files as content blocks), `tools`, `session` and `host`; `main.mjs` is the entry point and writes only protocol frames to stdout.
 
 **Code Mode.** Every chat session runs in Claude Code's Code Mode, with no setting to turn it off. The helper turns it on with `settings: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } }` in the session's options, because Claude Code takes this switch from an SDK app only in the env block of its flag settings (the SDK's `settings` option, the CLI's `--settings`), not from the process environment. Each tool call inside a script still reaches Tandem one by one. The SDK reports it as its own tool call with its real tool name, so the `PreToolUse` hook, `canUseTool`, the transcript's activity lines and the permission cards see it as they would outside a script. When Claude Code cannot start Code Mode (an older model, or an account without it), the session uses the ordinary tools and Tandem shows nothing about it. Task naming does not use Code Mode: it runs Claude Haiku with no tools.
 
@@ -303,10 +364,10 @@ Each tool call is forwarded to Rust and answered there, so validation lives in o
 
 | Direction | Frames |
 | --- | --- |
-| Tandem → helper | `hello`, `open_session` (folder, session id or the id to resume, setup switch, model, effort, permission mode, system prompt addition), `turn` (text, policy, model, effort, permission mode), `interrupt`, `refresh_usage` (fetch the plan's usage now), `close_session`, `shutdown`, `name_task` (folder and the task's first message; its reply carries the title, possibly seconds later), and `response` (the answer to a tool or permission request) |
-| helper → Tandem | `reply` to each command (`ok` with data, or an error code: `bad_request`, `no_session`, `busy`, `auth_refused`, `resume_failed`, `spawn_failed`, `timeout`, `internal`); `event`: `turn_started`, `text_delta`, `assistant_text`, `activity` (a tool call: label, tool use id, tool, the subagent call that made it, and its input in a shape per tool), `tool_result` (the call's output, cut to its first and last lines when long), `progress` (thinking, responding, calling a tool, compacting or working), `usage_context` (context tokens used of the window), `cache` (when the last main response's request went out and the cache TTL it wrote), `limits` (the plan's 5-hour, weekly and per-model weekly windows), `session_info` (the model), `notice`, `permission_mode_fallback`, `auth_refused`, `permission_cancelled`, `turn_finished` (`completed`, `interrupted` or `error`), `session_closed`; `request`: a `tool` call or a `permission` question |
+| Tandem → helper | `hello`, `open_session` (folder, session id or the id to resume, setup switch, model, effort, permission mode, system prompt addition), `turn` (text, policy, model, effort, permission mode, attachments (absolute paths)), `steer` (text and attachments for the running turn; `no_turn` when none can take it), `interrupt`, `refresh_usage` (fetch the plan's usage now), `close_session`, `shutdown`, `name_task` (folder and the task's first message; its reply carries the title, possibly seconds later), and `response` (the answer to a tool or permission request) |
+| helper → Tandem | `reply` to each command (`ok` with data, or an error code: `bad_request`, `no_session`, `busy`, `no_turn`, `auth_refused`, `resume_failed`, `spawn_failed`, `timeout`, `attachment`, `internal`; the `open_session` reply carries the account, the models and `commands`, Claude Code's slash commands with name, description, argument hint and aliases); `event`: `turn_started`, `text_delta`, `assistant_text`, `activity` (a tool call: label, tool use id, tool, the subagent call that made it, and its input in a shape per tool), `tool_result` (the call's output, cut to its first and last lines when long), `progress` (thinking, responding, calling a tool, compacting or working), `usage_context` (context tokens used of the window), `cache` (when the last main response's request went out and the cache TTL it wrote), `limits` (the plan's 5-hour, weekly and per-model weekly windows), `session_info` (the model), `commands` (the slash commands, which replace the list Tandem has), `notice`, `permission_mode_fallback`, `auth_refused`, `permission_cancelled`, `turn_finished` (`completed`, `interrupted` or `error`), `session_closed`; `request`: a `tool` call or a `permission` question |
 
-The reference conversation in `crates/tandem-claude/helper/test/fixtures/contract.jsonl` is replayed against the helper by the Node tests and decoded by the Rust tests, so both ends agree. Fields added to events after the first release are read leniently on the Rust side: a damaged one is dropped instead of closing the connection, and an older Tandem ignores the events it does not know.
+The reference conversation in `crates/tandem-claude/helper/test/fixtures/contract.jsonl` is replayed against the helper by the Node tests and decoded by the Rust tests, so both ends agree. Fields added to events after the first release are read leniently on the Rust side: a damaged one is dropped instead of closing the connection, and an older Tandem ignores the events it does not know. A `turn` or `steer` frame without attachments has no `attachments` key, as a `turn` had before, and a damaged `commands` list reads as empty.
 
 **Context, cache and limits.** After the session opens and after each turn the helper asks Claude Code for the context size (`getContextUsage`); while a turn runs, each main response's usage gives a live figure. A context answer that comes back after a newer figure (a later response, or the answer to a later ask) is dropped, and an empty context before the session's first response counts as no figure. The prompt cache follows Claude Code's own ledger: a main response is stamped with the time its request went out, keeps the TTL its cache writes had (a 5-minute write wins, then a 1-hour one; a response that wrote nothing, or wrote without saying which TTL, keeps the previous TTL; without either, the subscription default of 1 hour), and the cache stays warm for that TTL. The message Claude Code makes up for an API error (model `<synthetic>`, such as after a rate limit) carries no real usage, so it changes neither the context nor the cache. Plan limits come from Claude Code's rate limit events and from its experimental usage call. The helper makes that call when the session opens, every 60 s while it stays open, and when Tandem sends `refresh_usage` (its window became active), unless the last call started less than 10 s before. Only one call runs at a time; one that has not answered after 30 s no longer holds back the next. A call that is missing or fails changes nothing: the last figures stay, and before any figure nothing is shown instead of a guess. A model's weekly limit is one ring whatever the case of its name in either source (`Opus` from a rate limit event, the usage call's own label).
 
@@ -338,7 +399,9 @@ The reference conversation in `crates/tandem-claude/helper/test/fixtures/contrac
 - The project-folder rule covers Claude Code's edit tools. Shell commands are not checked this way and can write outside the project.
 - Switching Permissions to or from Bypass reopens the Claude session and waits until Claude is idle.
 - Commands that Claude runs see saved files only; unsaved buffers reach Claude only through `read_editor_buffer`.
-- The text you have typed but not sent is not saved.
+- The text you have typed but not sent, and the files attached to it, are not saved.
+- The queue of messages sent while Claude works is not saved across restarts.
+- A steered message that Claude Code drops leaves the turn running until you press Stop.
 - Tasks from the earlier Codex-based design are not shown.
 - Explanations on hover exist only on the step card; replies and check cards get syntax colours only, and only for lower-case fence tags.
 - macOS on Apple Silicon only. A packaged Tandem contains Anthropic's proprietary Claude Code binary, is for local use on your own Mac, and must not be redistributed; see [third-party-notices.md](third-party-notices.md).
