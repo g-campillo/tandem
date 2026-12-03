@@ -11,6 +11,7 @@ use super::commands::shortcut;
 use super::conversation::{ConversationRequest, ConversationView};
 use super::fonts::FaceStyle as _;
 use super::panels::code_note;
+use super::tool_icons::tool_icon;
 use super::*;
 use crate::appearance::{
     Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, navigation_button,
@@ -858,9 +859,15 @@ impl ConversationView {
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
-        let (label, elapsed) = working.map_or_else(
-            || ("Working…".to_owned(), None),
-            |working| (working.label.clone(), working.elapsed.clone()),
+        let (label, elapsed, tool) = working.map_or_else(
+            || ("Working…".to_owned(), None, None),
+            |working| {
+                (
+                    working.label.clone(),
+                    working.elapsed.clone(),
+                    working.tool.clone(),
+                )
+            },
         );
         let content = div()
             .flex()
@@ -869,6 +876,7 @@ impl ConversationView {
             .gap_2()
             .text_size(small)
             .text_color(p.secondary_foreground)
+            .children(tool.map(|tool| Icon::new(tool_icon(&tool)).with_size(small)))
             .child(ShimmerText::new(label).id("chat-working-label"))
             .children(elapsed.map(|elapsed| div().child(elapsed)));
         let row = timeline_row(
