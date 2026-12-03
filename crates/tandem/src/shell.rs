@@ -672,15 +672,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows `text` as an error: in the status bar of the Code view, else in a notification.
+    /// Shows `text` as an error in a notification, in either view. The Code view's status
+    /// bar shows no message, so a notice there would not be seen.
     pub(crate) fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
         let text = text.into();
-        if self.view == ViewKind::Code
-            && let Some(workspace) = self.shown_workspace()
-        {
-            workspace.update(cx, |workspace, cx| workspace.message(text, true, cx));
-            return;
-        }
         let handle = self.window;
         // The window may be busy with what got here.
         cx.defer(move |cx| {
