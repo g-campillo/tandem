@@ -7,18 +7,22 @@ use crate::appearance::{
     panel_metadata, path_button, row_height, ui_fonts,
 };
 use crate::conversations::{ConversationActivity, ConversationEvent, Conversations, conversations};
+use crate::routing;
 use crate::scrolling::VerticalOnly as _;
 use crate::workspace::commands::shortcut;
+use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::tooltip;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tandem_core::chat::TaskSummary;
 use tandem_core::sidebar::{SidebarProject, sidebar_groups};
-use tandem_core::windows::{SidebarSide, ViewKind};
+use tandem_core::windows::{SidebarSide, ViewKind, WindowKind};
 
 /// A project lists at most this many of its conversations until its list is expanded.
 const COLLAPSED_CONVERSATIONS: usize = 8;
@@ -37,6 +41,12 @@ const PROJECT_ROW: &str = "sidebar-project";
 
 /// What the Agents view shows with no conversation selected.
 const NO_CONVERSATION: &str = "Open a folder to start a conversation with Claude.";
+
+/// The tooltip of the mark of a project that has a window of its own.
+const OWN_WINDOW: &str = "Open in its own window";
+
+/// The tooltip of the button that opens a project in a window of its own.
+const OPEN_IN_NEW_WINDOW: &str = "Open in New Window";
 
 /// Whether the project folder at `root` is gone. Its conversations still show.
 pub(super) fn folder_missing(root: &str) -> bool {
@@ -78,6 +88,26 @@ fn row_label(title: &str, activity: ConversationActivity) -> String {
     }
 }
 
+/// The project the main window shows once `root` goes to a window of its own: the next one
+/// in the sidebar, else the one before it. It is never `root` or a project in `elsewhere`.
+pub(super) fn next_project(
+    sidebar: &[SidebarProject],
+    root: &str,
+    elsewhere: &HashSet<String>,
+) -> Option<String> {
+    let at = sidebar
+        .iter()
+        .position(|project| project.root == root)
+        .unwrap_or(0);
+    let free =
+        |project: &&SidebarProject| project.root != root && !elsewhere.contains(&project.root);
+    sidebar[at..]
+        .iter()
+        .find(free)
+        .or_else(|| sidebar[..at].iter().rev().find(free))
+        .map(|project| project.root.clone())
+}
+
 /// The conversations a project lists, newest first, and how many it hides. Collapsed, a
 /// project lists its newest `COLLAPSED_CONVERSATIONS`, then each older one that `always`
 /// holds for, in its place; expanded, it lists them all.
@@ -107,7 +137,11 @@ impl Shell {
             );
             Some((groups, store.recent().unwrap_or_default()))
         });
-        if let Some((groups, recent)) = loaded {
+        if let Some((mut groups, recent)) = loaded {
+            // A project window lists only its project.
+            if let WindowKind::Project { root } = &self.kind {
+                groups.retain(|group| &group.root == root);
+            }
             self.sidebar = groups;
             self.recent = recent;
             cx.notify();
@@ -135,8 +169,17 @@ impl Shell {
     }
 
     /// Shows the conversation that the project `root` opens on: its selected one, else its
-    /// newest, else a new one.
-    fn select_project(&mut self, root: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// newest, else a new one. A project with a window of its own comes to the front there.
+    pub(super) fn select_project(
+        &mut self,
+        root: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shows(&root, cx) {
+            routing::show_elsewhere(root, None, cx);
+            return;
+        }
         match conversations(cx).read(cx).initial_task(Path::new(&root)) {
             Ok(task) => self.show_from_sidebar(root, task, window, cx),
             Err(error) => self.notice(
@@ -148,7 +191,7 @@ impl Shell {
 
     /// Shows conversation `task` of `project`, unless it shows already: showing it again
     /// would move its transcript to the latest message.
-    fn show_from_sidebar(
+    pub(super) fn show_from_sidebar(
         &mut self,
         project: String,
         task: String,
@@ -305,9 +348,15 @@ impl Shell {
                     .tooltip(tooltip("Open Folder…", shortcut("Open Folder…")))
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             );
+        // Only the main window marks the projects that have a window of their own.
+        let own_windows = match self.kind {
+            WindowKind::Main => routing::own_window_projects(&routing::window_kinds(cx)),
+            WindowKind::Project { .. } => HashSet::new(),
+        };
         let mut rows = Vec::new();
         for (index, project) in self.sidebar.iter().enumerate() {
-            rows.push(self.project_row(index, project, cx));
+            let own_window = own_windows.contains(&project.root);
+            rows.push(self.project_row(index, project, own_window, cx));
             rows.extend(self.conversation_rows(index, project, cx));
         }
         glass_panel(cx)
@@ -331,14 +380,18 @@ impl Shell {
     }
 
     /// A project's row: its folder icon and name, which show its conversation, and a + that
-    /// starts a new one while the pointer is on the row. A missing folder says so.
+    /// starts a new one while the pointer is on the row. A missing folder says so. In the
+    /// main window the row also opens the project in a new window, and a project with a
+    /// window of its own (`own_window`) is marked.
     fn project_row(
         &self,
         index: usize,
         project: &SidebarProject,
+        own_window: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let size = ui_fonts(cx).interface.size;
+        let face = ui_fonts(cx).interface.clone();
+        let size = face.size;
         let missing = folder_missing(&project.root);
         let (icon, label) = if missing {
             (
@@ -348,6 +401,22 @@ impl Shell {
         } else {
             (Lucide::Folder, project.name.clone())
         };
+        let label = if own_window {
+            format!("{label}, open in its own window")
+        } else {
+            label
+        };
+        let own_window_mark = own_window.then(|| {
+            div()
+                .id(("sidebar-own-window", index))
+                .flex_none()
+                .tooltip(move |window, cx| {
+                    Tooltip::new(OWN_WINDOW)
+                        .face_family(&face)
+                        .build(window, cx)
+                })
+                .child(Icon::new(Lucide::AppWindow).small())
+        });
         let root = project.root.clone();
         let open = navigation_button(Button::new(("sidebar-project", index)), false, cx)
             .small()
@@ -377,7 +446,8 @@ impl Shell {
                                     .child(project.name.clone()),
                             )
                             .when(missing, |d| d.child(panel_metadata("Folder not found", cx))),
-                    ),
+                    )
+                    .children(own_window_mark),
             )
             // The toolkit centres a button's content, so the rest of the row goes after it.
             .child(div().flex_1())
@@ -394,8 +464,18 @@ impl Shell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.new_conversation(root.clone(), window, cx)
             }));
-        // Two buttons side by side rather than a button in a button: a click on the
-        // toolkit's button also reaches what is under it.
+        let open_in_new_window = (self.kind == WindowKind::Main).then(|| {
+            let root = project.root.clone();
+            Button::new(("sidebar-open-in-new-window", index))
+                .icon(Lucide::SquareArrowOutUpRight)
+                .ghost()
+                .xsmall()
+                .accessibility_label(OPEN_IN_NEW_WINDOW)
+                .tooltip(OPEN_IN_NEW_WINDOW)
+                .on_click(move |_, _, cx| routing::open_project_window(root.clone(), None, cx))
+        });
+        // Buttons side by side rather than a button in a button: a click on the toolkit's
+        // button also reaches what is under it.
         div()
             .id(("sidebar-project-row", index))
             .group(PROJECT_ROW)
@@ -407,9 +487,12 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
+                    .h_flex()
+                    .items_center()
                     .pr_1()
                     .invisible()
                     .group_hover(PROJECT_ROW, |style| style.visible())
+                    .children(open_in_new_window)
                     .child(add),
             )
             .into_any_element()
@@ -557,10 +640,64 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings GPUI's `test` attribute in place of the standard one.
-    use super::{Dot, dot, row_label, sidebar_first, visible_conversations};
+    use super::{Dot, dot, next_project, row_label, sidebar_first, visible_conversations};
     use crate::conversations::ConversationActivity;
+    use std::collections::HashSet;
     use tandem_core::chat::{Phase, TaskSummary};
+    use tandem_core::sidebar::SidebarProject;
     use tandem_core::windows::SidebarSide;
+
+    fn projects(roots: &[&str]) -> Vec<SidebarProject> {
+        roots
+            .iter()
+            .map(|root| SidebarProject {
+                root: (*root).to_owned(),
+                name: (*root).to_owned(),
+                last_activity_ms: 0,
+                conversations: Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_next_project_follows_the_one_that_leaves() {
+        let sidebar = projects(&["/a", "/b", "/c"]);
+        let none = HashSet::new();
+        assert_eq!(next_project(&sidebar, "/a", &none), Some("/b".to_owned()));
+        assert_eq!(next_project(&sidebar, "/b", &none), Some("/c".to_owned()));
+    }
+
+    #[test]
+    fn the_last_project_leaving_gives_the_one_before_it() {
+        let sidebar = projects(&["/a", "/b", "/c"]);
+        assert_eq!(
+            next_project(&sidebar, "/c", &HashSet::new()),
+            Some("/b".to_owned())
+        );
+    }
+
+    #[test]
+    fn projects_with_a_window_of_their_own_are_skipped() {
+        let sidebar = projects(&["/a", "/b", "/c", "/d"]);
+        let elsewhere = HashSet::from(["/c".to_owned(), "/d".to_owned()]);
+        assert_eq!(
+            next_project(&sidebar, "/b", &elsewhere),
+            Some("/a".to_owned())
+        );
+        let elsewhere = HashSet::from(["/a".to_owned(), "/c".to_owned(), "/d".to_owned()]);
+        assert_eq!(next_project(&sidebar, "/b", &elsewhere), None);
+    }
+
+    #[test]
+    fn a_project_that_the_sidebar_does_not_list_gives_the_first_free_one() {
+        let sidebar = projects(&["/a", "/b"]);
+        let elsewhere = HashSet::from(["/a".to_owned()]);
+        assert_eq!(
+            next_project(&sidebar, "/z", &elsewhere),
+            Some("/b".to_owned())
+        );
+        assert_eq!(next_project(&[], "/z", &HashSet::new()), None);
+    }
 
     const IDLE: ConversationActivity = ConversationActivity {
         running: false,

@@ -1,16 +1,31 @@
-//! Routes shortcuts and menu commands to a window. GPUI runs only the newest app-wide
-//! listener of an action, so each action has one listener, installed once, and it picks the
-//! target window when the action runs.
+//! Opens the windows and routes shortcuts and menu commands to them. GPUI runs only the
+//! newest app-wide listener of an action, so each action has one listener, installed once,
+//! and it picks the target window when the action runs.
+//!
+//! The main window shows every project that has no window of its own. A project window
+//! shows one project. A project is in one window at a time.
 
 use crate::shell::Shell;
 use crate::workspace::Workspace;
-use gpui_kit::{Action, AnyWindowHandle, App, Context, Global, WeakEntity, Window};
+use anyhow::Result;
+use gpui_kit::*;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
+use tandem_core::{Project, Store};
+
+actions!(tandem, [NewWindow, OpenFolderInNewWindow]);
+
+/// The store of the app, for the windows that open after launch.
+struct AppStore(Arc<Mutex<Store>>);
+
+impl Global for AppStore {}
 
 /// The app's windows, for routing shortcuts and menu commands.
 #[derive(Default)]
 pub(crate) struct Windows {
-    /// The windows with a root view, in the order they opened.
-    entries: Vec<(AnyWindowHandle, WindowRoot)>,
+    /// The windows with a Shell, in the order they opened, and their kind.
+    entries: Vec<(AnyWindowHandle, WeakEntity<Shell>, WindowKind)>,
     /// The window of `entries` that was in front last.
     last_active: Option<AnyWindowHandle>,
     /// The Settings window while it is open.
@@ -18,12 +33,6 @@ pub(crate) struct Windows {
 }
 
 impl Global for Windows {}
-
-/// The root view of a window.
-#[derive(Clone)]
-pub(crate) enum WindowRoot {
-    Shell(WeakEntity<Shell>),
-}
 
 /// Where a shortcut or menu command goes.
 #[derive(Debug, PartialEq, Eq)]
@@ -57,20 +66,253 @@ pub(crate) fn action_window<W: Copy + PartialEq>(
     }
 }
 
-/// Adds the window `handle` with its root view, so shortcuts and menu commands reach it.
-pub(crate) fn register(handle: AnyWindowHandle, root: WindowRoot, cx: &mut App) {
+/// Where a project opens.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Placement<W> {
+    /// In the window of its own that it has already.
+    Focus(W),
+    /// In a new window.
+    Open,
+}
+
+/// Where a project opens: the window that already has it, or a new one.
+pub(crate) fn project_placement<W: Copy>(root: &str, windows: &[(W, WindowKind)]) -> Placement<W> {
+    windows
+        .iter()
+        .find(|(_, kind)| matches!(kind, WindowKind::Project { root: own } if own == root))
+        .map_or(Placement::Open, |(window, _)| Placement::Focus(*window))
+}
+
+/// The projects that the main window does not show, because they have their own window.
+pub(crate) fn own_window_projects<W>(windows: &[(W, WindowKind)]) -> HashSet<String> {
+    windows
+        .iter()
+        .filter_map(|(_, kind)| match kind {
+            WindowKind::Project { root } => Some(root.clone()),
+            WindowKind::Main => None,
+        })
+        .collect()
+}
+
+/// Keeps the store for the windows that open later, and installs New Window and Open Folder
+/// in New Window. Call it once, before the first window opens.
+pub(crate) fn install(store: Arc<Mutex<Store>>, cx: &mut App) {
+    cx.set_global(AppStore(store));
+    // Both work with no window open, so they look for no target window. They run after
+    // the window that dispatched them is released.
+    cx.on_action(|_: &NewWindow, cx| {
+        cx.defer(|cx| {
+            if let Err(error) = open_main(cx) {
+                report(format!("Could not open the main window: {error:#}"), cx);
+            }
+        })
+    });
+    cx.on_action(|_: &OpenFolderInNewWindow, cx| choose_folder_for_new_window(cx));
+}
+
+/// Opens a window with a Shell of `kind`, which comes back as `restore` says, and registers
+/// it so shortcuts and menu commands reach it.
+pub(crate) fn open_shell_window(
+    kind: WindowKind,
+    restore: Option<OpenWindow>,
+    cx: &mut App,
+) -> Result<AnyWindowHandle> {
+    let store = cx.global::<AppStore>().0.clone();
+    let shell_kind = kind.clone();
+    let (window, shell) = gpui_kit::open_window(
+        WindowOptions {
+            // The Shell sets the blur behind this transparent window.
+            window_background: WindowBackgroundAppearance::Transparent,
+            window_min_size: Some(size(px(900.0), px(600.0))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1280.0), px(820.0)),
+                cx,
+            ))),
+            ..gpui_kit::component::TitleBar::window_options()
+        },
+        cx,
+        move |window, cx| {
+            let shell = cx.new(|cx| Shell::new(store, shell_kind, restore, window, cx));
+            let closing = shell.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                closing
+                    .update(cx, |shell, cx| {
+                        let close = shell.flush_for_close(cx);
+                        // Settings belongs to this window, and the app quits once no
+                        // window is left.
+                        if close {
+                            close_settings(cx);
+                        }
+                        close
+                    })
+                    .unwrap_or(true)
+            });
+            shell
+        },
+    )?;
+    // The component RootPlugin supplies an opaque background by default. Override only
+    // this root so app chrome can expose the native material; component/editor/popover
+    // surfaces keep their opaque theme colors.
+    #[cfg(target_os = "macos")]
+    window.update(cx, |_, window, cx| {
+        gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+            root.style().background = Some(Hsla::transparent_black().into());
+            cx.notify();
+        });
+    })?;
+    register(window, shell.downgrade(), kind, cx);
+    cx.observe_release(&shell, move |_, cx| unregister(window, cx))
+        .detach();
+    Ok(window)
+}
+
+/// Brings the main window to the front, or opens one when none is open (New Window).
+pub(crate) fn open_main(cx: &mut App) -> Result<AnyWindowHandle> {
+    match main_window(cx) {
+        Some((handle, _)) => {
+            activate(handle, cx);
+            Ok(handle)
+        }
+        None => open_shell_window(WindowKind::Main, None, cx),
+    }
+}
+
+/// Opens the project at `root` (its key) in a window of its own, on conversation `task` or
+/// the project's initial conversation. A project that has its own window already comes to
+/// the front there. The main window lets the project go first: it saves and closes the
+/// project's editor, and when the editor cannot close now the project stays where it is.
+/// Its conversations keep running, because they belong to the app.
+pub(crate) fn open_project_window(root: String, task: Option<String>, cx: &mut App) {
+    // The window that asked has finished its update by then.
+    cx.defer(move |cx| {
+        if let Placement::Focus(handle) = project_placement(&root, &window_kinds(cx)) {
+            reveal(handle, root, task, cx);
+            return;
+        }
+        if let Some((handle, main)) = main_window(cx) {
+            let detached = handle.update(cx, |_, window, cx| {
+                main.update(cx, |shell, cx| shell.detach_project(&root, window, cx))
+            });
+            if !matches!(detached, Ok(Ok(true))) {
+                return;
+            }
+        }
+        let kind = WindowKind::Project { root: root.clone() };
+        let restore = OpenWindow {
+            kind: kind.clone(),
+            view: ViewKind::Agents,
+            selected: task.map(|task| Selected {
+                project: root,
+                task,
+            }),
+        };
+        if let Err(error) = open_shell_window(kind, Some(restore), cx) {
+            report(format!("Could not open a new window: {error:#}"), cx);
+        }
+    });
+}
+
+/// Shows conversation `task` of the project `project` (its key), or the project's initial
+/// conversation, in the window that has the project: its own window, else the main window,
+/// which opens when none is open. That window comes to the front.
+pub(crate) fn show_elsewhere(project: String, task: Option<String>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let handle = match project_placement(&project, &window_kinds(cx)) {
+            Placement::Focus(handle) => handle,
+            Placement::Open => match open_main(cx) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    report(format!("Could not open the main window: {error:#}"), cx);
+                    return;
+                }
+            },
+        };
+        reveal(handle, project, task, cx);
+    });
+}
+
+/// Brings the window `handle` to the front, showing conversation `task` of `project` (or
+/// the project's initial conversation when the window shows another project).
+fn reveal(handle: AnyWindowHandle, project: String, task: Option<String>, cx: &mut App) {
+    defer_on_shell(
+        handle,
+        move |shell, window, cx| shell.reveal(project, task, window, cx),
+        cx,
+    );
+}
+
+/// Brings the window `handle` to the front, once GPUI releases the window.
+fn activate(handle: AnyWindowHandle, cx: &mut App) {
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    });
+}
+
+/// Asks for a project folder with the system's folder picker, then opens it in a window of
+/// its own (Open Folder in New Window).
+fn choose_folder_for_new_window(cx: &mut App) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Open project folder".into()),
+    });
+    cx.spawn(async move |cx| {
+        let path = match chosen.await {
+            Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
+            _ => {
+                cx.update(|cx| report("Could not open the folder picker.".to_owned(), cx));
+                None
+            }
+        };
+        if let Some(path) = path {
+            cx.update(|cx| match Project::open(&path) {
+                Ok(project) => open_project_window(project.key().to_owned(), None, cx),
+                Err(error) => report(format!("Cannot open project: {error:#}"), cx),
+            });
+        }
+    })
+    .detach();
+}
+
+/// Shows `text` as an error in the window that a shortcut would reach, or prints it when no
+/// window can show it.
+fn report(text: String, cx: &mut App) {
+    match action_target(cx) {
+        Target::Root(handle) => {
+            defer_on_shell(handle, move |shell, _, cx| shell.notice(text, cx), cx)
+        }
+        Target::Settings(_) | Target::Nothing => eprintln!("{text}"),
+    }
+}
+
+/// Adds the window `handle` with its Shell, so shortcuts and menu commands reach it.
+fn register(handle: AnyWindowHandle, shell: WeakEntity<Shell>, kind: WindowKind, cx: &mut App) {
     let windows = cx.default_global::<Windows>();
-    windows.entries.retain(|(entry, _)| *entry != handle);
-    windows.entries.push((handle, root));
+    windows.entries.retain(|(entry, _, _)| *entry != handle);
+    windows.entries.push((handle, shell, kind));
+    redraw_shells(cx);
 }
 
 /// Removes the window `handle`, once it has closed.
-pub(crate) fn unregister(handle: AnyWindowHandle, cx: &mut App) {
+fn unregister(handle: AnyWindowHandle, cx: &mut App) {
     let windows = cx.default_global::<Windows>();
-    windows.entries.retain(|(entry, _)| *entry != handle);
+    windows.entries.retain(|(entry, _, _)| *entry != handle);
     if windows.last_active == Some(handle) {
         windows.last_active = None;
     }
+    redraw_shells(cx);
+}
+
+/// Draws every Shell again once the windows changed, so the main window's sidebar marks the
+/// projects with a window of their own.
+fn redraw_shells(cx: &mut App) {
+    cx.defer(|cx| {
+        for shell in shells(cx) {
+            let _ = shell.update(cx, |_, cx| cx.notify());
+        }
+    });
 }
 
 /// Records that the window `handle` came to the front.
@@ -97,14 +339,36 @@ pub(crate) fn close_settings(cx: &mut App) {
     }
 }
 
-/// The root views of every registered window, in the order the windows opened.
-pub(crate) fn roots(cx: &App) -> Vec<WindowRoot> {
+/// The Shell of every registered window, in the order the windows opened.
+pub(crate) fn shells(cx: &App) -> Vec<WeakEntity<Shell>> {
     cx.try_global::<Windows>().map_or_else(Vec::new, |windows| {
         windows
             .entries
             .iter()
-            .map(|(_, root)| root.clone())
+            .map(|(_, shell, _)| shell.clone())
             .collect()
+    })
+}
+
+/// Every registered window and its kind, in the order the windows opened.
+pub(crate) fn window_kinds(cx: &App) -> Vec<(AnyWindowHandle, WindowKind)> {
+    cx.try_global::<Windows>().map_or_else(Vec::new, |windows| {
+        windows
+            .entries
+            .iter()
+            .map(|(handle, _, kind)| (*handle, kind.clone()))
+            .collect()
+    })
+}
+
+/// The main window and its Shell, when one is open.
+fn main_window(cx: &App) -> Option<(AnyWindowHandle, WeakEntity<Shell>)> {
+    cx.try_global::<Windows>().and_then(|windows| {
+        windows
+            .entries
+            .iter()
+            .find(|(_, _, kind)| *kind == WindowKind::Main)
+            .map(|(handle, shell, _)| (*handle, shell.clone()))
     })
 }
 
@@ -113,7 +377,11 @@ pub(crate) fn action_target(cx: &App) -> Target<AnyWindowHandle> {
     let Some(windows) = cx.try_global::<Windows>() else {
         return Target::Nothing;
     };
-    let handles: Vec<_> = windows.entries.iter().map(|(handle, _)| *handle).collect();
+    let handles: Vec<_> = windows
+        .entries
+        .iter()
+        .map(|(handle, _, _)| *handle)
+        .collect();
     action_window(
         cx.active_window(),
         windows.last_active,
@@ -122,14 +390,14 @@ pub(crate) fn action_target(cx: &App) -> Target<AnyWindowHandle> {
     )
 }
 
-/// The root view of the window `handle`, when it is registered.
-fn root_of(handle: AnyWindowHandle, cx: &App) -> Option<WindowRoot> {
+/// The Shell of the window `handle`, when it is registered.
+fn shell_of(handle: AnyWindowHandle, cx: &App) -> Option<WeakEntity<Shell>> {
     cx.try_global::<Windows>().and_then(|windows| {
         windows
             .entries
             .iter()
-            .find(|(entry, _)| *entry == handle)
-            .map(|(_, root)| root.clone())
+            .find(|(entry, _, _)| *entry == handle)
+            .map(|(_, shell, _)| shell.clone())
     })
 }
 
@@ -138,10 +406,10 @@ fn root_of(handle: AnyWindowHandle, cx: &App) -> Option<WindowRoot> {
 /// losing the action.
 pub(crate) fn defer_on_shell(
     handle: AnyWindowHandle,
-    handler: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+    handler: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
     cx: &mut App,
 ) {
-    let Some(WindowRoot::Shell(shell)) = root_of(handle, cx) else {
+    let Some(shell) = shell_of(handle, cx) else {
         return;
     };
     cx.defer(move |cx| {
@@ -159,7 +427,7 @@ pub(crate) fn defer_on_workspace(
     handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
     cx: &mut App,
 ) {
-    let Some(WindowRoot::Shell(shell)) = root_of(handle, cx) else {
+    let Some(shell) = shell_of(handle, cx) else {
         return;
     };
     cx.defer(move |cx| {
@@ -202,7 +470,62 @@ pub(crate) fn on_workspace<A: Action>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, action_window};
+    use super::{Placement, Target, action_window, own_window_projects, project_placement};
+    use std::collections::HashSet;
+    use tandem_core::windows::WindowKind;
+
+    fn project(root: &str) -> WindowKind {
+        WindowKind::Project {
+            root: root.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_project_with_its_own_window_is_focused_there() {
+        let windows = [
+            (1, WindowKind::Main),
+            (2, project("/b")),
+            (3, project("/c")),
+        ];
+        assert_eq!(project_placement("/b", &windows), Placement::Focus(2));
+        assert_eq!(project_placement("/c", &windows), Placement::Focus(3));
+    }
+
+    #[test]
+    fn a_project_in_the_main_window_or_in_no_window_opens_a_window() {
+        let windows = [(1, WindowKind::Main), (2, project("/b"))];
+        assert_eq!(project_placement("/a", &windows), Placement::Open);
+        assert_eq!(
+            project_placement("/a", &[] as &[(u32, WindowKind)]),
+            Placement::Open
+        );
+    }
+
+    #[test]
+    fn only_project_windows_have_their_own_window_projects() {
+        let windows = [
+            (1, WindowKind::Main),
+            (2, project("/b")),
+            (3, project("/c")),
+        ];
+        assert_eq!(
+            own_window_projects(&windows),
+            HashSet::from(["/b".to_owned(), "/c".to_owned()])
+        );
+        assert!(own_window_projects(&[(1, WindowKind::Main)]).is_empty());
+    }
+
+    #[test]
+    fn with_two_shell_windows_the_active_one_gets_the_action() {
+        assert_eq!(
+            action_window(Some(1), Some(2), &[1, 2], None),
+            Target::Root(1)
+        );
+        assert_eq!(
+            action_window(Some(2), Some(1), &[1, 2], None),
+            Target::Root(2)
+        );
+    }
 
     #[test]
     fn an_active_root_gets_the_action() {

@@ -62,6 +62,8 @@ pub(crate) struct Shell {
     store: Arc<Mutex<Store>>,
     /// The window this Shell is the root of.
     window: AnyWindowHandle,
+    /// The main window, or the window of one project.
+    kind: WindowKind,
     view: ViewKind,
     /// The conversation shown, and its project.
     selected: Option<Selected>,
@@ -88,18 +90,21 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
-    /// The Shell of a new window. A folder argument (`open`) selects that project in the
-    /// Code view; else the saved main window (`restore`) comes back, or the last project of
-    /// an older release opens in the Agents view. `no_restore` keeps only the folder.
+    /// The Shell of a new window of `kind`. A project window shows its project; a main
+    /// window comes back as `restore` says, or opens the last project of an older release in
+    /// the Agents view. The main window never shows a project with a window of its own.
     pub fn new(
         store: Arc<Mutex<Store>>,
+        kind: WindowKind,
         restore: Option<OpenWindow>,
-        open: Option<PathBuf>,
-        no_restore: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window.set_window_title(&window_title(None));
+        let own_root = match &kind {
+            WindowKind::Project { root } => Some(root.as_str()),
+            WindowKind::Main => None,
+        };
+        window.set_window_title(&window_title(own_root));
         let conversation = cx.new(|cx| ConversationView::new(window, cx));
         let subscriptions = vec![
             crate::appearance::install(window, cx),
@@ -122,9 +127,13 @@ impl Shell {
             .lock()
             .ok()
             .and_then(|store| store.last_project().ok().flatten());
+        let own_windows = routing::own_window_projects(&routing::window_kinds(cx));
+        let (view, project) = initial_window(&kind, restore.clone(), last_project);
+        let project = project.filter(|project| shows_project(&kind, project, &own_windows));
         let mut shell = Self {
             store,
             window: window.window_handle(),
+            kind,
             view: ViewKind::Agents,
             selected: None,
             conversation,
@@ -145,24 +154,115 @@ impl Shell {
             &cx.text_system().all_font_names(),
         );
         crate::appearance::set_fonts(cx, &fonts);
-        let wanted = restore.as_ref().and_then(|window| window.selected.clone());
-        let folder = open
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned());
-        let (view, project) = initial_window(restore, folder, last_project, no_restore);
         shell.view = view;
-        match (open, project) {
-            (Some(folder), _) => shell.open_folder(folder, window, cx),
-            (None, Some(project)) => {
-                let task = wanted
-                    .filter(|selected| selected.project == project)
-                    .map(|selected| selected.task);
-                shell.open_saved(project, task, window, cx);
-            }
-            (None, None) => {}
+        if let Some(project) = project {
+            let task = restore
+                .and_then(|window| window.selected)
+                .filter(|selected| selected.project == project)
+                .map(|selected| selected.task);
+            shell.open_saved(project, task, window, cx);
         }
         shell.show_view(view, window, cx);
         shell
+    }
+
+    /// Whether this window shows the project `project` (its key): a project window shows only
+    /// its project, and the main window every project without a window of its own.
+    fn shows(&self, project: &str, cx: &App) -> bool {
+        let own_windows = routing::own_window_projects(&routing::window_kinds(cx));
+        shows_project(&self.kind, project, &own_windows)
+    }
+
+    /// Brings the window to the front and shows conversation `task` of `project`, or the
+    /// project's initial conversation when `task` is none and the window shows another
+    /// project. A conversation that shows already stays where it is.
+    pub(crate) fn reveal(
+        &mut self,
+        project: String,
+        task: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.activate_window();
+        let shown = self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.project == project);
+        match task {
+            Some(task) => self.show_from_sidebar(project, task, window, cx),
+            None if !shown => self.select_project(project, window, cx),
+            None => {}
+        }
+    }
+
+    /// Lets the project at `root` (its key) go to a window of its own. Its editor saves and
+    /// closes, and when this window shows the project it shows the next project in the
+    /// sidebar, or none. Refuses, and says why, while the editor cannot close.
+    pub(crate) fn detach_project(
+        &mut self,
+        root: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(workspace) = self.workspaces.get(root).cloned() {
+            if !workspace.update(cx, |workspace, cx| workspace.flush_for_close(cx)) {
+                // The editor says why in its status bar, which shows only in its Code view.
+                let on_screen = self.view == ViewKind::Code
+                    && self
+                        .selected
+                        .as_ref()
+                        .is_some_and(|selected| selected.project == root);
+                if !on_screen {
+                    self.notice(
+                        format!(
+                            "Could not open {} in a new window: its editor cannot close now.",
+                            project_name(root)
+                        ),
+                        cx,
+                    );
+                }
+                return false;
+            }
+            self.workspaces.remove(root);
+        }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.project == root)
+        {
+            let mut elsewhere = routing::own_window_projects(&routing::window_kinds(cx));
+            elsewhere.insert(root.to_owned());
+            if let Some(next) = agents_view::next_project(&self.sidebar, root, &elsewhere) {
+                self.select_project(next, window, cx);
+            }
+            // With no next project, or when it could not open.
+            if self
+                .selected
+                .as_ref()
+                .is_some_and(|selected| selected.project == root)
+            {
+                self.clear_selection(window, cx);
+            }
+        }
+        true
+    }
+
+    /// Shows no conversation: the Agents view offers to open a folder, and the Code view
+    /// shows the welcome view.
+    fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation
+            .update(cx, |conversation, cx| conversation.reset(cx));
+        for workspace in self.all_workspaces() {
+            workspace.update(cx, |workspace, _| workspace.forget_chat_requests());
+        }
+        window.set_window_title(&window_title(None));
+        self.selected = None;
+        if self.view == ViewKind::Code {
+            self.current_workspace(window, cx);
+        }
+        self.save_windows();
+        self.retarget_settings(window, cx);
+        cx.notify();
     }
 
     /// Shows `view`, and remembers it for the next launch.
@@ -200,7 +300,8 @@ impl Shell {
     }
 
     /// Shows conversation `task` of the project `project` (its key), and remembers it for
-    /// the next launch. The Code view shows that project's editor.
+    /// the next launch. The Code view shows that project's editor. A project that this
+    /// window does not show opens in the window that shows it.
     pub fn select(
         &mut self,
         project: String,
@@ -208,6 +309,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.shows(&project, cx) {
+            routing::show_elsewhere(project, Some(task), cx);
+            return;
+        }
         let root = PathBuf::from(&project);
         self.conversation.update(cx, |conversation, cx| {
             conversation.show(&root, &task, window, cx)
@@ -255,7 +360,8 @@ impl Shell {
     }
 
     /// Opens the project folder at `path` on its selected conversation (else its newest,
-    /// else a new one), in the view shown now.
+    /// else a new one), in the view shown now. A project window opens another folder in the
+    /// main window.
     pub fn open_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let project = match Project::open(&path) {
             Ok(project) => project,
@@ -264,6 +370,10 @@ impl Shell {
                 return;
             }
         };
+        if !self.shows(project.key(), cx) {
+            routing::show_elsewhere(project.key().to_owned(), None, cx);
+            return;
+        }
         match conversations(cx).read(cx).initial_task(&project.root) {
             Ok(task) => self.select(project.key().to_owned(), task, window, cx),
             Err(error) => self.notice(
@@ -508,8 +618,11 @@ impl Shell {
         }
     }
 
-    /// Saves the window for the next launch.
+    /// Saves the window for the next launch. Only the main window comes back.
     fn save_windows(&self) {
+        if self.kind != WindowKind::Main {
+            return;
+        }
         if let Ok(mut store) = self.store.lock() {
             // Only the next launch reads it: a failure changes nothing now.
             let _ = store.save_open_windows(&[self.snapshot()]);
@@ -524,7 +637,7 @@ impl Shell {
     }
 
     /// Shows `text` as an error: in the status bar of the Code view, else in a notification.
-    fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
         let text = text.into();
         if self.view == ViewKind::Code
             && let Some(workspace) = self.shown_workspace()
@@ -708,28 +821,35 @@ pub(crate) fn view_switch(view: ViewKind) -> impl IntoElement {
         )
 }
 
-/// What a window shows when it opens: its view and the project it selects. A folder
-/// argument opens that project in the Code view; a saved main window comes back as it was;
-/// a last project from an older release opens in the Agents view; else nothing is
-/// selected. `no_restore` keeps only the folder argument.
+/// What a window of `kind` shows when it opens: its view and the project it selects. A
+/// project window shows its project, in its saved view; a saved main window comes back as
+/// it was; else the main window opens a last project from an older release in the Agents
+/// view, or nothing.
 fn initial_window(
+    kind: &WindowKind,
     restore: Option<OpenWindow>,
-    open: Option<String>,
     last_project: Option<String>,
-    no_restore: bool,
 ) -> (ViewKind, Option<String>) {
-    if let Some(folder) = open {
-        return (ViewKind::Code, Some(folder));
-    }
-    if no_restore {
-        return (ViewKind::Agents, None);
-    }
-    match restore.filter(|window| window.kind == WindowKind::Main) {
-        Some(window) => (
+    let restore = restore.filter(|window| window.kind == *kind);
+    match (kind, restore) {
+        (WindowKind::Project { root }, restore) => (
+            restore.map_or(ViewKind::Agents, |window| window.view),
+            Some(root.clone()),
+        ),
+        (WindowKind::Main, Some(window)) => (
             window.view,
             window.selected.map(|selected| selected.project),
         ),
-        None => (ViewKind::Agents, last_project),
+        (WindowKind::Main, None) => (ViewKind::Agents, last_project),
+    }
+}
+
+/// Whether a window of `kind` shows the project `project`: a project window shows only its
+/// project, and the main window every project that is not in `own_windows`.
+fn shows_project(kind: &WindowKind, project: &str, own_windows: &HashSet<String>) -> bool {
+    match kind {
+        WindowKind::Project { root } => root == project,
+        WindowKind::Main => !own_windows.contains(project),
     }
 }
 
@@ -759,7 +879,8 @@ fn window_title(project: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window, toggled, window_title};
+    use super::{initial_window, shows_project, toggled, window_title};
+    use std::collections::HashSet;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
 
     fn saved(view: ViewKind, project: Option<&str>) -> OpenWindow {
@@ -773,36 +894,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_folder_argument_opens_its_project_in_the_code_view() {
-        assert_eq!(
-            initial_window(
-                Some(saved(ViewKind::Agents, Some("/saved"))),
-                Some("/folder".to_owned()),
-                Some("/last".to_owned()),
-                false,
-            ),
-            (ViewKind::Code, Some("/folder".to_owned()))
-        );
-        assert_eq!(
-            initial_window(None, Some("/folder".to_owned()), None, true),
-            (ViewKind::Code, Some("/folder".to_owned()))
-        );
+    fn project(root: &str) -> WindowKind {
+        WindowKind::Project {
+            root: root.to_owned(),
+        }
     }
 
     #[test]
     fn a_saved_main_window_comes_back_in_its_view_with_its_project() {
         assert_eq!(
             initial_window(
+                &WindowKind::Main,
                 Some(saved(ViewKind::Code, Some("/saved"))),
-                None,
                 Some("/last".to_owned()),
-                false,
             ),
             (ViewKind::Code, Some("/saved".to_owned()))
         );
         assert_eq!(
-            initial_window(Some(saved(ViewKind::Agents, None)), None, None, false),
+            initial_window(&WindowKind::Main, Some(saved(ViewKind::Agents, None)), None),
             (ViewKind::Agents, None)
         );
     }
@@ -810,23 +919,23 @@ mod tests {
     #[test]
     fn a_last_project_alone_opens_in_the_agents_view() {
         assert_eq!(
-            initial_window(None, None, Some("/last".to_owned()), false),
+            initial_window(&WindowKind::Main, None, Some("/last".to_owned())),
             (ViewKind::Agents, Some("/last".to_owned()))
         );
     }
 
     #[test]
-    fn nothing_or_no_restore_opens_the_agents_view_with_no_project() {
+    fn nothing_or_a_main_window_saved_empty_opens_the_agents_view_with_no_project() {
         assert_eq!(
-            initial_window(None, None, None, false),
+            initial_window(&WindowKind::Main, None, None),
             (ViewKind::Agents, None)
         );
+        // A folder argument and --no-restore start the main window this way.
         assert_eq!(
             initial_window(
-                Some(saved(ViewKind::Code, Some("/saved"))),
-                None,
+                &WindowKind::Main,
+                Some(saved(ViewKind::Agents, None)),
                 Some("/last".to_owned()),
-                true,
             ),
             (ViewKind::Agents, None)
         );
@@ -834,16 +943,53 @@ mod tests {
 
     #[test]
     fn a_saved_project_window_is_not_the_main_window() {
-        let project = OpenWindow {
-            kind: WindowKind::Project {
-                root: "/saved".to_owned(),
-            },
+        let window = OpenWindow {
+            kind: project("/saved"),
             ..saved(ViewKind::Code, Some("/saved"))
         };
         assert_eq!(
-            initial_window(Some(project), None, Some("/last".to_owned()), false),
+            initial_window(&WindowKind::Main, Some(window), Some("/last".to_owned())),
             (ViewKind::Agents, Some("/last".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_project_window_shows_its_project_in_its_saved_view() {
+        let window = OpenWindow {
+            kind: project("/b"),
+            ..saved(ViewKind::Code, Some("/b"))
+        };
+        assert_eq!(
+            initial_window(&project("/b"), Some(window), Some("/last".to_owned())),
+            (ViewKind::Code, Some("/b".to_owned()))
+        );
+        assert_eq!(
+            initial_window(&project("/b"), None, Some("/last".to_owned())),
+            (ViewKind::Agents, Some("/b".to_owned()))
+        );
+        // The main window's saved state is not the project window's.
+        assert_eq!(
+            initial_window(
+                &project("/b"),
+                Some(saved(ViewKind::Code, Some("/a"))),
+                None
+            ),
+            (ViewKind::Agents, Some("/b".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_project_window_shows_only_its_project() {
+        let none = HashSet::new();
+        assert!(shows_project(&project("/b"), "/b", &none));
+        assert!(!shows_project(&project("/b"), "/a", &none));
+    }
+
+    #[test]
+    fn the_main_window_shows_every_project_without_a_window_of_its_own() {
+        let own = HashSet::from(["/b".to_owned()]);
+        assert!(shows_project(&WindowKind::Main, "/a", &own));
+        assert!(!shows_project(&WindowKind::Main, "/b", &own));
     }
 
     #[test]

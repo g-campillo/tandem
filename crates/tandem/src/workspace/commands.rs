@@ -9,6 +9,7 @@ mod navigation;
 mod selection;
 
 use super::*;
+use crate::routing::{NewWindow, OpenFolderInNewWindow};
 use crate::shell::{ShowAgents, ShowCode, ToggleView};
 use gpui_kit::component::command::CommandState;
 use tandem_core::edit::comment::LineComment;
@@ -271,6 +272,15 @@ fn file() -> Vec<CommandSpec> {
     use MenuId::File;
     vec![
         spec::<OpenProject>("Open Folder…", File, "⌘O", &[], Global).existing(),
+        spec::<NewWindow>("New Window", File, "⇧⌘N", &["cmd-shift-n"], Global).existing(),
+        spec::<OpenFolderInNewWindow>(
+            "Open Folder in New Window…",
+            File,
+            "⌥⌘O",
+            &["cmd-alt-o"],
+            Global,
+        )
+        .existing(),
         spec::<ShowRecent>("Recent Projects", File, "⌃R", &["ctrl-r"], NotTerminal).existing(),
         spec::<NewFile>("New File", File, "⌘N", &[], Global).existing(),
         spec::<Save>("Save", File, "⌘S", &[], Global).existing(),

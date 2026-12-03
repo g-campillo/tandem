@@ -11,7 +11,7 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tandem_core::Store;
-use tandem_core::windows::WindowKind;
+use tandem_core::windows::{OpenWindow, ViewKind, WindowKind};
 use workspace::*;
 
 fn main() -> Result<()> {
@@ -53,8 +53,16 @@ fn main() -> Result<()> {
         }
     }
     let store = Arc::new(Mutex::new(Store::open(&state_dir)?));
-    // The main window as it was at the last quit. Damaged saved windows count as none.
-    let saved = if restore {
+    // The main window as it was at the last quit. Damaged saved windows count as none. A
+    // folder argument or --no-restore starts it with nothing selected; the folder opens
+    // once the window is open.
+    let saved = if project.is_some() || !restore {
+        Some(OpenWindow {
+            kind: WindowKind::Main,
+            view: ViewKind::Agents,
+            selected: None,
+        })
+    } else {
         store
             .lock()
             .unwrap()
@@ -63,8 +71,6 @@ fn main() -> Result<()> {
             .into_iter()
             .next()
             .filter(|window| window.kind == WindowKind::Main)
-    } else {
-        None
     };
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
@@ -75,6 +81,7 @@ fn main() -> Result<()> {
                 std::env::var_os("TANDEM_CLAUDE_OFFLINE").is_some_and(|value| value == "1"),
                 cx,
             );
+            routing::install(store.clone(), cx);
             // Every Workspace starts from the saved look, layout and editor settings, and
             // adopts what another Workspace changes.
             {
@@ -130,6 +137,8 @@ fn main() -> Result<()> {
                 ]),
                 Menu::new("File").items([
                     MenuItem::action("Open Folder…", OpenProject),
+                    MenuItem::action("New Window", routing::NewWindow),
+                    MenuItem::action("Open Folder in New Window…", routing::OpenFolderInNewWindow),
                     MenuItem::action("Recent Projects", ShowRecent),
                     MenuItem::action("New File", NewFile),
                     MenuItem::action("Save", Save),
@@ -181,72 +190,28 @@ fn main() -> Result<()> {
             commands::install(cx);
             cx.on_action(|_: &Quit, cx| {
                 // Every window flushes, so each one says why it cannot close.
-                let close = routing::roots(cx)
-                    .into_iter()
-                    .fold(true, |close, root| match root {
-                        routing::WindowRoot::Shell(shell) => {
-                            shell
-                                .update(cx, |shell, cx| shell.flush_for_close(cx))
-                                .unwrap_or(true)
-                                && close
-                        }
-                    });
+                let mut close = true;
+                for shell in routing::shells(cx) {
+                    close &= shell
+                        .update(cx, |shell, cx| shell.flush_for_close(cx))
+                        .unwrap_or(true);
+                }
                 if close {
                     cx.quit();
                 }
             });
-            let handle = gpui_kit::open_window(
-                WindowOptions {
-                    // The workspace sets the blur behind this transparent window.
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    window_min_size: Some(size(px(900.0), px(600.0))),
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1280.0), px(820.0)),
-                        cx,
-                    ))),
-                    ..gpui_kit::component::TitleBar::window_options()
-                },
-                cx,
-                move |window, cx| {
-                    let shell = cx.new(|cx| {
-                        shell::Shell::new(store.clone(), saved, project, !restore, window, cx)
-                    });
-                    let closing = shell.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        closing
-                            .update(cx, |shell, cx| {
-                                let close = shell.flush_for_close(cx);
-                                // Settings belongs to this window, and the app quits
-                                // once no window is left.
-                                if close {
-                                    routing::close_settings(cx);
-                                }
-                                close
-                            })
-                            .unwrap_or(true)
-                    });
-                    shell
-                },
-            )
-            .expect("open Tandem window");
-            // The component RootPlugin supplies an opaque background by default.
-            // Override only this root so app chrome can expose the native material;
-            // component/editor/popover surfaces keep their opaque theme colors.
-            #[cfg(target_os = "macos")]
-            handle
-                .0
-                .update(cx, |_, window, cx| {
-                    gpui_kit::base::Root::update(window, cx, |root, _, cx| {
-                        root.style().background = Some(Hsla::transparent_black().into());
-                        cx.notify();
-                    });
-                })
-                .expect("set Tandem root material");
-            let window = handle.0;
-            routing::register(window, routing::WindowRoot::Shell(handle.1.downgrade()), cx);
-            cx.observe_release(&handle.1, move |_, cx| routing::unregister(window, cx))
-                .detach();
+            let window = routing::open_shell_window(WindowKind::Main, saved, cx)
+                .expect("open Tandem window");
+            if let Some(folder) = project {
+                routing::defer_on_shell(
+                    window,
+                    move |shell, window, cx| {
+                        shell.open_folder(folder, window, cx);
+                        shell.set_view(ViewKind::Code, window, cx);
+                    },
+                    cx,
+                );
+            }
             cx.activate(true);
         });
     Ok(())
