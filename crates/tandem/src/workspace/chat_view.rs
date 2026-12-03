@@ -8,6 +8,7 @@ use super::chat_timeline::{
 use super::chat_tools::{claude_header, timeline_row};
 use super::chrome_logic::tooltip;
 use super::commands::shortcut;
+use super::composer_attach::attachment_chip;
 use super::conversation::{ConversationRequest, ConversationView};
 use super::fonts::FaceStyle as _;
 use super::panels::code_note;
@@ -665,10 +666,34 @@ impl ConversationView {
     fn you_row(&self, item: &ChatItem, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
-        let text = match &item.kind {
-            ItemKind::User { text, .. } => text.clone(),
-            _ => String::new(),
+        let (text, attachments) = match &item.kind {
+            ItemKind::User { text, attachments } => (text.clone(), attachments.as_slice()),
+            _ => (String::new(), &[][..]),
         };
+        // A message of files alone shows only their chips.
+        let bubble = (!text.is_empty() || attachments.is_empty()).then(|| {
+            div()
+                .max_w(relative(0.85))
+                .min_w_0()
+                .px_3()
+                .py_2()
+                .rounded(px(RADIUS_CARD))
+                .bg(p.selected)
+                .text_color(p.selected_foreground)
+                .child(text)
+        });
+        let chips = (!attachments.is_empty()).then(|| {
+            div()
+                .id(("chat-item-chips", item.id as usize))
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap_1()
+                .max_w(relative(0.85))
+                .children(attachments.iter().enumerate().map(|(index, attachment)| {
+                    attachment_chip(("chip", index), attachment, None, cx)
+                }))
+        });
         div()
             .id(("chat-item", item.id as usize))
             .v_flex()
@@ -677,17 +702,8 @@ impl ConversationView {
             .min_w_0()
             .pb_3()
             .child(speaker("You", p, small))
-            .child(
-                div()
-                    .max_w(relative(0.85))
-                    .min_w_0()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(RADIUS_CARD))
-                    .bg(p.selected)
-                    .text_color(p.selected_foreground)
-                    .child(text),
-            )
+            .children(bubble)
+            .children(chips)
             .into_any_element()
     }
 
@@ -1737,11 +1753,13 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let draft_is_empty = self.composer.read(cx).value().trim().is_empty();
+        let draft_is_empty =
+            self.composer.read(cx).value().trim().is_empty() && self.draft_attachments.is_empty();
         let mode = view::composer_mode(state, draft_is_empty);
         let weak = cx.entity().downgrade();
         let efforts = view::effort_choices(state);
         let focused = self.composer.focus_handle(cx).is_focused(window);
+        let focus = p.focus;
         // The box draws the field's border, fill and focus ring, so the button sits inside
         // them, beside the message at its bottom right: the box is one line tall while the
         // message is, and grows with it up to eight lines.
@@ -1759,15 +1777,31 @@ impl ConversationView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.composer.focus_handle(cx).focus(window, cx)),
             )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.attach_paths(paths.paths().to_vec(), cx)
+            }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(focus))
+            .child(
+                div()
+                    .flex_none()
+                    .pl(px(6.))
+                    .pb(px(6.))
+                    .child(self.attach_button(cx)),
+            )
             .child(
                 // The field fills its frame, so a column of its own gives it the width
-                // left of the button.
-                div().v_flex().flex_1().min_w_0().child(
-                    Textarea::new(&self.composer)
-                        .appearance(false)
-                        .aria_label("Message Claude")
-                        .face(&ui_fonts(cx).chat),
-                ),
+                // between the buttons.
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .children(self.draft_chips(cx))
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .aria_label("Message Claude")
+                            .face(&ui_fonts(cx).chat),
+                    ),
             )
             .child(
                 div()

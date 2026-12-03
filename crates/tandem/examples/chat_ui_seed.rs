@@ -1,19 +1,20 @@
 //! Offline seed for checking the chat panel and the Agents view by hand. It writes a small
-//! project and a state folder with ten tasks: one in Plan, whose transcript has a reply with
-//! fenced code; one in a guided Build with stored guidance for its first step at all three
-//! help levels (selected); one guided step whose Beginner guidance replaces a line; one
-//! guided command step; one whose first step Claude did in a takeover, with the three changed
-//! files waiting for Keep or Undo; one guided build with every step finished, waiting for its
-//! final check; one finished task with its Task complete card; and three short conversations,
-//! so the sidebar lists more than eight. A second project, `project-b`, has one conversation
-//! where Claude builds, and a third, `missing`, has a conversation but no folder. It starts
-//! no helper and uses no Claude subscription.
+//! project and a state folder with ten tasks: one in Plan, whose first message has
+//! Cargo.toml and src/cli.rs attached and whose transcript has a reply with fenced code; one
+//! in a guided Build with stored guidance for its first step at all three help levels
+//! (selected); one guided step whose Beginner guidance replaces a line; one guided command
+//! step; one whose first step Claude did in a takeover, with the three changed files waiting
+//! for Keep or Undo; one guided build with every step finished, waiting for its final check;
+//! one finished task with its Task complete card; and three short conversations, so the
+//! sidebar lists more than eight. A second project, `project-b`, has one conversation where
+//! Claude builds, and a third, `missing`, has a conversation but no folder. It starts no
+//! helper and uses no Claude subscription.
 use anyhow::{Result, ensure};
 use std::{fs, path::PathBuf};
 use tandem_core::chat::{
-    ActivityKind, BreakdownItem, Builder, ChangeSet, ChangeSetStatus, ChatTask, Decision,
-    EditAction, EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode, Phase, Placement,
-    Plan, PlanStep, StepKind, TakeoverScope,
+    ActivityKind, Attachment, AttachmentKind, BreakdownItem, Builder, ChangeSet, ChangeSetStatus,
+    ChatTask, Decision, EditAction, EditLocation, FileChange, Guidance, HelpLevel, ItemKind, Mode,
+    Phase, Placement, Plan, PlanStep, StepKind, TakeoverScope,
 };
 use tandem_core::takeover::Snapshot;
 use tandem_core::{Project, Store, new_id, now_ms};
@@ -399,8 +400,17 @@ fn main() -> Result<()> {
     task.phase = Phase::Plan;
     task.plan = Some(plan.clone());
     store.save_chat_task(&task)?;
+    let attachments = ["Cargo.toml", "src/cli.rs"]
+        .map(|file| Attachment {
+            path: project.root.join(file).to_string_lossy().into_owned(),
+            kind: AttachmentKind::Text,
+        })
+        .to_vec();
     for kind in [
-        ItemKind::user("Add a --json flag to the CLI"),
+        ItemKind::User {
+            text: "Add a --json flag to the CLI".into(),
+            attachments,
+        },
         ItemKind::activity(ActivityKind::Read, "src/cli.rs"),
         ItemKind::activity(ActivityKind::Search, "\"clap bool flag\""),
         ItemKind::Assistant {

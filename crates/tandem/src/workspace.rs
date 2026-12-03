@@ -8,6 +8,8 @@ mod chrome;
 mod chrome_logic;
 mod code_view;
 pub mod commands;
+mod composer_attach;
+mod composer_logic;
 mod conversation;
 pub(crate) mod fonts;
 mod hover;

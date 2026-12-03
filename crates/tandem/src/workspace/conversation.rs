@@ -20,7 +20,7 @@ use std::path::Path;
 use tandem_claude::gate::HANDOVER_RUNNING;
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
 use tandem_claude::{ChatState, TakeoverRequest, UserMessage};
-use tandem_core::chat::{Builder, Mode, Phase};
+use tandem_core::chat::{Attachment, Builder, Mode, Phase};
 
 /// The message box starts one line tall and grows with its text, wrapped lines included,
 /// up to this many lines; a longer message scrolls inside the box.
@@ -64,6 +64,9 @@ pub(crate) struct ConversationView {
     /// show.
     listed_activity: HashMap<String, ConversationActivity>,
     pub(super) composer: Entity<TextareaState>,
+    /// The files attached to the message in the composer. Like its text, they stay when
+    /// another conversation is shown.
+    pub(super) draft_attachments: Vec<Attachment>,
     pub(super) scroll: ScrollHandle,
     /// The task shown at the last state change, so another task opens at its latest
     /// message.
@@ -168,6 +171,7 @@ impl ConversationView {
             branch: None,
             listed_activity: HashMap::new(),
             composer,
+            draft_attachments: Vec::new(),
             scroll: ScrollHandle::default(),
             shown_task: None,
             tab_memory: TabMemory::default(),
@@ -366,18 +370,20 @@ impl ConversationView {
             .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
-    /// Puts the text of the unsent `message` back in the composer, unless the composer has
-    /// another message.
+    /// Puts the text and the attachments of the unsent `message` back in the composer,
+    /// unless the composer has another message.
     pub(crate) fn restore_draft(
-        &self,
+        &mut self,
         message: UserMessage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.composer.read(cx).value().is_empty() {
+        if self.composer.read(cx).value().is_empty() && self.draft_attachments.is_empty() {
             self.composer.update(cx, |composer, cx| {
                 composer.set_value(message.text, window, cx)
             });
+            self.draft_attachments = message.attachments;
+            cx.notify();
         }
     }
 
@@ -492,7 +498,9 @@ impl ConversationView {
             return;
         };
         let text = self.composer.read(cx).value().to_string();
-        if view::composer_mode(&state, text.trim().is_empty()) != ComposerMode::Send {
+        // Files alone make a message too.
+        let draft_is_empty = text.trim().is_empty() && self.draft_attachments.is_empty();
+        if view::composer_mode(&state, draft_is_empty) != ComposerMode::Send {
             return;
         }
         let takeover_here = self
@@ -509,7 +517,20 @@ impl ConversationView {
             .task
             .as_ref()
             .is_some_and(|task| task.phase == Phase::Build && task.mode == Mode::Takeover);
-        let message = UserMessage::from(text);
+        // A file may have changed or gone since it was attached.
+        let attachments = match self
+            .draft_attachments
+            .iter()
+            .map(|attachment| tandem_core::attachment::check(Path::new(&attachment.path)))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(attachments) => attachments,
+            Err(error) => {
+                cx.emit(ConversationRequest::Refused(error));
+                return;
+            }
+        };
+        let message = UserMessage { text, attachments };
         if building_the_rest {
             // The answer lets Claude go on editing files on disk, and the controller refuses
             // while buffers are unsaved: the host saves them first.
@@ -519,6 +540,7 @@ impl ConversationView {
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.draft_attachments.clear();
         // Sending goes to the latest message, so the reply shows as it arrives.
         self.scroll.scroll_to_bottom();
         cx.notify();
