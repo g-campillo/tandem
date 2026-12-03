@@ -94,6 +94,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS project_tools(root TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS chat_task(id TEXT PRIMARY KEY, root TEXT NOT NULL, updated INTEGER NOT NULL, data TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS chat_task_root_updated ON chat_task(root, updated);
             CREATE TABLE IF NOT EXISTS chat_selection(root TEXT PRIMARY KEY, task_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS chat_item(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS chat_item_task ON chat_item(task_id, id);
@@ -113,6 +114,18 @@ impl Store {
             .connection
             .prepare("SELECT root FROM workspace ORDER BY opened DESC LIMIT 12")?
             .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Every project's latest activity in milliseconds: opened in the editor (`workspace.opened`)
+    /// or a conversation updated (`chat_task.updated`). Newest first, ties by root.
+    pub fn project_activity(&self) -> Result<Vec<(String, i64)>> {
+        Ok(self
+            .connection
+            .prepare(
+                "SELECT root, MAX(at) FROM (SELECT root, opened AS at FROM workspace UNION ALL SELECT root, updated AS at FROM chat_task) GROUP BY root ORDER BY 2 DESC, root",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
