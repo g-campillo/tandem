@@ -5,7 +5,7 @@ use super::chat_timeline::{
     BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Row, block_max_height, dot_state,
     fence_label, in_running_turn, timeline,
 };
-use super::chat_tools::{claude_header, timeline_row};
+use super::chat_tools::{SPARK, claude_header, marked_row, spark, timeline_row};
 use super::chrome_logic::tooltip;
 use super::commands::shortcut;
 use super::conversation::{ConversationRequest, ConversationView};
@@ -848,8 +848,8 @@ impl ConversationView {
         self.with_header(gutter, row, cx)
     }
 
-    /// The row at the bottom while Claude works: a working dot, what Claude is doing and
-    /// for how long.
+    /// The row at the bottom while Claude works: Claude's turning spark, what Claude is doing
+    /// and for how long.
     fn working_row(
         &self,
         working: Option<&WorkingRow>,
@@ -871,9 +871,9 @@ impl ConversationView {
             .text_color(p.secondary_foreground)
             .child(ShimmerText::new(label).id("chat-working-label"))
             .children(elapsed.map(|elapsed| div().child(elapsed)));
-        let row = timeline_row(
-            "chat-working-dot",
-            DotState::Working,
+        let row = marked_row(
+            spark("chat-working-spark", p.foreground),
+            SPARK,
             gutter,
             self.dot_top(0., cx),
             4.,
