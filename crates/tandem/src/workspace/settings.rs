@@ -22,22 +22,26 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use std::rc::Rc;
 use tandem_claude::{Connection, HelperInstall, view};
-use tandem_core::chat::{HelpLevel, PermissionMode};
+use tandem_core::chat::{HelpLevel, PermissionMode, WhileWorking};
 
 const SUBSCRIPTION_NOTE: &str = "Tandem uses your Claude subscription through Claude Code. It never asks for or stores an API key.";
 const USE_MY_SETUP_NOTE: &str = "Loads your Claude Code settings, CLAUDE.md files, MCP servers, skills, plugins and this project's .claude folder, as running claude here would. Turn it off for projects you do not trust.";
 const PERMISSIONS_NOTE: &str = "Ask asks before commands Tandem does not allow, Auto asks only about risky ones, and Bypass never asks and lets Claude edit files outside a takeover. Undo cannot reverse what runs outside a takeover. Switching to or from Bypass reopens the session and waits until Claude is idle.";
+const WHILE_WORKING_NOTE: &str = "What Send does while Claude works. Steer gives Claude your message at its next step, in the same turn; Queue sends it as the next turn once Claude finishes. Guided steps, checks, takeovers and messages that start with / always queue.";
 const HELP_LEVEL_NOTE: &str = "Every level explains why. Beginner shows the full code, Intermediate pseudocode, and Expert a short description.";
 const LIMITS_NOTE: &str = "A local ad hoc macOS build: not notarized, and untested on other Macs and on Windows. It opens UTF-8 files up to 2 MiB in at most 32 tabs, and undo lasts one session.";
 
 /// The titles of Behaviour's settings.
 const USE_MY_SETUP: &str = "Use my Claude Code setup";
 const PERMISSIONS: &str = "Permissions";
+const WHILE_WORKING: &str = "While Claude works";
 
 /// What a search for Use my Claude Code setup matches, besides its title and description.
 const USE_MY_SETUP_KEYWORDS: &[&str] = &["claude.md", "mcp", "skills", "plugins", "trust"];
 /// What a search for Permissions matches, besides its title and description.
 const PERMISSIONS_KEYWORDS: &[&str] = &["ask", "auto", "bypass", "approve", "mode"];
+/// What a search for While Claude works matches, besides its title and description.
+const WHILE_WORKING_KEYWORDS: &[&str] = &["steer", "queue", "send", "busy", "message"];
 /// What a search for the help levels matches.
 const HELP_LEVEL_KEYWORDS: &[&str] = &[
     "help level",
@@ -510,10 +514,11 @@ fn sign_in_row(
 
 /// Behaviour's row while no folder is open, which a search for its settings finds.
 fn no_folder_behaviour_row() -> SettingItem {
-    let keywords: Vec<&'static str> = [USE_MY_SETUP, PERMISSIONS]
+    let keywords: Vec<&'static str> = [USE_MY_SETUP, PERMISSIONS, WHILE_WORKING]
         .into_iter()
         .chain(USE_MY_SETUP_KEYWORDS.iter().copied())
         .chain(PERMISSIONS_KEYWORDS.iter().copied())
+        .chain(WHILE_WORKING_KEYWORDS.iter().copied())
         .collect();
     text_row("Open a folder to choose how Claude works in it.", &keywords)
 }
@@ -650,6 +655,15 @@ impl Workspace {
             })
             .collect();
         let permissions_weak = weak.clone();
+        let while_working_weak = weak.clone();
+        let while_working = vec![
+            Choice::new(
+                WhileWorking::Steer,
+                "Steer: Claude reads it at its next step",
+            )
+            .short("Steer"),
+            Choice::new(WhileWorking::Queue, "Queue: send it when Claude finishes").short("Queue"),
+        ];
         let behaviour = behaviour.items([
             SettingItem::new(
                 USE_MY_SETUP,
@@ -677,6 +691,21 @@ impl Workspace {
             )
             .description(PERMISSIONS_NOTE)
             .keywords(PERMISSIONS_KEYWORDS.iter().copied()),
+            SettingItem::new(
+                WHILE_WORKING,
+                menu_field(
+                    WHILE_WORKING,
+                    while_working,
+                    state.prefs.while_working,
+                    move |choice, _, cx| {
+                        let _ = while_working_weak.update(cx, |view, cx| {
+                            view.chat_command(Command::SetWhileWorking(choice), cx)
+                        });
+                    },
+                ),
+            )
+            .description(WHILE_WORKING_NOTE)
+            .keywords(WHILE_WORKING_KEYWORDS.iter().copied()),
         ]);
 
         let levels = help_languages(state.prefs.help_levels.keys().map(String::as_str))
@@ -898,7 +927,15 @@ mod tests {
     #[test]
     fn without_a_folder_behaviour_and_help_level_are_found_by_the_settings_they_hold() {
         let behaviour = no_folder_behaviour_row();
-        for query in ["permissions", "use my claude code setup", "bypass", "mcp"] {
+        for query in [
+            "permissions",
+            "use my claude code setup",
+            "bypass",
+            "mcp",
+            "while claude works",
+            "steer",
+            "queue",
+        ] {
             assert!(found(&behaviour, query), "{query}");
         }
         let help = no_folder_help_level_row();

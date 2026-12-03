@@ -11,6 +11,7 @@ pub mod commands;
 mod composer_attach;
 mod composer_complete;
 mod composer_logic;
+mod composer_queue;
 mod conversation;
 pub(crate) mod fonts;
 mod hover;

@@ -19,7 +19,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use std::cell::RefCell;
 use std::path::Path;
 use tandem_claude::gate::HANDOVER_RUNNING;
-use tandem_claude::view::{self, ComposerMode, OpenTarget};
+use tandem_claude::queue::SendAction;
+use tandem_claude::view::{self, OpenTarget};
 use tandem_claude::{ChatState, TakeoverRequest, UserMessage};
 use tandem_core::chat::{Attachment, Builder, Mode, Phase};
 
@@ -507,25 +508,30 @@ impl ConversationView {
             return;
         };
         let text = self.composer.read(cx).value().to_string();
-        // Files alone make a message too.
-        let draft_is_empty = text.trim().is_empty() && self.draft_attachments.is_empty();
-        if view::composer_mode(&state, draft_is_empty) != ComposerMode::Send {
+        let Ok(action) =
+            view::composer_buttons(&state, &text, !self.draft_attachments.is_empty()).send
+        else {
             return;
-        }
-        let takeover_here = self
-            .link
-            .as_ref()
-            .is_some_and(|link| conversations(cx).read(cx).takeover_running(&link.project));
+        };
+        // Only a message that starts a turn waits for a takeover elsewhere or for saved
+        // buffers. One sent while Claude works steers or queues, as the controller decides.
+        let starts_a_turn = action == SendAction::Send;
+        let takeover_here = starts_a_turn
+            && self
+                .link
+                .as_ref()
+                .is_some_and(|link| conversations(cx).read(cx).takeover_running(&link.project));
         if takeover_here && !view::takeover_running(&state) {
             // Another conversation of the project takes over. The controller refuses too;
             // here the message stays in the composer.
             cx.emit(ConversationRequest::Refused(HANDOVER_RUNNING.to_owned()));
             return;
         }
-        let building_the_rest = state
-            .task
-            .as_ref()
-            .is_some_and(|task| task.phase == Phase::Build && task.mode == Mode::Takeover);
+        let building_the_rest = starts_a_turn
+            && state
+                .task
+                .as_ref()
+                .is_some_and(|task| task.phase == Phase::Build && task.mode == Mode::Takeover);
         // A file may have changed or gone since it was attached.
         let attachments = match self
             .draft_attachments

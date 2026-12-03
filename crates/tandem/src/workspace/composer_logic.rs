@@ -278,6 +278,16 @@ pub fn list_takes(key: ListKey, has_rows: bool) -> bool {
     key == ListKey::Close || has_rows
 }
 
+/// The message box after a click on the queued message `queued`: the message, then on a
+/// line of its own the draft that was there, unless it was blank.
+pub fn merge_draft(queued: &str, draft: &str) -> String {
+    if draft.trim().is_empty() {
+        queued.to_owned()
+    } else {
+        format!("{queued}\n{draft}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,6 +653,17 @@ mod tests {
         assert_eq!(remove_token("@a.rs now", 0..5), removal(0..6));
         assert_eq!(remove_token("x@a.rs now", 1..6), removal(1..6));
         assert_eq!(remove_token("see @a.rs\nnow", 4..9), removal(4..9));
+    }
+
+    #[test]
+    fn a_queued_message_takes_a_blank_draft_s_place() {
+        assert_eq!(merge_draft("Add tests", ""), "Add tests");
+        assert_eq!(merge_draft("Add tests", " \n "), "Add tests");
+    }
+
+    #[test]
+    fn a_queued_message_goes_above_the_draft() {
+        assert_eq!(merge_draft("Add tests", "and docs"), "Add tests\nand docs");
     }
 
     #[test]

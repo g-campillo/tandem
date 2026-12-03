@@ -30,9 +30,10 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
+use tandem_claude::queue::SendAction;
 use tandem_claude::view::{
-    self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerMode, ConnectionNotice, DoneCard,
-    StepBlock, StepCard, WorkingRow,
+    self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerButtons, ConnectionNotice,
+    DoneCard, StepBlock, StepCard, StopButton, WorkingRow,
 };
 use tandem_claude::{ChatState, TakeoverRequest};
 use tandem_core::chat::{
@@ -1742,9 +1743,10 @@ impl ConversationView {
         .into_any_element()
     }
 
-    /// The composer: on the Chat tab the build card's bar (`bar`), then one box with the
-    /// message and, inside it at the bottom right, the Send (or Stop) button; under the box
-    /// the Model, Effort and Permissions pickers and the usage rings.
+    /// The composer: on the Chat tab the build card's bar (`bar`), the queued messages, then
+    /// one box with the message and, inside it at the bottom right, Send with Stop beside it
+    /// while Claude works; under the box the Model, Effort and Permissions pickers and the
+    /// usage rings.
     fn chat_composer(
         &self,
         state: &ChatState,
@@ -1753,9 +1755,11 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
-        let draft_is_empty =
-            self.composer.read(cx).value().trim().is_empty() && self.draft_attachments.is_empty();
-        let mode = view::composer_mode(state, draft_is_empty);
+        let buttons = view::composer_buttons(
+            state,
+            &self.composer.read(cx).value(),
+            !self.draft_attachments.is_empty(),
+        );
         let weak = cx.entity().downgrade();
         let efforts = view::effort_choices(state);
         let focused = self.composer.focus_handle(cx).is_focused(window);
@@ -1808,7 +1812,7 @@ impl ConversationView {
                     .flex_none()
                     .pr(px(6.))
                     .pb(px(6.))
-                    .child(self.composer_action(mode, cx)),
+                    .child(self.composer_actions(buttons, cx)),
             );
         let message = self
             .list_keys(message, cx)
@@ -1825,6 +1829,7 @@ impl ConversationView {
             .when_some(state.banner.clone(), |d, banner| {
                 d.child(panel_error(div().child(banner), cx))
             })
+            .children(self.queue_panel(state, cx))
             .child(message)
             .child(
                 div()
@@ -1861,37 +1866,45 @@ impl ConversationView {
             .into_any_element()
     }
 
-    fn composer_action(&self, mode: ComposerMode, cx: &mut Context<Self>) -> AnyElement {
-        match mode {
-            ComposerMode::Send => Button::new("chat-send")
-                .icon(Lucide::ArrowUp)
-                .primary()
-                .small()
-                .accessibility_label("Send")
-                .tooltip(tooltip("Send", "↵"))
-                .on_click(cx.listener(|this, _, window, cx| this.chat_send(window, cx))),
-            ComposerMode::Stop => Button::new("chat-stop")
+    /// Stop, while a turn runs, then Send, which steers or queues while Claude works.
+    fn composer_actions(&self, buttons: ComposerButtons, cx: &mut Context<Self>) -> AnyElement {
+        let stop = buttons.stop.map(|stop| match stop {
+            StopButton::Stop => Button::new("chat-stop")
                 .icon(IconName::Square)
                 .danger()
                 .small()
                 .accessibility_label("Stop")
                 .tooltip(tooltip("Stop Claude", shortcut("Stop Claude")))
                 .on_click(cx.listener(|this, _, _, _| this.send(Command::Stop))),
-            ComposerMode::Stopping => Button::new("chat-stopping")
+            StopButton::Stopping => Button::new("chat-stopping")
                 .icon(Spinner::new())
                 .small()
                 .disabled(true)
                 .accessibility_label("Stopping…")
                 .tooltip("Stopping…"),
-            ComposerMode::Disabled(reason) => Button::new("chat-send")
-                .icon(Lucide::ArrowUp)
-                .primary()
-                .small()
-                .disabled(true)
-                .accessibility_label("Send")
-                .tooltip(reason),
-        }
-        .into_any_element()
+        });
+        let send = Button::new("chat-send")
+            .icon(Lucide::ArrowUp)
+            .primary()
+            .small()
+            .accessibility_label("Send");
+        let send = match buttons.send {
+            Ok(action) => send
+                .tooltip(match action {
+                    SendAction::Send => tooltip("Send", "↵"),
+                    SendAction::Steer => {
+                        tooltip("Send to Claude now: it reads this at its next step", "↵")
+                    }
+                    SendAction::Queue => tooltip("Queue: sends when Claude finishes", "↵"),
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.chat_send(window, cx))),
+            Err(reason) => send.disabled(true).tooltip(reason),
+        };
+        h_flex()
+            .gap_1()
+            .children(stop)
+            .child(send)
+            .into_any_element()
     }
 }
 
