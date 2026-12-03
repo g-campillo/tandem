@@ -1810,6 +1810,9 @@ impl ConversationView {
                     .pb(px(6.))
                     .child(self.composer_action(mode, cx)),
             );
+        let message = self
+            .list_keys(message, cx)
+            .children(self.composer_list(focused, cx));
         div()
             .v_flex()
             .flex_shrink_0()

@@ -3,6 +3,7 @@
 use super::chat_logic::{ChatTab, CodeHover, TabMemory, host_branch_replaces, tab_memory_after};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
+use super::composer_complete::ComposerComplete;
 use super::fonts::FaceStyle as _;
 use super::usage_rings::UsageRings;
 use super::*;
@@ -67,6 +68,8 @@ pub(crate) struct ConversationView {
     /// The files attached to the message in the composer. Like its text, they stay when
     /// another conversation is shown.
     pub(super) draft_attachments: Vec<Attachment>,
+    /// The / and @ lists over the message box.
+    pub(super) complete: ComposerComplete,
     pub(super) scroll: ScrollHandle,
     /// The task shown at the last state change, so another task opens at its latest
     /// message.
@@ -138,7 +141,7 @@ impl ConversationView {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, COMPOSER_MAX_LINES)
-                .placeholder("Message Claude…")
+                .placeholder("Message Claude, / for commands, @ for files")
                 .submit_on_enter(true)
         });
         let events = cx.subscribe_in(
@@ -147,8 +150,12 @@ impl ConversationView {
             |this, _, event: &InputEvent, window, cx| match event {
                 // Shift+Enter inserts a newline; submit_on_enter handles that.
                 InputEvent::PressEnter { shift: false, .. } => this.chat_send(window, cx),
-                // The Send button depends on whether the draft is empty.
-                InputEvent::Change => cx.notify(),
+                // The lists follow the text, and the Send button depends on whether the
+                // draft is empty.
+                InputEvent::Change => {
+                    this.composer_changed(cx);
+                    cx.notify()
+                }
                 _ => {}
             },
         );
@@ -172,6 +179,7 @@ impl ConversationView {
             listed_activity: HashMap::new(),
             composer,
             draft_attachments: Vec::new(),
+            complete: ComposerComplete::default(),
             scroll: ScrollHandle::default(),
             shown_task: None,
             tab_memory: TabMemory::default(),
@@ -475,6 +483,7 @@ impl ConversationView {
             self.step_scroll = ScrollHandle::default();
             self.step_scroll_for = step;
         }
+        self.refresh_command_list(cx);
         let running = state.turn.is_some();
         self.rings
             .update(cx, |rings, cx| rings.set_state(&state, cx));
@@ -540,6 +549,7 @@ impl ConversationView {
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.complete.close();
         self.draft_attachments.clear();
         // Sending goes to the latest message, so the reply shows as it arrives.
         self.scroll.scroll_to_bottom();

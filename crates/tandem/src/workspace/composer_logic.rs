@@ -1,6 +1,4 @@
 //! Pure decisions of the message box: its attachments, its lists and its queue edits.
-// The / and @ lists use the completion functions in a later task, which removes this attribute.
-#![cfg_attr(not(test), expect(dead_code))]
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use tandem_claude::SlashCommand;
