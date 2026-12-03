@@ -91,7 +91,8 @@ pub(super) struct ComposerComplete {
     anchor: Option<usize>,
     /// The start of the trigger that Escape closed: its list stays closed until another starts.
     dismissed: Option<usize>,
-    /// The folder listed last, kept while the user types in it.
+    /// The folder listed last, kept while the user types in it and forgotten when the list
+    /// closes, so the folder typed again shows the files added since.
     listed: Option<(PathBuf, FolderEntries)>,
     /// The project's file index and when it was read; read again after `PROJECT_FILES_FRESH`.
     project_files: Option<(PathBuf, Arc<Vec<String>>, Instant)>,
@@ -100,12 +101,13 @@ pub(super) struct ComposerComplete {
 }
 
 impl ComposerComplete {
-    /// Closes the list and forgets its trigger; the folder and the project index it read
-    /// stay for the next list.
+    /// Closes the list and forgets its trigger and the folder it listed; the project index
+    /// stays for the next list while it is fresh.
     pub(super) fn close(&mut self) {
         self.list = None;
         self.anchor = None;
         self.dismissed = None;
+        self.listed = None;
     }
 }
 
@@ -667,11 +669,15 @@ fn next_list(previous: Option<ComposerList>, trigger: Trigger, rows: ListRows) -
 mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
-    use super::{ComposerList, ListRows, command_list, folder_list, next_list, project_list};
+    use super::{
+        ComposerComplete, ComposerList, ListRows, command_list, folder_list, next_list,
+        project_list,
+    };
     use crate::workspace::commands::CenterEntry;
     use crate::workspace::composer_logic::{DirEntryFacts, PathQuery, Trigger};
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Instant;
     use tandem_claude::SlashCommand;
 
     fn command(name: &str) -> SlashCommand {
@@ -790,6 +796,29 @@ mod tests {
                 query: in_x("a"),
                 rows: vec![entry("assets", true), entry("app.rs", false)],
             }
+        );
+    }
+
+    #[test]
+    fn closing_the_list_forgets_the_folder_and_keeps_the_project_index() {
+        let read_at = Instant::now();
+        let mut complete = ComposerComplete {
+            listed: Some((
+                PathBuf::from("/home/me/x"),
+                Ok(Arc::new(vec![entry("a", false)])),
+            )),
+            project_files: Some((PathBuf::from("/project"), Arc::new(Vec::new()), read_at)),
+            ..ComposerComplete::default()
+        };
+        complete.close();
+        // The folder is read again the next time it is typed, so files added since show.
+        assert!(complete.listed.is_none());
+        assert_eq!(
+            complete
+                .project_files
+                .as_ref()
+                .map(|(root, _, at)| (root.clone(), *at)),
+            Some((PathBuf::from("/project"), read_at))
         );
     }
 
