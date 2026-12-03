@@ -1,6 +1,6 @@
 //! The conversation view: one conversation's transcript, cards and composer, in an entity
 //! of its own, apart from the editor.
-use super::chat_logic::{ChatTab, CodeHover, TabMemory, tab_memory_after};
+use super::chat_logic::{ChatTab, CodeHover, TabMemory, host_branch_replaces, tab_memory_after};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
 use super::chat_tools::ToolCache;
 use super::usage_rings::UsageRings;
@@ -27,7 +27,8 @@ pub(crate) struct ConversationView {
     link: Option<ConversationLink>,
     /// The root of the shown conversation's project.
     pub(super) project: Option<PathBuf>,
-    /// The git branch the project was on when the conversation was shown.
+    /// The project's git branch: read when the conversation is shown, then kept current by
+    /// the host (`set_branch`).
     pub(super) branch: Option<String>,
     /// What Claude did in each conversation of the project at its last state change, so
     /// the task menu is drawn again when that changes in a conversation the view does not
@@ -200,6 +201,25 @@ impl ConversationView {
     /// The root of the shown conversation's project.
     pub(crate) fn project(&self) -> Option<&Path> {
         self.project.as_deref()
+    }
+
+    /// Takes the git branch `branch` that the host read for the project at `project`.
+    /// A branch of another project changes nothing.
+    pub(crate) fn set_branch(
+        &mut self,
+        project: &Path,
+        branch: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if host_branch_replaces(
+            self.project.as_deref(),
+            self.branch.as_deref(),
+            project,
+            branch.as_deref(),
+        ) {
+            self.branch = branch;
+            cx.notify();
+        }
     }
 
     /// Puts the keyboard focus in the composer.

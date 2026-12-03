@@ -1059,6 +1059,7 @@ impl Workspace {
                         view.branch = branch;
                         changed = true;
                     }
+                    view.share_branch(cx);
                     if let Some(index) = index {
                         let files_changed = view.index.files != index.files;
                         changed |= files_changed || view.index.truncated != index.truncated;

@@ -418,7 +418,7 @@ impl ConversationView {
             .child(self.chat_header(state.as_deref(), cx));
         match state {
             Some(state) => {
-                // The status bar's branch is how the workspace knows the project is in git.
+                // The project's branch is how the view knows the project is in git.
                 let card = view::build_card(&state, self.branch.is_some());
                 // Without a card there are no tabs, and the chat is its transcript.
                 let tab = if card.is_some() {

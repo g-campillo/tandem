@@ -3,6 +3,7 @@
 
 use crate::conversations::ConversationActivity;
 use std::ops::Range;
+use std::path::Path;
 use tandem_claude::view::{BlockKind, ChatTabFacts, OpenJump};
 use tandem_core::chat::{
     CheckResult, EditAction, Finding, HELP_LANGUAGES, Phase, Placement, locate,
@@ -464,6 +465,19 @@ pub fn takeover_save_plan(tabs: &[TabFacts]) -> SavePlan {
         save: paths(save),
         close: paths(close),
     }
+}
+
+/// Whether the git branch `read`, which the host read for the project at `host`, replaces
+/// `shown`, the branch of a conversation view that shows a conversation of `project`. It
+/// does only for that project, and only when it differs, so the build card's git actions
+/// follow a repository that is created or removed while the conversation shows.
+pub fn host_branch_replaces(
+    project: Option<&Path>,
+    shown: Option<&str>,
+    host: &Path,
+    read: Option<&str>,
+) -> bool {
+    project == Some(host) && shown != read
 }
 
 #[cfg(test)]
@@ -1383,6 +1397,38 @@ mod tests {
             takeover_save_plan(&[dirty("src/main.rs"), saving]),
             SavePlan::Blocked("Wait for the current save to finish.".into())
         );
+    }
+
+    #[test]
+    fn a_branch_the_host_reads_replaces_the_views_when_the_project_starts_or_stops_using_git() {
+        let shop = Path::new("/work/shop");
+        assert!(host_branch_replaces(Some(shop), None, shop, Some("main")));
+        assert!(host_branch_replaces(Some(shop), Some("main"), shop, None));
+        assert!(host_branch_replaces(
+            Some(shop),
+            Some("main"),
+            shop,
+            Some("fix/cart")
+        ));
+    }
+
+    #[test]
+    fn a_branch_the_host_reads_changes_nothing_when_it_is_the_same_or_of_another_project() {
+        let shop = Path::new("/work/shop");
+        assert!(!host_branch_replaces(
+            Some(shop),
+            Some("main"),
+            shop,
+            Some("main")
+        ));
+        assert!(!host_branch_replaces(Some(shop), None, shop, None));
+        assert!(!host_branch_replaces(
+            Some(Path::new("/work/blog")),
+            None,
+            shop,
+            Some("main")
+        ));
+        assert!(!host_branch_replaces(None, None, shop, Some("main")));
     }
 
     #[test]

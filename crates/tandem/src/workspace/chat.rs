@@ -130,6 +130,19 @@ impl Workspace {
         }
     }
 
+    /// Gives the conversation view the git branch that the last reconcile read, so the build
+    /// card's git actions follow a repository that is created or removed while a
+    /// conversation shows.
+    pub(super) fn share_branch(&self, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return;
+        };
+        let branch = self.branch.clone();
+        self.chat
+            .view
+            .update(cx, |view, cx| view.set_branch(&root, branch, cx));
+    }
+
     /// Stops answering the questions of the open project's conversations, before another
     /// project opens in this window.
     pub(super) fn clear_chat_host(&self, cx: &mut Context<Self>) {
