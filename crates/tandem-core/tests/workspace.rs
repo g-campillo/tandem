@@ -299,6 +299,50 @@ fn late_background_checkpoint_cannot_replace_a_newer_flush() {
 }
 
 #[test]
+fn two_projects_checkpoint_with_their_own_sequences() {
+    let (_first_directory, first) = fixture();
+    let (_second_directory, second) = fixture();
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(state_dir.path()).unwrap();
+    let mut first_state = WorkspaceState::new(&first);
+    first_state.sequence = 10;
+    store.checkpoint(&first_state, &[]).unwrap();
+    let mut second_state = WorkspaceState::new(&second);
+    second_state.sequence = 3;
+    let mut draft = second.open_document("draft.txt", true).unwrap();
+    draft.snapshot("older".into());
+    store.checkpoint(&second_state, &[draft.clone()]).unwrap();
+    second_state.sequence = 4;
+    draft.snapshot("newer".into());
+    store.checkpoint(&second_state, &[draft]).unwrap();
+    assert_eq!(store.workspace(second.key()).unwrap().unwrap().sequence, 4);
+    assert_eq!(store.drafts(second.key()).unwrap()[0].text, "newer");
+    assert_eq!(store.workspace(first.key()).unwrap().unwrap().sequence, 10);
+    assert_eq!(store.sequence().unwrap(), 10);
+}
+
+#[test]
+fn a_late_checkpoint_of_one_project_is_still_skipped() {
+    let (_directory, project) = fixture();
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(state_dir.path()).unwrap();
+    let mut newer = WorkspaceState::new(&project);
+    newer.sequence = 5;
+    newer.tabs = vec!["kept.txt".into()];
+    newer.active = Some("kept.txt".into());
+    let mut late = WorkspaceState::new(&project);
+    late.sequence = 4;
+    late.tabs = vec!["late.txt".into()];
+    store.checkpoint(&newer, &[]).unwrap();
+    store.checkpoint(&late, &[]).unwrap();
+    let stored = store.workspace(project.key()).unwrap().unwrap();
+    assert_eq!(stored.sequence, 5);
+    assert_eq!(stored.tabs, vec!["kept.txt".to_string()]);
+    assert_eq!(stored.active.as_deref(), Some("kept.txt"));
+    assert_eq!(store.sequence().unwrap(), 5);
+}
+
+#[test]
 fn search_prefers_unsaved_buffers_and_includes_new_files() {
     let (_directory, project) = fixture();
     fs::write(project.root.join("code.py"), "disk text").unwrap();

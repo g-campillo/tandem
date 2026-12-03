@@ -185,6 +185,22 @@ impl Store {
     /// Closed drafts not supplied remain available until explicitly saved/discarded.
     pub fn checkpoint(&mut self, workspace: &WorkspaceState, documents: &[Document]) -> Result<()> {
         let transaction = self.connection.transaction()?;
+        // A late checkpoint of this project must not replace a newer one. Other projects count
+        // their own sequences, so only this project's row decides.
+        let stored: Option<u64> = transaction
+            .query_row(
+                "SELECT data FROM workspace WHERE root=?1",
+                [&workspace.root],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|data| serde_json::from_str::<WorkspaceState>(&data).ok())
+            .map(|state| state.sequence);
+        if stored.is_some_and(|sequence| sequence > workspace.sequence) {
+            return Ok(());
+        }
+        // The global key keeps the highest sequence of all projects: a new Workspace starts
+        // its count there, and an older release compares its own writes with it.
         let previous: Option<String> = transaction
             .query_row(
                 "SELECT value FROM settings WHERE key='checkpoint_sequence'",
@@ -192,18 +208,15 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        if previous
+        let previous = previous
             .as_deref()
             .map(str::parse::<u64>)
             .transpose()?
-            .is_some_and(|sequence| sequence > workspace.sequence)
-        {
-            return Ok(());
-        }
+            .unwrap_or(0);
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
         transaction.execute("INSERT INTO workspace(root,data,opened) VALUES(?1,?2,?3) ON CONFLICT(root) DO UPDATE SET data=excluded.data,opened=excluded.opened", params![workspace.root, serde_json::to_string(workspace)?, now])?;
         transaction.execute("INSERT INTO settings(key,value) VALUES('last_project',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&workspace.root])?;
-        transaction.execute("INSERT INTO settings(key,value) VALUES('checkpoint_sequence',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [workspace.sequence.to_string()])?;
+        transaction.execute("INSERT INTO settings(key,value) VALUES('checkpoint_sequence',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [previous.max(workspace.sequence).to_string()])?;
         for document in documents {
             if document.dirty() {
                 transaction.execute("INSERT INTO draft(root,path,data) VALUES(?1,?2,?3) ON CONFLICT(root,path) DO UPDATE SET data=excluded.data", params![workspace.root, document.path, serde_json::to_string(document)?])?;
