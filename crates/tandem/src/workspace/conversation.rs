@@ -16,8 +16,9 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
 use tandem_claude::gate::HANDOVER_RUNNING;
 use tandem_claude::view::{self, ComposerMode, OpenTarget};
 use tandem_claude::{ChatState, TakeoverRequest};
@@ -83,6 +84,9 @@ pub(crate) struct ConversationView {
     ticker: Option<Task<()>>,
     /// The usage rings under the composer's message box.
     pub(super) rings: Entity<UsageRings>,
+    /// The width of the row under the message box at its last layout, which decides how much
+    /// the row shortens (`FooterFit`); `None` until it is first laid out.
+    pub(super) footer_room: Rc<Cell<Option<f32>>>,
     /// Asks for the plan's usage again each time the window becomes active: Claude Code used
     /// elsewhere on the same plan, such as in the `claude` CLI, moves the limits meanwhile.
     _activation: Subscription,
@@ -177,6 +181,7 @@ impl ConversationView {
             tools: RefCell::default(),
             ticker: None,
             rings: cx.new(|_| UsageRings::new()),
+            footer_room: Rc::default(),
             _activation: activation,
             copied: CopyConfirmation::default(),
             copied_timer: None,
