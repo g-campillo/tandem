@@ -7,11 +7,13 @@ use alacritty_terminal::vte::ansi::{Color as TermColor, CursorShape, NamedColor,
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -86,6 +88,21 @@ pub fn view_height(font: &TerminalFont) -> f32 {
     f32::from(ROWS) * font.line_height() + 68.
 }
 
+/// The rows and columns that fill an output area `width` by `height` pixels, with cells
+/// `cell_width` wide and rows `line_height` high: whole cells only, at least 3 rows and 40
+/// columns, at most 300 of each. A size or cell that is not a finite positive number gives
+/// the minimum.
+pub fn fill_size(width: f32, height: f32, cell_width: f32, line_height: f32) -> (u16, u16) {
+    let fit = |room: f32, cell: f32, least: u16| {
+        if room.is_finite() && cell.is_finite() && cell > 0. {
+            (room / cell).floor().clamp(f32::from(least), 300.) as u16
+        } else {
+            least
+        }
+    };
+    (fit(height, line_height, 3), fit(width, cell_width, 40))
+}
+
 /// How many rows a scroll of `pixels` moves when a row is `line_height` high.
 pub fn scroll_lines(pixels: f32, line_height: f32) -> i32 {
     if line_height > 0. && pixels.is_finite() {
@@ -93,6 +110,32 @@ pub fn scroll_lines(pixels: f32, line_height: f32) -> i32 {
     } else {
         0
     }
+}
+
+/// An empty element over the output area of a fill view. After layout it notes the area's
+/// size in `room` and, when that size fits another grid than the `drawn` rows and
+/// columns, asks for another frame, which resizes the grid. `Window::refresh` does nothing
+/// while the window draws, so the request waits for the next frame.
+fn fill_watch(
+    room: Rc<std::cell::Cell<Option<(f32, f32)>>>,
+    drawn: (u16, u16),
+    cell_width: f32,
+    line_height: f32,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            room.set(Some((width, height)));
+            if fill_size(width, height, cell_width, line_height) != drawn {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// The cursor as the view draws it: its cell among the visible rows and the shape the
@@ -776,6 +819,12 @@ pub struct TerminalView {
     rows: Vec<StyledRow>,
     revision: u64,
     columns: u16,
+    /// The rows of the terminal's grid; `ROWS` until a fill view resizes it.
+    screen_rows: u16,
+    /// Whether the view fills its parent's height and fits the grid to it (`filling`).
+    fill: bool,
+    /// The output area's width and height at its last layout, in a fill view.
+    room: Rc<std::cell::Cell<Option<(f32, f32)>>>,
     font: TerminalFont,
     /// The cursor as of the last output; `None` while it is hidden or scrolled off.
     cursor: Option<CursorCell>,
@@ -801,11 +850,26 @@ pub fn start() -> Result<Terminal> {
 
 impl TerminalView {
     pub fn resize_columns(&mut self, columns: u16) {
-        let columns = columns.clamp(40, 300);
-        if columns != self.columns && self.terminal.resize(ROWS, columns).is_ok() {
+        self.resize_to(ROWS, columns.clamp(40, 300));
+    }
+
+    /// The view fills its parent: its rows and columns follow the output area's size. The
+    /// Agents view's terminal pane uses it; the Code view's panel keeps 9 rows.
+    pub fn filling(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
+    /// Resizes the grid and the PTY to `rows` by `columns` when that differs from now.
+    fn resize_to(&mut self, rows: u16, columns: u16) {
+        if (rows, columns) != (self.screen_rows, self.columns)
+            && self.terminal.resize(rows, columns).is_ok()
+        {
+            self.screen_rows = rows;
             self.columns = columns;
         }
     }
+
     pub fn is_busy(&self) -> bool {
         self.terminal.is_busy()
     }
@@ -837,6 +901,9 @@ impl TerminalView {
             rows: Vec::new(),
             revision: 0,
             columns: 100,
+            screen_rows: ROWS,
+            fill: false,
+            room: Rc::default(),
             font: TerminalFont::default(),
             cursor: None,
             focused: false,
@@ -994,7 +1061,20 @@ impl Render for TerminalView {
             self.sync_focus(window, cx);
         }
         let line = self.font.line_height();
-        let cursor = self.cursor_overlay(self.cell_width(window), line, cx);
+        let cell = self.cell_width(window);
+        let watch = self.fill.then(|| {
+            if let Some((width, height)) = self.room.get() {
+                let (rows, columns) = fill_size(width, height, cell, line);
+                self.resize_to(rows, columns);
+            }
+            fill_watch(
+                self.room.clone(),
+                (self.screen_rows, self.columns),
+                cell,
+                line,
+            )
+        });
+        let cursor = self.cursor_overlay(cell, line, cx);
         div()
             .id("human-terminal")
             .role(Role::Group)
@@ -1016,8 +1096,10 @@ impl Render for TerminalView {
             .v_flex()
             .w_full()
             .min_w_0()
-            .h(px(view_height(&self.font)))
-            .flex_shrink_0()
+            .when(self.fill, |root| root.h_full())
+            .when(!self.fill, |root| {
+                root.h(px(view_height(&self.font))).flex_shrink_0()
+            })
             .overflow_hidden()
             .p_2()
             .text_color(cx.theme().foreground)
@@ -1073,6 +1155,7 @@ impl Render for TerminalView {
                     .font_features(self.font.features.clone())
                     .text_size(px(self.font.size))
                     .line_height(px(line))
+                    .when(self.fill, |output| output.flex_1().min_h_0())
                     .children(self.rows.iter().map(|row| {
                         // Default text keeps the style it inherits.
                         let highlights = row
@@ -1084,7 +1167,8 @@ impl Render for TerminalView {
                             .h(px(line))
                             .child(StyledText::new(row.text.clone()).with_highlights(highlights))
                     }))
-                    .children(cursor),
+                    .children(cursor)
+                    .children(watch),
             )
     }
 }

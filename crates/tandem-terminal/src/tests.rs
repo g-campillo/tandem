@@ -1,9 +1,9 @@
 use super::{
     ANSI_DARK, ANSI_LIGHT, BAR, BLINK, CellLook, CursorCell, CursorLook, CursorRect, Events, Ink,
     Size, StyledRow, Terminal, TerminalFont, UnderlineLook, Writer, cell_ink, cursor_look,
-    cursor_on, cursor_rect, hex, indexed_rgb, ink_rgb, key_bindings, named_key_bytes, next_blink,
-    scroll_lines, shell_command, styled_rows, view_height, viewport_row, visible_cursor,
-    visible_text, wait_for_line,
+    cursor_on, cursor_rect, fill_size, hex, indexed_rgb, ink_rgb, key_bindings, named_key_bytes,
+    next_blink, scroll_lines, shell_command, styled_rows, view_height, viewport_row,
+    visible_cursor, visible_text, wait_for_line,
 };
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::color::Colors as TermColors;
@@ -255,6 +255,27 @@ fn a_larger_font_makes_taller_rows_and_a_taller_view() {
     };
     assert_eq!(font.line_height(), 21.);
     assert_eq!(view_height(&font), 257.);
+}
+
+#[test]
+fn fill_size_counts_whole_rows_and_columns() {
+    assert_eq!(fill_size(800., 400., 8., 18.), (22, 100));
+}
+
+#[test]
+fn fill_size_keeps_at_least_three_rows_and_forty_columns() {
+    assert_eq!(fill_size(100., 20., 8., 18.), (3, 40));
+}
+
+#[test]
+fn fill_size_keeps_at_most_three_hundred_of_each() {
+    assert_eq!(fill_size(10_000., 10_000., 2., 2.), (300, 300));
+}
+
+#[test]
+fn fill_size_gives_the_minimum_for_a_size_or_cell_that_is_not_usable() {
+    assert_eq!(fill_size(f32::NAN, 400., 8., 18.), (22, 40));
+    assert_eq!(fill_size(800., 400., 0., 0.), (3, 40));
 }
 
 #[test]
