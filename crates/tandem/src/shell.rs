@@ -263,7 +263,7 @@ impl Shell {
     /// shows the welcome view.
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.conversation
-            .update(cx, |conversation, cx| conversation.reset(cx));
+            .update(cx, |conversation, cx| conversation.clear(window, cx));
         for workspace in self.all_workspaces() {
             workspace.update(cx, |workspace, _| workspace.forget_chat_requests());
         }

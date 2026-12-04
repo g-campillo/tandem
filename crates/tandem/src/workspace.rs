@@ -16,6 +16,7 @@ mod composer_complete;
 mod composer_logic;
 mod composer_queue;
 mod conversation;
+mod drafts;
 pub(crate) mod fonts;
 mod hover;
 mod ide;

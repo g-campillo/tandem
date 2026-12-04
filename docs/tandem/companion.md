@@ -276,6 +276,8 @@ The pickers and the usage rings stay on one line under the message box. When the
 
 The message box has a **+** button at its left and Send at its bottom right, with Stop beside Send while Claude works. Its placeholder reads `Message Claude, / for commands, @ for files`.
 
+**Drafts.** Each conversation keeps its own unsent message. Its text and attachments stay with it while another conversation shows, and come back when it shows again. Drafts are kept in memory only, so they are gone when Tandem quits.
+
 **The / list.** A `/` at the very start of a message opens a list of Claude Code's slash commands over the box, each with its argument hint and description. What follows the slash filters the list by name or alias, best match first. Picking a command writes `/<name> ` into the message and does not send it. The commands are the ones Claude Code reports for the session: the helper takes them from the SDK's initialization result when the session opens, and Tandem replaces its list each time Claude Code sends `commands_changed`. There is no other source, so until the session opens the list shows `Commands load when Claude connects.` Your user and project commands and your skills are in the list only with **Use my Claude Code setup** on; with it off, Claude Code loads none of them. A message that starts with `/` goes to Claude Code exactly as typed, picked from the list or not.
 
 **The @ list.** An `@` at the start of a word opens a list of files to attach:

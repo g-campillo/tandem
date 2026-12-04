@@ -6,6 +6,7 @@ use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey, Row};
 use super::chat_tools::ToolCache;
 use super::chat_transcript::Transcript;
 use super::composer_complete::ComposerComplete;
+use super::drafts::{Draft, DraftKey, Drafts};
 use super::fonts::FaceStyle as _;
 use super::usage_rings::UsageRings;
 use super::*;
@@ -66,8 +67,8 @@ pub(crate) struct ConversationView {
     /// show.
     listed_activity: HashMap<String, ConversationActivity>,
     pub(super) composer: Entity<TextareaState>,
-    /// The files attached to the message in the composer. Like its text, they stay when
-    /// another conversation is shown.
+    /// The files attached to the message in the composer, which belong to the shown
+    /// conversation's draft (`switch_draft`).
     pub(super) draft_attachments: Vec<Attachment>,
     /// The / and @ lists over the message box.
     pub(super) complete: ComposerComplete,
@@ -110,6 +111,12 @@ pub(crate) struct ConversationView {
     /// The registry's news about the conversations of every project.
     _conversation_events: Subscription,
 }
+
+/// The drafts of the conversations that no window shows, app-wide.
+#[derive(Default)]
+struct DraftsGlobal(Drafts);
+
+impl Global for DraftsGlobal {}
 
 /// How a conversation view is laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -216,9 +223,14 @@ impl ConversationView {
         &mut self,
         project: &Path,
         task: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.switch_draft(
+            Some((project.to_string_lossy().into_owned(), task.to_owned())),
+            window,
+            cx,
+        );
         self.reset(cx);
         let link = conversations(cx).update(cx, |registry, cx| registry.show(project, task, cx));
         self.link = Some(link);
@@ -227,8 +239,14 @@ impl ConversationView {
         self.shown_conversation_changed(cx);
     }
 
+    /// Shows no conversation: keeps the draft of the one shown and empties the message box.
+    pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_draft(None, window, cx);
+        self.reset(cx);
+    }
+
     /// Lets go of the shown conversation and forgets what the view noted about it.
-    pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
+    fn reset(&mut self, cx: &mut Context<Self>) {
         // Dropping the link lets the registry close the conversation once it is idle.
         self.link = None;
         self.shown_task = None;
@@ -244,6 +262,42 @@ impl ConversationView {
         self.copied.clear();
         self.copied_timer = None;
         self.rings.update(cx, |rings, cx| rings.clear(cx));
+        cx.notify();
+    }
+
+    /// The shown conversation as a draft key.
+    fn draft_key(&self) -> Option<DraftKey> {
+        self.link
+            .as_ref()
+            .map(|link| (link.project.clone(), link.task.clone()))
+    }
+
+    /// Keeps the message box's text and attachments for the conversation shown and puts the
+    /// draft of `incoming` in the box, unless `incoming` is the conversation shown.
+    fn switch_draft(
+        &mut self,
+        incoming: Option<DraftKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = Draft {
+            text: self.composer.read(cx).value().to_string(),
+            attachments: self.draft_attachments.clone(),
+        };
+        let outgoing = self.draft_key();
+        let Some(next) = cx
+            .default_global::<DraftsGlobal>()
+            .0
+            .switch(outgoing, draft, incoming)
+        else {
+            return;
+        };
+        // `set_value` emits no Change event and clears the undo history, so one
+        // conversation's undo cannot bring back another's text.
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(next.text, window, cx));
+        self.draft_attachments = next.attachments;
+        self.complete.close();
         cx.notify();
     }
 
