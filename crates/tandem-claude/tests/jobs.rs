@@ -395,6 +395,13 @@ fn switching_task_forgets_subagent_text() {
         state.task.as_ref().is_some_and(|task| task.id != first.id)
     });
     assert!(state.subagents.is_empty(), "{:?}", state.subagents);
+    // The new task's session opens after the old one closes; the script ends with it.
+    harness.wait_sent("the new task's session", |sent| {
+        sent.iter()
+            .filter(|frame| frame["type"] == "open_session")
+            .count()
+            == 2
+    });
     harness.wait_ready();
     harness.finish();
 }
