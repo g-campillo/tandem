@@ -39,7 +39,7 @@ pub(crate) use chrome_logic::tooltip;
 pub(crate) use conversation::{ConversationLayout, ConversationRequest, ConversationView};
 pub(crate) use ide::EditorPrefsVersion;
 use look::LookUi;
-pub(crate) use look::{SharedLook, apply_look_to_window};
+pub(crate) use look::{SharedLook, apply_look_to_window, terminal_font};
 use panes::PaneUi;
 pub(crate) use panes::SharedPanes;
 pub use panes::SwapPanes;
@@ -135,7 +135,6 @@ pub fn install_actions(cx: &mut App) {
         Target::Nothing => {}
     });
     routing::on_workspace::<Changes>(cx, |v, w, c| v.show_diff(w, c));
-    routing::on_workspace::<ToggleTerminal>(cx, |v, w, c| v.toggle_terminal(w, c));
     routing::on_workspace::<ZoomIn>(cx, |v, w, c| v.zoom(1.0, w, c));
     routing::on_workspace::<ZoomOut>(cx, |v, w, c| v.zoom(-1.0, w, c));
     routing::on_workspace::<ToggleChat>(cx, |v, _, c| {
@@ -1196,7 +1195,7 @@ impl Workspace {
     /// Shows the terminal, starting it when none runs, and puts the keyboard focus in it; hides
     /// it when it is shown (⌃`, the activity bar, the panel's Terminal tab, and ⌘J through
     /// `toggle_bottom_panel`).
-    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading {
             self.message(
                 "Wait for the selected project to finish opening.",

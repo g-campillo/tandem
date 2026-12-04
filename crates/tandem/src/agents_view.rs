@@ -1,6 +1,7 @@
 //! The Agents view: the projects and their conversations in a sidebar, beside the
 //! conversation shown in the middle of the window.
 
+use super::terminal_pane::{DEFAULT_WIDTH, Panel, pane_width, panel_order};
 use super::{Shell, SidebarSideGlobal, view_switch};
 use crate::appearance::{
     PANEL_INSET, compact_button, glass_panel, interface_text, navigation_button, palette,
@@ -23,13 +24,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tandem_core::chat::TaskSummary;
 use tandem_core::sidebar::{SidebarProject, sidebar_groups};
-use tandem_core::windows::{SidebarSide, ViewKind, WindowKind};
+use tandem_core::windows::{ViewKind, WindowKind};
 
 /// A project lists at most this many of its conversations until its list is expanded.
 const COLLAPSED_CONVERSATIONS: usize = 8;
 
 /// The width of the Agents view's sidebar.
-const SIDEBAR_WIDTH: f32 = 260.;
+pub(super) const SIDEBAR_WIDTH: f32 = 260.;
 
 /// How far a conversation's row is indented under its project.
 const CONVERSATION_INDENT: f32 = 20.;
@@ -74,11 +75,6 @@ fn dot(activity: ConversationActivity) -> Option<Dot> {
     } else {
         None
     }
-}
-
-/// Whether the sidebar comes before the conversation in the Agents view's row: on the left.
-fn sidebar_first(side: SidebarSide) -> bool {
-    side == SidebarSide::Left
 }
 
 /// The accessible name of a conversation's row: its title and what Claude does there.
@@ -209,10 +205,11 @@ impl Shell {
         }
     }
 
-    /// The Agents view: the title bar with the view switch and the selected project's name,
-    /// then the sidebar beside the conversation, on the side the settings give. With no
-    /// conversation selected, the middle offers to open a folder.
-    pub(super) fn agents_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The Agents view: the title bar with the view switch, the selected project's name and
+    /// the terminal button, then the sidebar beside the conversation, on the side the
+    /// settings give, and the terminal pane right after the conversation while it shows.
+    /// With no conversation selected, the middle offers to open a folder.
+    pub(super) fn agents_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let project = self
             .selected
@@ -236,7 +233,16 @@ impl Shell {
                     .text_color(p.secondary_foreground)
                     .children(project),
             )
-            .child(div().flex_1().min_w_0());
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_flex()
+                    .items_center()
+                    .justify_end()
+                    .pr_2()
+                    .child(self.terminal_button(cx)),
+            );
         // The conversation view centres its own column (`ConversationLayout::Centered`).
         let middle = match self.selected {
             Some(_) => self.conversation.clone().into_any_element(),
@@ -244,11 +250,18 @@ impl Shell {
         };
         let middle = glass_panel(cx).flex_1().child(middle).into_any_element();
         let sidebar = self.sidebar(cx);
-        let panels = if sidebar_first(cx.global::<SidebarSideGlobal>().0) {
-            [sidebar, middle]
-        } else {
-            [middle, sidebar]
-        };
+        let width = pane_width(DEFAULT_WIDTH, f32::from(window.viewport_size().width));
+        let mut terminal = self.terminal_panel(width, cx);
+        let order = panel_order(cx.global::<SidebarSideGlobal>().0, terminal.is_some());
+        let (mut sidebar, mut middle) = (Some(sidebar), Some(middle));
+        let panels: Vec<AnyElement> = order
+            .into_iter()
+            .filter_map(|panel| match panel {
+                Panel::Sidebar => sidebar.take(),
+                Panel::Middle => middle.take(),
+                Panel::Terminal => terminal.take(),
+            })
+            .collect();
         div()
             .v_flex()
             .size_full()
@@ -647,12 +660,11 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings GPUI's `test` attribute in place of the standard one.
-    use super::{Dot, dot, next_project, row_label, sidebar_first, visible_conversations};
+    use super::{Dot, dot, next_project, row_label, visible_conversations};
     use crate::conversations::ConversationActivity;
     use std::collections::HashSet;
     use tandem_core::chat::{Phase, TaskSummary};
     use tandem_core::sidebar::SidebarProject;
-    use tandem_core::windows::SidebarSide;
 
     fn projects(roots: &[&str]) -> Vec<SidebarProject> {
         roots
@@ -738,12 +750,6 @@ mod tests {
             row_label("Fix the build", BOTH),
             "Fix the build, waiting for you"
         );
-    }
-
-    #[test]
-    fn the_sidebar_comes_first_on_the_left_and_last_on_the_right() {
-        assert!(sidebar_first(SidebarSide::Left));
-        assert!(!sidebar_first(SidebarSide::Right));
     }
 
     #[test]

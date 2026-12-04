@@ -6,13 +6,13 @@
 use crate::appearance::ui_fonts;
 use crate::conversations::conversations;
 use crate::routing;
-use crate::workspace::commands::shortcut;
+use crate::workspace::commands::{ToggleBottomPanel, shortcut};
 use crate::workspace::fonts::{FaceStyle as _, Fonts};
 use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
     CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, FocusChat, NewTask,
-    OpenProject, Settings, SharedLook, StopClaude, Workspace, WorkspaceEvent, apply_look_to_window,
-    tooltip,
+    OpenProject, Settings, SharedLook, StopClaude, ToggleTerminal, Workspace, WorkspaceEvent,
+    apply_look_to_window, terminal_font, tooltip,
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonGroup};
@@ -26,11 +26,16 @@ use tandem_claude::Command;
 use tandem_core::sidebar::SidebarProject;
 use tandem_core::windows::{ChatWidth, OpenWindow, Selected, SidebarSide, ViewKind, WindowKind};
 use tandem_core::{Project, Store};
+use tandem_terminal::TerminalView;
 
 // The Agents view's render helpers and pure logic, in a file of their own beside this one.
 // As a module of the Shell, they reach its fields.
+#[path = "agents_terminal.rs"]
+mod agents_terminal;
 #[path = "agents_view.rs"]
 mod agents_view;
+#[path = "terminal_pane.rs"]
+mod terminal_pane;
 
 actions!(tandem, [ShowAgents, ShowCode, ToggleView]);
 
@@ -60,6 +65,8 @@ pub(crate) fn install_actions(cx: &mut App) {
     routing::on_shell::<CheckMyWork>(cx, |s, _, c| s.send(Command::CheckMyWork, c));
     routing::on_shell::<FocusChat>(cx, |s, w, c| s.focus_chat(w, c));
     routing::on_shell::<Settings>(cx, |s, w, c| s.open_settings(w, c));
+    routing::on_shell::<ToggleTerminal>(cx, |s, w, c| s.toggle_terminal(w, c));
+    routing::on_shell::<ToggleBottomPanel>(cx, |s, w, c| s.toggle_bottom_panel(w, c));
 }
 
 /// The root view of a window: its view, its selected conversation and the editors of the
@@ -90,6 +97,12 @@ pub(crate) struct Shell {
     dots: HashMap<String, Option<agents_view::Dot>>,
     /// The projects opened last, for the Agents view with no conversation selected.
     recent: Vec<String>,
+    /// Whether the Agents view shows the terminal pane. Not saved: a window opens without it.
+    terminal_open: bool,
+    /// The Agents view's shell of each project, by project key, started when the pane first
+    /// shows the project. It ends with Stop, when its project goes to a window of its own,
+    /// or with the window. The Code view's terminal is another shell.
+    terminals: HashMap<String, Entity<TerminalView>>,
     /// The window background last set, so it is set only when it changes.
     look_background: Option<WindowBackgroundAppearance>,
     /// The question before the window closes is on screen, so a second close does nothing.
@@ -154,6 +167,8 @@ impl Shell {
             expanded: HashSet::new(),
             dots: HashMap::new(),
             recent: Vec::new(),
+            terminal_open: false,
+            terminals: HashMap::new(),
             look_background: None,
             closing_prompt: false,
             _subscriptions: subscriptions,
@@ -237,6 +252,7 @@ impl Shell {
             }
             self.workspaces.remove(root);
         }
+        self.terminals.remove(root);
         if self
             .selected
             .as_ref()
@@ -269,6 +285,7 @@ impl Shell {
         }
         window.set_window_title(&window_title(None));
         self.selected = None;
+        self.terminal_open = false;
         if self.view == ViewKind::Code {
             self.current_workspace(window, cx);
         }
@@ -335,6 +352,7 @@ impl Shell {
         }
         window.set_window_title(&window_title(Some(&project)));
         self.selected = Some(Selected { project, task });
+        self.follow_terminal_pane(cx);
         if self.view == ViewKind::Code {
             self.current_workspace(window, cx);
         }
@@ -673,10 +691,15 @@ impl Shell {
         }
     }
 
-    /// Applies the shared look's opacity and blur to the window.
+    /// Applies the shared look's opacity and blur to the window, and the terminal font to the
+    /// Agents view's shells.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = cx.global::<SharedLook>().0.clone();
         apply_look_to_window(&prefs, window, &mut self.look_background);
+        let font = terminal_font(ui_fonts(cx));
+        for terminal in self.terminals.values() {
+            terminal.update(cx, |terminal, cx| terminal.set_font(font.clone(), cx));
+        }
         cx.notify();
     }
 
@@ -803,7 +826,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = match self.view {
             ViewKind::Code => self.shown_workspace(),
             ViewKind::Agents => None,
@@ -815,7 +838,7 @@ impl Render for Shell {
             (None, ViewKind::Code, Some(selected)) => {
                 self.missing_folder_view(&selected.project, cx)
             }
-            (None, _, _) => self.agents_view(cx),
+            (None, _, _) => self.agents_view(window, cx),
         };
         div()
             .id("shell")
