@@ -333,7 +333,7 @@ A queued message goes with the Model, Effort and Permissions chosen when it is s
 
 ## Sessions and resume
 
-Each conversation has its own Claude Code session and its own helper, so conversations run at the same time, also in one project. A conversation that is idle and not shown for a minute closes its helper; showing it again resumes the session. A takeover waits while another conversation of the project runs, and the project's other conversations wait while a takeover runs. Restarting Tandem, **Reconnect**, switching **Use my Claude Code setup**, and switching Permissions to or from Bypass resume the session too, so Claude remembers the conversation.
+Each conversation has its own Claude Code session and its own helper, so conversations run at the same time, also in one project. A conversation that is idle and not shown for a minute closes its helper; showing it again resumes the session. A takeover waits while another conversation of the project runs a turn, a subagent or a workflow, or a turn Claude Code started by itself (background shells do not count), and the project's other conversations wait while a takeover runs. Restarting Tandem, **Reconnect**, switching **Use my Claude Code setup**, and switching Permissions to or from Bypass resume the session too, so Claude remembers the conversation.
 
 If Claude Code can no longer find the session, Tandem starts a new one and opens your next message with a short recap: the goal, the plan's steps marked done or active, and the last six messages. Tandem's own transcript is not affected.
 
@@ -399,9 +399,10 @@ The reference conversation in `crates/tandem-claude/helper/test/fixtures/contrac
 
 ## Known limits
 
-- Several windows in one Tandem process; a second Tandem cannot open the same state folder. Each conversation runs one turn at a time; a takeover needs the project's other conversations to be idle.
+- Several windows in one Tandem process; a second Tandem cannot open the same state folder. Each conversation runs one turn at a time; a takeover needs the project's other conversations to be idle: no turn, no subagent or workflow, and no turn that Claude Code started by itself. Background shells do not count.
 - Window sizes and positions are not restored: a window that comes back at launch opens at its default size in the middle of the screen.
-- A takeover's changes card can list files that a conversation where Claude builds changed during the takeover.
+- A takeover's changes card can list files that a shell running in the background of another conversation changed during the takeover.
+- When another conversation's last background subagent or workflow ends just before a takeover starts, Claude Code can still start a turn by itself there. Tandem stops that turn at once and shows `Claude is taking over in another conversation of this project, so Claude stopped here. Send a message when it finishes.`; a tool call it made before the stop is not undone.
 - Each open conversation runs its own helper and asks for the plan's usage every minute.
 - The plan is fixed once Build starts; a different plan needs a new task.
 - Undo does not cover ignored files, cannot restore files over 2 MiB, and does not track files over 64 MiB. A project with more than 20,000 files that are not ignored cannot be taken over.

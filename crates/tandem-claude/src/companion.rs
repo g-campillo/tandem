@@ -5,7 +5,7 @@
 //! lives in `guided.rs` and takeovers in `takeover.rs`.
 
 use crate::client::{HelperClient, Received};
-use crate::gate::GateTicket;
+use crate::gate::{self, GateTicket, HANDOVER_STOPS_WORK};
 use crate::guided::{self, TurnProgress};
 use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
@@ -276,6 +276,7 @@ fn run(
                 naming: HashMap::new(),
                 reading: HashMap::new(),
                 claim: None,
+                starting_turn: false,
                 opened_with: None,
                 standing: None,
                 next_queued: 1,
@@ -444,8 +445,12 @@ pub(crate) struct Controller {
     /// The jobs whose output was asked for, by the id of the request.
     reading: HashMap<u64, String>,
     /// The active task's claim on the project's `TurnGate`, held from just before a turn
-    /// (or a takeover's snapshot) until the turn ends.
+    /// (or a takeover's snapshot) until the turn ends, and on while Claude Code works beyond
+    /// it (`gate::works_beyond_turn`); `settle_claim` keeps it right.
     pub(crate) claim: Option<GateTicket>,
+    /// True while `start_turn_with` sends a turn, so `settle_claim` leaves the claim it just
+    /// took alone (a reopened session forgets its jobs meanwhile).
+    starting_turn: bool,
     /// What the open session was launched with (`session_launch`); `None` without a helper.
     opened_with: Option<(bool, bool)>,
     /// The standing rules the helper has, from `open_session` or `set_standing`: the policy
@@ -508,6 +513,42 @@ impl Controller {
             Err(message) => {
                 self.set_banner(message);
                 false
+            }
+        }
+    }
+
+    /// Keeps the claim, as a plain one, while Claude Code works in this conversation beyond
+    /// a turn of Tandem's (`gate::works_beyond_turn`), and drops it once nothing that can
+    /// change the project runs. Runs whenever a turn ends and whenever the jobs or a turn
+    /// Claude Code started by itself change. When the gate refuses the claim (another
+    /// conversation took over meanwhile), a turn Claude Code started by itself is stopped.
+    pub(crate) fn settle_claim(&mut self) {
+        if self.starting_turn {
+            return;
+        }
+        let state = self.snapshot();
+        if state.turn.is_some() || state.preparing_takeover {
+            return;
+        }
+        if !gate::works_beyond_turn(&state) {
+            self.claim = None;
+            return;
+        }
+        if self.claim.as_ref().is_some_and(|ticket| !ticket.handover()) {
+            return;
+        }
+        let Some(task) = state.task.as_ref().map(|task| task.id.clone()) else {
+            self.claim = None;
+            return;
+        };
+        match self.config.gate.claim(&task, false) {
+            Ok(ticket) => self.claim = Some(ticket),
+            Err(_) => {
+                self.claim = None;
+                if state.unprompted_turn.is_some() && !state.stopping {
+                    self.set_banner(HANDOVER_STOPS_WORK);
+                    self.stop();
+                }
             }
         }
     }
@@ -908,6 +949,7 @@ impl Controller {
             state.job_output = None;
         });
         self.end_unprompted_turn();
+        self.settle_claim();
     }
 
     /// Sends a command and waits for its reply, queueing everything else that arrives
@@ -1102,7 +1144,10 @@ impl Controller {
                     truncated,
                 },
             ),
-            Event::Jobs { jobs } => self.update(|state| state.jobs = jobs),
+            Event::Jobs { jobs } => {
+                self.update(|state| state.jobs = jobs);
+                self.settle_claim();
+            }
             Event::SubagentText { parent, kind, text } => {
                 if parent.is_empty() || text.trim().is_empty() || kind == SubagentKind::Other {
                     return;
@@ -1121,9 +1166,12 @@ impl Controller {
                     entries.push(SubagentEntry { kind, text, at });
                 });
             }
-            Event::UnpromptedTurnStarted => self.update(|state| {
-                state.unprompted_turn.get_or_insert_with(now_ms);
-            }),
+            Event::UnpromptedTurnStarted => {
+                self.update(|state| {
+                    state.unprompted_turn.get_or_insert_with(now_ms);
+                });
+                self.settle_claim();
+            }
             Event::UnpromptedTurnFinished => self.end_unprompted_turn(),
             Event::Progress { state, tool } => self.update(|chat| {
                 if chat.turn.is_some() || chat.unprompted_turn.is_some() {
@@ -1276,9 +1324,13 @@ impl Controller {
 
     /// Ends the running turn: drops streaming text and progress, marks an unanswered
     /// permission card denied and appends `notice` when given. Tool calls still waiting for
-    /// a result keep none.
+    /// a result keep none. The gate claim goes, unless Claude Code works on beyond the turn
+    /// (`settle_claim`).
     fn end_turn(&mut self, notice: Option<String>) {
-        self.claim = None;
+        if !gate::works_beyond_turn(&self.snapshot()) {
+            // Before the shown turn ends, so whoever sees it end finds the claim gone.
+            self.claim = None;
+        }
         self.deny_permissions(false);
         let item = notice.and_then(|text| self.store_item(ItemKind::Notice { text }));
         self.update(|state| {
@@ -1289,6 +1341,7 @@ impl Controller {
             state.turn_started_ms = None;
             state.items.extend(item);
         });
+        self.settle_claim();
     }
 
     /// Ends Claude Code's own turn. Unless a turn of Tandem's runs too, what the running turn
@@ -1316,6 +1369,7 @@ impl Controller {
             state.progress = None;
             state.items.extend(notice);
         });
+        self.settle_claim();
         // A message sent during Claude Code's own turn waited for it.
         self.drain_queue();
     }
@@ -1844,6 +1898,24 @@ impl Controller {
         if !self.claim_turn(false) {
             return false;
         }
+        self.starting_turn = true;
+        let started = self.send_turn(kind, text, policy, attachments);
+        self.starting_turn = false;
+        if !started {
+            self.settle_claim();
+        }
+        started
+    }
+
+    /// Sends the turn under the claim `start_turn_with` took; `false` when the helper refused
+    /// it (the banner says why).
+    fn send_turn(
+        &mut self,
+        kind: TurnKind,
+        text: String,
+        policy: Policy,
+        attachments: Vec<String>,
+    ) -> bool {
         let mut prefs = self.refresh_prefs();
         // Another conversation switched Use my Claude Code setup, or switched to or from
         // Bypass: the session follows the saved prefs before the turn.
@@ -1883,7 +1955,6 @@ impl Controller {
                 true
             }
             Err(error) => {
-                self.claim = None;
                 self.set_banner(error.message);
                 false
             }

@@ -294,7 +294,7 @@ impl Workspace {
                 .is_some_and(|(project, task)| {
                     conversations(cx)
                         .read(cx)
-                        .running_in(&project.to_string_lossy(), Some(task))
+                        .takeover_waits_for(&project.to_string_lossy(), Some(task))
                         > 0
                 })
         });

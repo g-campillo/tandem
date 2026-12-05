@@ -589,3 +589,16 @@ pub fn permission_request(id: &str, command: &str) -> Value {
         "title": format!("Claude wants to run {command}"), "detail": "",
         "command": command, "path": null}})
 }
+
+/// Polls `gate` until it holds `count` claims, for up to `WAIT_LIMIT`.
+pub fn wait_for_claims(gate: &TurnGate, count: usize) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while gate.claims() != count {
+        assert!(
+            Instant::now() < deadline,
+            "the gate holds {} claims, not {count}",
+            gate.claims()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}

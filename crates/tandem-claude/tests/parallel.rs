@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use support::{
-    Harness, Peer, event, expect, open_ok, preamble, reply_ok, turn_finished, turn_ok, turn_ok_with,
+    Harness, Peer, event, expect, open_ok, preamble, reply_ok, turn_finished, turn_ok,
+    turn_ok_with, wait_for_claims,
 };
-use tandem_claude::gate::{HANDOVER_RUNNING, HANDOVER_WAITS};
+use tandem_claude::gate::{HANDOVER_RUNNING, HANDOVER_STOPS_WORK, HANDOVER_WAITS};
 use tandem_claude::{ChatState, Command, Connection, TakeoverRequest, TurnKind};
 use tandem_core::chat::{
     Builder, ChangeSetStatus, ChatPrefs, ChatTask, ItemKind, Mode, PermissionMode, Phase, Plan,
@@ -460,6 +461,180 @@ fn other_conversations_wait_during_a_handover() {
     assert_eq!(peer.sent_of("turn").len(), 1);
     assert_eq!(state.banner, None);
     assert_eq!(state.items[0].kind, ItemKind::user("Hello from B"));
+    peer.finish();
+    harness.finish();
+}
+
+/// The `jobs` event with one job of `kind` (`agent`, `shell` or `workflow`) that goes on
+/// after its turn, with the id `task_<kind>`, or with no job.
+fn background(kind: Option<&str>) -> Value {
+    let jobs: Vec<Value> = kind
+        .into_iter()
+        .map(|kind| json!({"id": format!("task_{kind}"), "kind": kind, "description": kind, "background": true}))
+        .collect();
+    event(json!({"event": "jobs", "jobs": jobs}))
+}
+
+#[test]
+fn a_handover_waits_for_background_agents_of_another_conversation() {
+    let (harness, peer, _) = handover_setup(
+        &[
+            preamble(),
+            quick_turn(turn_ok_with(json!({"policy": "takeover"})), "Step taken."),
+        ]
+        .concat(),
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                background(Some("agent")),
+                assistant("Started."),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "stop_job", "job": "task_agent"})),
+                reply_ok(json!({})),
+                background(None),
+            ],
+        ]
+        .concat(),
+    );
+    peer.send(Command::Send("Start an agent".into()));
+    peer.wait_for("B's turn over with its agent", |state| {
+        state.turn.is_none() && has_assistant(state, "Started.") && state.jobs.len() == 1
+    });
+    assert_eq!(harness.gate.claims(), 1, "B keeps its claim for the agent");
+
+    harness.send(take_over_step());
+    let state = harness.wait_for("the handover banner", |state| {
+        state.banner.as_deref() == Some(HANDOVER_WAITS)
+    });
+    assert!(!state.preparing_takeover);
+    assert!(harness.sent_of("turn").is_empty(), "{:#?}", harness.sent());
+
+    peer.send(Command::StopJob("task_agent".into()));
+    peer.wait_for("B's jobs to end", |state| state.jobs.is_empty());
+    wait_for_claims(&harness.gate, 0);
+    harness.send(take_over_step());
+    finished_with(&harness, "Step taken.");
+    assert_eq!(harness.sent_of("turn")[0]["policy"], "takeover");
+    wait_for_claims(&harness.gate, 0);
+    peer.finish();
+    harness.finish();
+}
+
+#[test]
+fn a_handover_does_not_wait_for_background_shells_of_another_conversation() {
+    let (harness, peer, _) = handover_setup(
+        &[
+            preamble(),
+            quick_turn(turn_ok_with(json!({"policy": "takeover"})), "Step taken."),
+        ]
+        .concat(),
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                background(Some("shell")),
+                assistant("Started."),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    peer.send(Command::Send("Start a shell".into()));
+    peer.wait_for("B's turn over with its shell", |state| {
+        state.turn.is_none() && has_assistant(state, "Started.") && state.jobs.len() == 1
+    });
+    wait_for_claims(&harness.gate, 0);
+
+    harness.send(take_over_step());
+    let state = finished_with(&harness, "Step taken.");
+    assert_eq!(state.banner, None);
+    assert_eq!(harness.sent_of("turn")[0]["policy"], "takeover");
+    assert_eq!(peer.state().jobs.len(), 1, "B's shell still runs");
+    peer.finish();
+    harness.finish();
+}
+
+#[test]
+fn a_takeover_that_leaves_a_background_agent_keeps_a_plain_claim() {
+    let (harness, peer, _) = handover_setup(
+        &[
+            preamble(),
+            turn_ok_with(json!({"policy": "takeover"})),
+            vec![
+                background(Some("agent")),
+                assistant("Step taken."),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "stop_job", "job": "task_agent"})),
+                reply_ok(json!({})),
+                background(None),
+            ],
+        ]
+        .concat(),
+        &[preamble(), quick_turn(turn_ok(), "B done.")].concat(),
+    );
+    harness.send(take_over_step());
+    harness.wait_for("the takeover over with its agent", |state| {
+        state.turn.is_none() && has_assistant(state, "Step taken.") && state.jobs.len() == 1
+    });
+    assert_eq!(harness.gate.claims(), 1, "A keeps a claim for its agent");
+
+    // A handover would refuse B's turn with HANDOVER_RUNNING.
+    peer.send(Command::Send("Hello from B".into()));
+    let state = peer_finished_with(&peer, "B done.");
+    assert_eq!(state.banner, None);
+
+    harness.send(Command::StopJob("task_agent".into()));
+    harness.wait_for("A's jobs to end", |state| state.jobs.is_empty());
+    wait_for_claims(&harness.gate, 0);
+    peer.finish();
+    harness.finish();
+}
+
+#[test]
+fn a_turn_claude_code_starts_by_itself_during_a_handover_is_stopped() {
+    let (harness, peer, _) = handover_setup(
+        &[
+            preamble(),
+            slow_turn(
+                turn_ok_with(json!({"policy": "takeover"})),
+                1000,
+                "Step taken.",
+            ),
+        ]
+        .concat(),
+        &[
+            preamble(),
+            vec![
+                expect(json!({"type": "refresh_usage"})),
+                reply_ok(json!({})),
+                event(json!({"event": "unprompted_turn_started"})),
+                expect(json!({"type": "interrupt"})),
+                reply_ok(json!({})),
+                event(json!({"event": "unprompted_turn_finished"})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.send(take_over_step());
+    harness.wait_for("A's takeover", |state| {
+        matches!(state.turn, Some(TurnKind::Takeover { .. }))
+    });
+
+    // Lets B's script go on to Claude Code's own turn.
+    peer.send(Command::RefreshUsage);
+    let state = peer.wait_for("B's stopped turn", |state| {
+        state.unprompted_turn.is_none()
+            && state.items.last().map(|item| &item.kind)
+                == Some(&ItemKind::Notice {
+                    text: "Stopped.".into(),
+                })
+    });
+    assert_eq!(state.banner.as_deref(), Some(HANDOVER_STOPS_WORK));
+    assert!(harness.state().turn.is_some(), "A's takeover still runs");
+
+    finished_with(&harness, "Step taken.");
+    wait_for_claims(&harness.gate, 0);
     peer.finish();
     harness.finish();
 }
