@@ -10,15 +10,20 @@ export const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
 
 export const PERMISSION_MODES = new Set(['ask', 'auto', 'bypass']);
 
+/** The policies of Tandem's turns, which are also the standing policies for work outside them. */
+export const POLICIES = new Set(['discuss', 'guided', 'check', 'takeover', 'agent']);
+
 /** The policies whose turns let Claude change files in every permission mode. */
 export const EDITING_POLICIES = new Set(['takeover', 'agent']);
 
 /**
  * True when Claude's edit tools may run: during a takeover, in an agent turn, and in every
- * turn in bypass.
+ * turn in bypass. Outside a turn (`outsideTurn`) the policy alone decides: bypass lets a
+ * turn edit because the user's message asked for a change, and work outside a turn has
+ * no such message.
  */
-export function mayEdit(policy, mode) {
-  return EDITING_POLICIES.has(policy) || mode === 'bypass';
+export function mayEdit(policy, mode, outsideTurn = false) {
+  return EDITING_POLICIES.has(policy) || (mode === 'bypass' && !outsideTurn);
 }
 
 /** Why an edit is refused in a conversation where the user builds: discuss and guided. */
@@ -497,9 +502,10 @@ export function classifyBash(command) {
  * missing or unknown counts as `ask`): `allow`, `deny` (with a reason Claude sees), `ask` (the
  * user decides in Tandem) or `pass` (Claude Code's own permission mode and rules decide).
  * MCP tools that edit files (`isMcpEdit`) follow the same edit rules as Claude Code's edit
- * tools, without the project-folder check.
+ * tools, without the project-folder check. `outsideTurn` marks a call outside a turn of
+ * Tandem's, decided with the standing rules; there only the policy lets Claude edit.
  */
-export function decide({ policy, mode = 'ask', tool, input, cwd }) {
+export function decide({ policy, mode = 'ask', tool, input, cwd, outsideTurn = false }) {
   const args = input ?? {};
   if (tool.startsWith(TANDEM_TOOL_PREFIX)) {
     if (policy === 'agent' && GUIDED_TOOLS.has(tool)) {
@@ -508,12 +514,12 @@ export function decide({ policy, mode = 'ask', tool, input, cwd }) {
     return { decision: 'allow' };
   }
   if (isMcpEdit(tool, args)) {
-    return mayEdit(policy, mode)
+    return mayEdit(policy, mode, outsideTurn)
       ? { decision: 'pass' }
       : { decision: 'deny', reason: editRefusal(policy) };
   }
   if (EDIT_TOOLS.has(tool)) {
-    if (!mayEdit(policy, mode)) {
+    if (!mayEdit(policy, mode, outsideTurn)) {
       return { decision: 'deny', reason: editRefusal(policy) };
     }
     const target = args.file_path ?? args.notebook_path;

@@ -11,6 +11,7 @@ import {
   EDIT_TOOLS,
   OUTSIDE_PROJECT_MESSAGE,
   PERMISSION_MODES,
+  POLICIES,
   decide,
   editRefusal,
   hookOutput,
@@ -31,7 +32,6 @@ import {
   percentOf,
 } from './usage.mjs';
 
-const POLICIES = new Set(['discuss', 'guided', 'check', 'takeover', 'agent']);
 const HOOK_FAILURE_MESSAGE = 'Tandem could not check this action.';
 const DECLINED_MESSAGE = 'The user declined this in Tandem.';
 const STOPPED_MESSAGE = 'Claude Code stopped.';
@@ -236,15 +236,75 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
    * message starts it and its result ends it.
    */
   let unprompted = false;
+  /**
+   * The rules for tool calls outside a turn of Tandem's: background subagents and workflows
+   * that outlive their turn, and turns Claude Code starts by itself. Tandem derives the
+   * policy from Who builds and gives the user's permission mode, with `open_session` and
+   * `set_standing`.
+   */
+  const standing = {
+    policy: POLICIES.has(openFrame.policy) ? openFrame.policy : 'discuss',
+    mode: PERMISSION_MODES.has(openFrame.permission_mode) ? openFrame.permission_mode : 'ask',
+  };
+  /** The latest change of Claude Code's permission mode for work outside a turn. */
+  let standingChange = Promise.resolve();
+
+  /** The rules a tool call is decided with: the running turn's, else the standing ones. */
+  function rulesNow() {
+    return current
+      ? { policy: current.policy, mode: current.mode, outsideTurn: false }
+      : { policy: standing.policy, mode: standing.mode, outsideTurn: true };
+  }
+
+  /**
+   * Puts Claude Code in the standing rules' permission mode while work runs outside a turn
+   * (a job is listed, or Claude Code runs a turn of its own); a turn sets its own mode, as
+   * before. A mode Claude Code refuses changes nothing: Tandem's checks still use the
+   * standing mode, and what Claude Code asks about reaches `canUseTool`.
+   */
+  function applyStanding() {
+    standingChange = standingChange.then(async () => {
+      if (current || closed || !ready || !q || (!unprompted && jobs.list().length === 0)) {
+        return;
+      }
+      const target = sdkMode(standing.mode, standing.policy);
+      if (applied.mode === target) {
+        return;
+      }
+      try {
+        await q.setPermissionMode(target);
+        applied.mode = target;
+      } catch {
+        // Claude Code keeps its mode; the checks above still follow the standing rules.
+      }
+    });
+    return standingChange;
+  }
+
+  /** Replaces the standing rules; a running turn keeps its own until it ends. */
+  function setStanding({ policy, permission_mode: mode }) {
+    if (!POLICIES.has(policy)) {
+      throw codedError('bad_request', `Unknown policy: ${String(policy)}`);
+    }
+    if (!PERMISSION_MODES.has(mode)) {
+      throw codedError('bad_request', `Unknown permission mode: ${String(mode)}`);
+    }
+    standing.policy = policy;
+    standing.mode = mode;
+    applyStanding();
+  }
+
   /** This session's subagents by task id, kept until Claude Code's notification about them. */
   const subagents = new Map();
 
   async function preToolUse(input) {
     try {
+      const { policy, mode, outsideTurn } = rulesNow();
       return hookOutput(
         decide({
-          policy: current?.policy ?? 'discuss',
-          mode: current?.mode ?? 'ask',
+          policy,
+          mode,
+          outsideTurn,
           tool: input.tool_name,
           input: input.tool_input ?? {},
           cwd,
@@ -257,13 +317,12 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
 
   function canUseTool(toolName, input, options = {}) {
     const args = input ?? {};
-    const policy = current?.policy ?? 'discuss';
-    const mode = current?.mode ?? 'ask';
-    if (isMcpEdit(toolName, args) && !mayEdit(policy, mode)) {
+    const { policy, mode, outsideTurn } = rulesNow();
+    if (isMcpEdit(toolName, args) && !mayEdit(policy, mode, outsideTurn)) {
       return Promise.resolve(deny(editRefusal(policy)));
     }
     if (EDIT_TOOLS.has(toolName)) {
-      if (!mayEdit(policy, mode)) {
+      if (!mayEdit(policy, mode, outsideTurn)) {
         return Promise.resolve(deny(editRefusal(policy)));
       }
       const target = args.file_path ?? args.notebook_path;
@@ -375,6 +434,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     assistantError = null;
     progress = null;
     emit({ event: 'turn_finished', turn, status, error: status === 'error' ? error : null });
+    applyStanding();
   }
 
   /** Ends the session on purpose: nothing more reaches the SDK and no session_closed is sent. */
@@ -428,6 +488,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     unprompted = true;
     progress = null;
     emit({ event: 'unprompted_turn_started' });
+    applyStanding();
   }
 
   /** Sends the whole job list when it differs from the last one sent. */
@@ -1040,6 +1101,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       between: false,
     };
     current = turn;
+    await standingChange;
     const wantedModel = model ?? 'default';
     const wantedEffort = effort ?? null;
     await apply('the model', 'model', wantedModel, () =>
@@ -1112,6 +1174,7 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     assertCanSteer,
     steer,
     interrupt,
+    setStanding,
     /** Asks Claude Code to stop job `job`; a task_notification follows when it has. */
     async stopJob(job) {
       if (!q) {

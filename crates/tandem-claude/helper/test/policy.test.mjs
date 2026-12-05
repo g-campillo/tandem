@@ -745,6 +745,54 @@ test('decide follows the mode and policy matrix', () => {
   }
 });
 
+test('mayEdit outside a turn follows the policy alone', () => {
+  const cases = [
+    ['discuss', 'bypass', true, false, 'discuss outside a turn, in bypass'],
+    ['guided', 'bypass', true, false, 'guided outside a turn, in bypass'],
+    ['check', 'bypass', true, false, 'check outside a turn, in bypass'],
+    ['agent', 'ask', true, true, 'agent outside a turn, in ask'],
+    ['takeover', 'auto', true, true, 'takeover outside a turn, in auto'],
+    ['guided', 'bypass', false, true, 'a guided turn in bypass, as before'],
+  ];
+  for (const [policy, mode, outsideTurn, expected, why] of cases) {
+    assert.equal(mayEdit(policy, mode, outsideTurn), expected, why);
+  }
+});
+
+test('decide outside a turn refuses edits where the user builds, in every mode', () => {
+  const edits = [
+    ['Write', { file_path: 'src/main.rs' }],
+    ['mcp__filesystem__write_file', { path: 'src/main.rs' }],
+  ];
+  const install = { ask: ASK, auto: PASS, bypass: PASS };
+  for (const mode of MODES) {
+    for (const [tool, input] of edits) {
+      assert.deepEqual(
+        decide({ policy: 'discuss', mode, outsideTurn: true, tool, input, cwd: project }),
+        DENY_ME,
+        `${tool} in discuss, ${mode}`,
+      );
+      assert.deepEqual(
+        decide({ policy: 'agent', mode, outsideTurn: true, tool, input, cwd: project }),
+        PASS,
+        `${tool} in agent, ${mode}`,
+      );
+    }
+    assert.deepEqual(
+      decide({
+        policy: 'discuss',
+        mode,
+        outsideTurn: true,
+        tool: 'Bash',
+        input: { command: 'npm install left-pad' },
+        cwd: project,
+      }),
+      install[mode],
+      `Bash npm install in discuss, ${mode}`,
+    );
+  }
+});
+
 test('decide in ask, or in an unknown mode, decides as without a mode', () => {
   for (const { label, tool, input } of hookTable()) {
     for (const policy of POLICIES) {
