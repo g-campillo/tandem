@@ -69,7 +69,7 @@ pub(super) fn register_fence_aliases() {
 /// such as a struct field or a match arm. Such code is coloured inside the first of the
 /// grammar's `enclosures` in which it parses without an error, so it gets the colours the
 /// editor gives it in the file. Code that is valid alone, or in none of them, is coloured
-/// alone.
+/// alone. The grammar's highlighter is kept per thread and reused.
 pub(super) fn syntax_runs(
     code: &str,
     grammar: &str,
@@ -86,16 +86,40 @@ pub(super) fn syntax_runs(
         .find(|(before, after)| parses_cleanly(&language, &enclosed(before, code, after)))
         .copied()
         .unwrap_or(("", ""));
-    // A new highlighter each time: a reused one would need an exact edit of its old text.
-    let mut highlighter = SyntaxHighlighter::new(grammar);
-    highlighter.update(None, &Rope::from_str(&enclosed(before, code, after)), None);
+    let text = enclosed(before, code, after);
     let start = before.len();
-    highlighter
-        .styles(&(start..start + code.len()), theme)
-        .into_iter()
-        .filter(|(range, style)| !range.is_empty() && *style != HighlightStyle::default())
-        .map(|(range, style)| (range.start - start..range.end - start, style))
-        .collect()
+    HIGHLIGHTERS.with_borrow_mut(|highlighters| {
+        let kept = highlighters.entry(grammar.to_owned()).or_insert_with(|| {
+            #[cfg(test)]
+            MADE.set(MADE.get() + 1);
+            KeptHighlighter {
+                highlighter: SyntaxHighlighter::new(grammar),
+                len: 0,
+                end: tree_sitter::Point::new(0, 0),
+            }
+        });
+        // The whole old text is replaced, so the tree is parsed again as a new one would be,
+        // without compiling the queries again.
+        let end = end_point(&text);
+        let edit = tree_sitter::InputEdit {
+            start_byte: 0,
+            old_end_byte: kept.len,
+            new_end_byte: text.len(),
+            start_position: tree_sitter::Point::new(0, 0),
+            old_end_position: kept.end,
+            new_end_position: end,
+        };
+        kept.highlighter
+            .update(Some(edit), &Rope::from_str(&text), None);
+        kept.len = text.len();
+        kept.end = end;
+        kept.highlighter
+            .styles(&(start..start + code.len()), theme)
+            .into_iter()
+            .filter(|(range, style)| !range.is_empty() && *style != HighlightStyle::default())
+            .map(|(range, style)| (range.start - start..range.end - start, style))
+            .collect()
+    })
 }
 
 /// `code` between `before` and `after`, with a line break at the end because some grammars
@@ -112,6 +136,40 @@ fn parses_cleanly(language: &tree_sitter::Language, text: &str) -> bool {
         && parser
             .parse(text, None)
             .is_some_and(|tree| !tree.root_node().has_error())
+}
+
+/// A highlighter kept for one grammar, with the length and the end of the text it coloured
+/// last: the next text replaces that one with an exact edit.
+struct KeptHighlighter {
+    highlighter: SyntaxHighlighter,
+    len: usize,
+    end: tree_sitter::Point,
+}
+
+thread_local! {
+    /// One highlighter per grammar, made on first use. Making one compiles the grammar's
+    /// queries, which takes far longer than colouring a block.
+    static HIGHLIGHTERS: RefCell<HashMap<String, KeptHighlighter>> = RefCell::new(HashMap::new());
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many highlighters this thread has made.
+    static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many highlighters this thread has made, for the tests.
+#[cfg(test)]
+fn made_highlighters() -> usize {
+    MADE.get()
+}
+
+/// Where `text` ends, as tree-sitter counts it: its line breaks, then the bytes after the
+/// last one.
+fn end_point(text: &str) -> tree_sitter::Point {
+    let row = text.matches('\n').count();
+    let column = text.len() - text.rfind('\n').map_or(0, |at| at + 1);
+    tree_sitter::Point::new(row, column)
 }
 
 /// The items a piece of code in `grammar` may sit in, as (text before, text after) it, in
@@ -413,7 +471,9 @@ impl ConversationView {
 #[cfg(test)]
 mod tests {
     // Named imports: the parent's glob brings in gpui's `test` macro.
-    use super::{cached_syntax_runs, painted_runs, register_fence_aliases, syntax_runs};
+    use super::{
+        cached_syntax_runs, made_highlighters, painted_runs, register_fence_aliases, syntax_runs,
+    };
     use gpui_kit::component::highlighter::{HighlightTheme, LanguageRegistry};
     use gpui_kit::{HighlightStyle, Hsla, SharedString, UnderlineStyle, px, rgb};
     use std::ops::Range;
@@ -597,6 +657,56 @@ mod tests {
                 "{grammar}: {snippet:?}"
             );
         }
+    }
+
+    #[test]
+    fn one_highlighter_colours_every_block_of_a_grammar() {
+        let theme = HighlightTheme::default_dark();
+        let before = made_highlighters();
+        for n in 0..200 {
+            syntax_runs(&format!("sleep {n}; test -s out/{n}.txt"), "bash", &theme);
+        }
+        for n in 0..200 {
+            let runs = syntax_runs(&format!("fn f{n}() {{ let x = {n}; }}"), "rust", &theme);
+            assert!(!runs.is_empty(), "block {n} has no runs");
+        }
+        // Up to one per grammar: libtest runs each test on a thread of its own, which may not
+        // have coloured either grammar yet.
+        assert!(made_highlighters() - before <= 2);
+    }
+
+    #[test]
+    fn a_kept_highlighter_colours_each_block_as_a_new_one_would() {
+        let blocks = [
+            ("rust", RUST),
+            ("rust", "struct S {\n    a: u8,\n}\n"),
+            ("bash", "cargo test --quiet\necho ok"),
+            (
+                "html",
+                "<p>Hi</p>\n<script>let x = 1;</script>\n<style>p { color: red; }</style>",
+            ),
+            // A field, coloured inside an enclosure.
+            ("rust", "    name: String,"),
+            ("html", "<b>bold</b>"),
+            ("rust", RUST),
+        ];
+        let theme = HighlightTheme::default_dark();
+        let kept: Vec<_> = blocks
+            .iter()
+            .map(|(grammar, code)| syntax_runs(code, grammar, &theme))
+            .collect();
+        // A new thread has no kept highlighter.
+        let fresh: Vec<_> = blocks
+            .iter()
+            .map(|&(grammar, code)| {
+                std::thread::spawn(move || {
+                    syntax_runs(code, grammar, &HighlightTheme::default_dark())
+                })
+                .join()
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(kept, fresh);
     }
 
     #[test]

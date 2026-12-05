@@ -2,21 +2,22 @@
 //! workflows with their progress, phases and agents, subagents and background shells with
 //! the output of the one selected; and the read-only view of a subagent, which shows in
 //! place of the transcript and the composer.
-use super::chat_timeline::{DotState, nested_gutter, plain_output};
+use super::chat_timeline::{DotState, SubagentLine, plain_output, subagent_lines};
 use super::chat_tools::{SPARK, marked_row, spark, timeline_row};
+use super::chat_transcript::Transcript;
 use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::*;
 use crate::appearance::{Palette, compact_button, palette, solid_section, ui_fonts};
-use crate::scrolling::VerticalOnly as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::*;
+use gpui_kit::list;
 use gpui_kit::prelude::FluentBuilder;
+use std::cell::RefCell;
 use tandem_claude::view::{
-    self, JobLine, JobOutputView, JobPanel, ShellLine, SubagentRow, SubagentStatus, SubagentView,
-    WorkflowLine,
+    self, JobLine, JobOutputView, JobPanel, ShellLine, SubagentStatus, SubagentView, WorkflowLine,
 };
 use tandem_claude::{ChatState, JobKind};
 
@@ -36,8 +37,9 @@ pub(super) struct JobsUi {
     /// The subagents opened, by the tool use id of their Agent call, outermost first; the
     /// last one shows.
     pub trail: Vec<String>,
-    /// Where the shown subagent's transcript is scrolled.
-    pub scroll: ScrollHandle,
+    /// The shown subagent's transcript: its lines and the list that lays out those on
+    /// screen.
+    pub transcript: RefCell<Transcript<SubagentLine>>,
 }
 
 impl JobsUi {
@@ -390,16 +392,21 @@ impl ConversationView {
     /// Shows the subagent started by the Agent call `call` in place of the transcript, on
     /// top of the subagents opened before.
     pub(super) fn open_subagent(&mut self, call: String, cx: &mut Context<Self>) {
-        if self.jobs.trail.last() != Some(&call) {
+        if self.jobs.trail.last() == Some(&call) {
+            self.jobs.transcript.get_mut().follow();
+        } else {
             self.jobs.trail.push(call);
+            // Another subagent starts at its latest line.
+            self.jobs.transcript.get_mut().restart();
         }
-        self.jobs.scroll.scroll_to_bottom();
         cx.notify();
     }
 
     /// Goes back one level: to the subagent that started the shown one, or to the chat.
     fn close_subagent(&mut self, cx: &mut Context<Self>) {
         self.jobs.trail.pop();
+        // The subagent shown again starts at its latest line.
+        self.jobs.transcript.get_mut().restart();
         cx.notify();
     }
 
@@ -432,12 +439,17 @@ impl ConversationView {
     ) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
+        // Worked out on every frame, as `subagent` is; the list lays out again only the
+        // lines that changed, such as the working line's time.
+        self.jobs
+            .transcript
+            .borrow_mut()
+            .set_rows(subagent_lines(&subagent, &state.items));
         let SubagentView {
             title,
             agent_type,
-            prompt,
-            rows,
             status,
+            ..
         } = subagent;
         let back = if self.jobs.trail.len() == 1 {
             "Back to the conversation"
@@ -475,124 +487,15 @@ impl ConversationView {
             .child(div().flex_1())
             .child(fixed(word.to_owned()).text_color(word_colour));
 
-        // While the transcript is at its bottom it stays there, as the chat's does.
-        let scroll = &self.jobs.scroll;
-        if super::chat_logic::scrolled_to_bottom(
-            f32::from(scroll.offset().y),
-            f32::from(scroll.max_offset().y),
-        ) {
-            scroll.scroll_to_bottom();
-        }
-        let prompt = prompt.map(|prompt| {
-            let lines: Vec<SharedString> = prompt
-                .lines()
-                .map(|line| SharedString::from(line.to_owned()))
-                .collect();
-            div()
-                .v_flex()
-                .gap_1()
-                .min_w_0()
-                .pb_3()
-                .child(
-                    div()
-                        .text_size(small)
-                        .font_semibold()
-                        .text_color(p.secondary_foreground)
-                        .child("Prompt from Claude"),
-                )
-                .child(self.plain_card("chat-subagent-prompt", &lines, false, p, cx))
-        });
-        let working = match status {
-            SubagentStatus::Running { doing, elapsed } => Some((doing, elapsed)),
-            _ => None,
-        };
-        let count = rows.len() + usize::from(working.is_some());
-        let dot_top = self.dot_top(0., cx);
-        let mut shown: Vec<AnyElement> = Vec::with_capacity(count);
-        for (index, row) in rows.into_iter().enumerate() {
-            let gutter = nested_gutter(index, count);
-            let text_row = |content: AnyElement| {
-                timeline_row(
-                    ("chat-subagent-dot", index),
-                    DotState::Plain,
-                    gutter,
-                    dot_top,
-                    12.,
-                    content,
-                    p,
-                )
-                .into_any_element()
-            };
-            let markdown = |text: &str, cx: &mut Context<Self>| {
-                self.chat_markdown(
-                    ("chat-subagent-text", index),
-                    view::display_markdown(text),
-                    cx,
-                )
-            };
-            let label = |label: &'static str| div().text_size(small).font_semibold().child(label);
-            shown.push(match row {
-                SubagentRow::Text(text) => text_row(markdown(&text, cx).into_any_element()),
-                SubagentRow::Thinking(text) => text_row(
-                    div()
-                        .v_flex()
-                        .min_w_0()
-                        .text_size(small)
-                        .text_color(p.secondary_foreground)
-                        .child(label("Thinking"))
-                        .child(div().min_w_0().child(text))
-                        .into_any_element(),
-                ),
-                SubagentRow::Tool { item, nested } => match state.items.get(item) {
-                    Some(item) => self.claude_row(state, item, &nested, gutter, cx),
-                    None => continue,
-                },
-                SubagentRow::Result(text) => text_row(
-                    div()
-                        .v_flex()
-                        .min_w_0()
-                        .child(label("Result"))
-                        .child(markdown(&text, cx))
-                        .into_any_element(),
-                ),
-            });
-        }
-        if let Some((doing, elapsed)) = working {
-            let content = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .text_size(small)
-                .text_color(p.secondary_foreground)
-                .child(ShimmerText::new(doing).id("chat-subagent-working"))
-                .children(elapsed.map(|elapsed| div().child(elapsed)));
-            shown.push(
-                marked_row(
-                    spark("chat-subagent-spark", p.foreground),
-                    SPARK,
-                    nested_gutter(count - 1, count),
-                    dot_top,
-                    4.,
-                    content,
-                    p,
-                )
-                .into_any_element(),
-            );
-        }
+        let lines = self.jobs.transcript.borrow().list.clone();
         let body = div().v_flex().flex_1().min_h_0().min_w_0().child(
-            div()
-                .id("chat-subagent-transcript")
-                .track_scroll(&self.jobs.scroll)
-                .v_flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .vertical_only()
-                .p_3()
-                .line_height(px(self.chat_line_height(cx)))
-                .children(prompt)
-                .children(shown),
+            list(
+                lines,
+                cx.processor(|this, index: usize, _window, cx| this.subagent_line(index, cx)),
+            )
+            .flex_1()
+            .min_h_0()
+            .w_full(),
         );
 
         let footer = div()
@@ -619,6 +522,127 @@ impl ConversationView {
             .child(header)
             .child(body)
             .child(footer)
+            .into_any_element()
+    }
+
+    /// The line `index` of the shown subagent's transcript, drawn when the list lays it
+    /// out, with the transcript's padding around it. A line the state no longer has draws
+    /// nothing.
+    fn subagent_line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let lines = self.jobs.transcript.borrow().rows();
+        let (Some(state), Some(line)) = (self.state(), lines.get(index)) else {
+            return div().into_any_element();
+        };
+        let p = palette(cx.theme().mode);
+        let (_, small, _) = self.chat_sizes(cx);
+        let dot_top = self.dot_top(0., cx);
+        let text_row = |content: AnyElement, gutter| {
+            timeline_row(
+                ("chat-subagent-dot", index),
+                DotState::Plain,
+                gutter,
+                dot_top,
+                12.,
+                content,
+                p,
+            )
+            .into_any_element()
+        };
+        let label = |label: &'static str| div().text_size(small).font_semibold().child(label);
+        let content = match line {
+            SubagentLine::Prompt(prompt) => {
+                let prompt: Vec<SharedString> = prompt
+                    .lines()
+                    .map(|line| SharedString::from(line.to_owned()))
+                    .collect();
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .pb_3()
+                    .child(
+                        div()
+                            .text_size(small)
+                            .font_semibold()
+                            .text_color(p.secondary_foreground)
+                            .child("Prompt from Claude"),
+                    )
+                    .child(self.plain_card("chat-subagent-prompt", &prompt, false, p, cx))
+                    .into_any_element()
+            }
+            SubagentLine::Text { text, gutter } => text_row(
+                self.chat_markdown(
+                    ("chat-subagent-text", index),
+                    view::display_markdown(text),
+                    cx,
+                )
+                .into_any_element(),
+                *gutter,
+            ),
+            SubagentLine::Thinking { text, gutter } => text_row(
+                div()
+                    .v_flex()
+                    .min_w_0()
+                    .text_size(small)
+                    .text_color(p.secondary_foreground)
+                    .child(label("Thinking"))
+                    .child(div().min_w_0().child(text.clone()))
+                    .into_any_element(),
+                *gutter,
+            ),
+            SubagentLine::Tool {
+                item,
+                count,
+                nested,
+                gutter,
+            } => match state.items.get(*item) {
+                Some(item) => self.claude_row(&state, item, *count, nested, *gutter, cx),
+                None => div().into_any_element(),
+            },
+            SubagentLine::Result { text, gutter } => text_row(
+                div()
+                    .v_flex()
+                    .min_w_0()
+                    .child(label("Result"))
+                    .child(self.chat_markdown(
+                        ("chat-subagent-text", index),
+                        view::display_markdown(text),
+                        cx,
+                    ))
+                    .into_any_element(),
+                *gutter,
+            ),
+            SubagentLine::Working {
+                doing,
+                elapsed,
+                gutter,
+            } => marked_row(
+                spark("chat-subagent-spark", p.foreground),
+                SPARK,
+                *gutter,
+                dot_top,
+                4.,
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .text_size(small)
+                    .text_color(p.secondary_foreground)
+                    .child(ShimmerText::new(doing.clone()).id("chat-subagent-working"))
+                    .children(elapsed.clone().map(|elapsed| div().child(elapsed))),
+                p,
+            )
+            .into_any_element(),
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .px_3()
+            .when(index == 0, |line| line.pt_3())
+            .when(index + 1 == lines.len(), |line| line.pb_3())
+            .line_height(px(self.chat_line_height(cx)))
+            .child(content)
             .into_any_element()
     }
 

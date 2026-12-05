@@ -1,4 +1,5 @@
 use super::*;
+use tandem_claude::view::{SubagentRow, SubagentStatus, SubagentView};
 use tandem_core::chat::{CheckResult, EditChange};
 
 fn item(id: i64, kind: ItemKind) -> ChatItem {
@@ -59,6 +60,14 @@ fn agent(description: &str) -> Option<ToolDetail> {
     Some(ToolDetail::Agent {
         description: description.into(),
         subagent_type: Some("explorer".into()),
+        truncated: false,
+    })
+}
+
+fn bash(command: &str) -> Option<ToolDetail> {
+    Some(ToolDetail::Bash {
+        command: command.into(),
+        description: None,
         truncated: false,
     })
 }
@@ -140,9 +149,15 @@ fn gutter(header: bool, line_above: bool, line_below: bool) -> Gutter {
 fn claude(item: usize, gutter: Gutter) -> Row {
     Row::Claude {
         item,
+        count: 1,
         nested: Vec::new(),
         gutter,
     }
+}
+
+/// A call alone, merged with no other.
+fn once(item: usize) -> Merged {
+    Merged { item, count: 1 }
 }
 
 #[test]
@@ -221,7 +236,8 @@ fn subagent_calls_nest_under_their_agent_call() {
             Row::You(0),
             Row::Claude {
                 item: 1,
-                nested: vec![2, 4],
+                count: 1,
+                nested: vec![once(2), once(4)],
                 gutter: gutter(true, false, true),
             },
             claude(3, gutter(false, true, true)),
@@ -241,9 +257,382 @@ fn calls_of_a_nested_agent_nest_under_the_outer_agent() {
         timeline(&items, false, false),
         [Row::Claude {
             item: 0,
-            nested: vec![1, 2],
+            count: 1,
+            nested: vec![once(1), once(2)],
             gutter: gutter(true, false, false),
         }]
+    );
+}
+
+#[test]
+fn the_same_call_in_a_row_is_one_row_with_its_count() {
+    let mut items = vec![item(1, user("Wait"))];
+    for n in 1..=3 {
+        items.push(item(
+            n + 1,
+            call(&format!("t{n}"), None, bash("sleep 55"), failed("Blocked")),
+        ));
+    }
+    items.push(item(5, call("t4", None, bash("echo hi"), ok("hi"))));
+    items.push(item(
+        6,
+        call("t5", None, bash("sleep 55"), failed("Blocked")),
+    ));
+    assert_eq!(
+        timeline(&items, false, false),
+        [
+            Row::You(0),
+            Row::Claude {
+                item: 1,
+                count: 3,
+                nested: vec![],
+                gutter: gutter(true, false, true),
+            },
+            claude(4, gutter(false, true, true)),
+            claude(5, gutter(false, true, false)),
+        ]
+    );
+}
+
+#[test]
+fn calls_that_differ_or_have_not_returned_keep_their_rows() {
+    let sleep = |id: &str| call(id, None, bash("sleep 55"), failed("Blocked"));
+    // The same tool, input and result, with other ids.
+    assert!(same_call(&sleep("t1"), &sleep("t2")));
+    // Another command.
+    assert!(!same_call(
+        &sleep("t1"),
+        &call("t2", None, bash("sleep 56"), failed("Blocked"))
+    ));
+    // Another output.
+    assert!(!same_call(
+        &sleep("t1"),
+        &call("t2", None, bash("sleep 55"), failed("Blocked again"))
+    ));
+    // The same output, but one is an error.
+    assert!(!same_call(
+        &sleep("t1"),
+        &call("t2", None, bash("sleep 55"), ok("Blocked"))
+    ));
+    // Made by another caller.
+    assert!(!same_call(
+        &sleep("t1"),
+        &call("t2", Some("a1"), bash("sleep 55"), failed("Blocked"))
+    ));
+    // Neither has returned.
+    assert!(!same_call(
+        &call("t1", None, bash("sleep 55"), None),
+        &call("t2", None, bash("sleep 55"), None)
+    ));
+    // Saved before calls had details.
+    assert!(!same_call(
+        &call("t1", None, None, failed("Blocked")),
+        &call("t2", None, None, failed("Blocked"))
+    ));
+    // Subagent calls.
+    assert!(!same_call(
+        &call("a1", None, agent("Look"), ok("done")),
+        &call("a2", None, agent("Look"), ok("done"))
+    ));
+    // Text between two same calls keeps them apart.
+    let items = [
+        item(1, sleep("t1")),
+        item(2, reply("Again.")),
+        item(3, sleep("t2")),
+    ];
+    assert_eq!(
+        timeline(&items, false, false),
+        [
+            claude(0, gutter(true, false, true)),
+            claude(1, gutter(false, true, true)),
+            claude(2, gutter(false, true, false)),
+        ]
+    );
+}
+
+/// A subagent call, then three same calls under it and one other.
+fn subagent_with_same_calls() -> Vec<ChatItem> {
+    let mut items = vec![item(1, call("a1", None, agent("Look"), None))];
+    for n in 1..=3 {
+        items.push(item(
+            n + 1,
+            call(&format!("g{n}"), Some("a1"), bash("grep x"), ok("")),
+        ));
+    }
+    items.push(item(5, call("r1", Some("a1"), bash("cat y"), ok("y"))));
+    items
+}
+
+#[test]
+fn same_calls_under_a_subagent_merge_under_its_line() {
+    let items = subagent_with_same_calls();
+    assert_eq!(
+        timeline(&items, false, false),
+        [Row::Claude {
+            item: 0,
+            count: 1,
+            nested: vec![Merged { item: 1, count: 3 }, once(4)],
+            gutter: gutter(true, false, false),
+        }]
+    );
+}
+
+#[test]
+fn merge_calls_counts_each_run() {
+    let items = subagent_with_same_calls();
+    assert_eq!(
+        merge_calls(&items, &[1, 2, 3, 4]),
+        [Merged { item: 1, count: 3 }, once(4)]
+    );
+    // Runs follow the order given.
+    assert_eq!(merge_calls(&items, &[2, 4, 3]), [once(2), once(4), once(3)]);
+    assert!(merge_calls(&items, &[]).is_empty());
+    // An index past the items never merges.
+    assert_eq!(merge_calls(&items, &[0, 99]), [once(0), once(99)]);
+}
+
+#[test]
+fn repeat_labels_group_digits_by_thousands() {
+    assert_eq!(repeat_label(2), "× 2");
+    assert_eq!(repeat_label(999), "× 999");
+    assert_eq!(repeat_label(1000), "× 1,000");
+    assert_eq!(repeat_label(50_000), "× 50,000");
+    assert_eq!(repeat_label(1_234_567), "× 1,234,567");
+}
+
+/// A user's message, then the same blocked call 50,000 times in a row, then 5,000
+/// different calls: a runaway loop of Claude's.
+fn runaway_items() -> Vec<ChatItem> {
+    let mut items = vec![item(0, user("Wait for the build"))];
+    for n in 1..=50_000 {
+        items.push(item(
+            n,
+            call(
+                &format!("w{n}"),
+                None,
+                bash("sleep 55; test -s out"),
+                failed("Blocked: sleep 55 followed by test -s"),
+            ),
+        ));
+    }
+    for n in 50_001..=55_000 {
+        items.push(item(
+            n,
+            call(
+                &format!("e{n}"),
+                None,
+                bash(&format!("echo step {n}")),
+                ok(&format!("step {n}")),
+            ),
+        ));
+    }
+    items
+}
+
+#[test]
+fn a_runaway_loop_of_fifty_thousand_calls_builds_into_a_few_rows() {
+    let items = runaway_items();
+    let started = std::time::Instant::now();
+    let rows = timeline(&items, false, true);
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(5),
+        "55,000 items took {took:?} to build"
+    );
+    assert_eq!(rows.len(), 1 + 1 + 5_000 + 1);
+    assert!(matches!(
+        rows[1],
+        Row::Claude {
+            item: 1,
+            count: 50_000,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn changed_rows_keeps_what_the_two_share() {
+    assert_eq!(changed_rows(&[1, 2, 3], &[1, 2, 3]), None);
+    assert_eq!(changed_rows::<u8>(&[], &[]), None);
+    // Appended.
+    assert_eq!(changed_rows(&[1, 2, 3], &[1, 2, 3, 4]), Some((3..3, 1)));
+    // Before an unchanged end.
+    assert_eq!(changed_rows(&[1, 2, 9], &[1, 2, 5, 9]), Some((2..2, 1)));
+    // Replaced.
+    assert_eq!(changed_rows(&[1, 2, 3], &[1, 7, 3]), Some((1..2, 1)));
+    // From nothing, and to nothing.
+    assert_eq!(changed_rows(&[], &[1, 2]), Some((0..0, 2)));
+    assert_eq!(changed_rows(&[1, 2], &[]), Some((0..2, 0)));
+    // A run that grew.
+    assert_eq!(changed_rows(&[1, 2, 2], &[1, 2, 2, 2]), Some((3..3, 1)));
+}
+
+#[test]
+fn one_more_call_after_fifty_thousand_changes_only_the_end() {
+    let mut items = runaway_items();
+    let rows = timeline(&items, false, true);
+    items.push(item(
+        55_001,
+        call("e55001", None, bash("echo step 55001"), ok("step 55001")),
+    ));
+    let next = timeline(&items, false, true);
+    // One new row before the unchanged Working row.
+    assert_eq!(changed_rows(&rows, &next), Some((5_002..5_002, 1)));
+    // Not next to the merged run, so it gets a row of its own.
+    items.push(item(
+        55_002,
+        call(
+            "w55002",
+            None,
+            bash("sleep 55; test -s out"),
+            failed("Blocked: sleep 55 followed by test -s"),
+        ),
+    ));
+    assert_eq!(
+        changed_rows(&next, &timeline(&items, false, true)),
+        Some((5_003..5_003, 1))
+    );
+}
+
+/// The read-only view of a subagent titled "Look" with `prompt`, `rows` and `status`.
+fn subagent(prompt: Option<&str>, rows: Vec<SubagentRow>, status: SubagentStatus) -> SubagentView {
+    SubagentView {
+        title: "Look".into(),
+        agent_type: None,
+        prompt: prompt.map(str::to_owned),
+        rows,
+        status,
+    }
+}
+
+#[test]
+fn a_running_subagent_has_its_prompt_its_merged_rows_and_a_working_line() {
+    let items = [
+        item(1, call("g1", Some("a1"), bash("grep x"), ok(""))),
+        item(2, call("g2", Some("a1"), bash("grep x"), ok(""))),
+        item(3, call("r1", Some("a1"), bash("cat y"), ok("y"))),
+    ];
+    let view = subagent(
+        Some("Find x"),
+        vec![
+            SubagentRow::Text("Looking.".into()),
+            SubagentRow::Tool {
+                item: 0,
+                nested: vec![],
+            },
+            SubagentRow::Tool {
+                item: 1,
+                nested: vec![],
+            },
+            SubagentRow::Tool {
+                item: 2,
+                nested: vec![],
+            },
+            SubagentRow::Result("Found it.".into()),
+        ],
+        SubagentStatus::Running {
+            doing: "Running Grep…".into(),
+            elapsed: Some("3s".into()),
+        },
+    );
+    assert_eq!(
+        subagent_lines(&view, &items),
+        [
+            SubagentLine::Prompt("Find x".into()),
+            SubagentLine::Text {
+                text: "Looking.".into(),
+                gutter: nested_gutter(0, 5),
+            },
+            SubagentLine::Tool {
+                item: 0,
+                count: 2,
+                nested: vec![],
+                gutter: nested_gutter(1, 5),
+            },
+            SubagentLine::Tool {
+                item: 2,
+                count: 1,
+                nested: vec![],
+                gutter: nested_gutter(2, 5),
+            },
+            SubagentLine::Result {
+                text: "Found it.".into(),
+                gutter: nested_gutter(3, 5),
+            },
+            SubagentLine::Working {
+                doing: "Running Grep…".into(),
+                elapsed: Some("3s".into()),
+                gutter: nested_gutter(4, 5),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_finished_subagent_has_no_prompt_line_or_working_line() {
+    let view = subagent(
+        None,
+        vec![
+            SubagentRow::Text("a".into()),
+            SubagentRow::Result("b".into()),
+        ],
+        SubagentStatus::Finished,
+    );
+    assert_eq!(
+        subagent_lines(&view, &[]),
+        [
+            SubagentLine::Text {
+                text: "a".into(),
+                gutter: nested_gutter(0, 2),
+            },
+            // The last line has no line below.
+            SubagentLine::Result {
+                text: "b".into(),
+                gutter: nested_gutter(1, 2),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_tool_row_with_nested_calls_keeps_its_row_and_merges_its_calls() {
+    let items = [
+        item(1, call("a2", Some("a1"), agent("Inner"), ok("done"))),
+        item(2, call("l1", Some("a2"), bash("ls"), ok("x"))),
+        item(3, call("l2", Some("a2"), bash("ls"), ok("x"))),
+        item(4, call("a3", Some("a1"), agent("Inner"), ok("done"))),
+    ];
+    let view = subagent(
+        None,
+        vec![
+            SubagentRow::Tool {
+                item: 0,
+                nested: vec![1, 2],
+            },
+            SubagentRow::Tool {
+                item: 3,
+                nested: vec![],
+            },
+        ],
+        SubagentStatus::Finished,
+    );
+    // Agent calls never merge, and a row with nested calls never merges.
+    assert_eq!(
+        subagent_lines(&view, &items),
+        [
+            SubagentLine::Tool {
+                item: 0,
+                count: 1,
+                nested: vec![Merged { item: 1, count: 2 }],
+                gutter: nested_gutter(0, 2),
+            },
+            SubagentLine::Tool {
+                item: 3,
+                count: 1,
+                nested: vec![],
+                gutter: nested_gutter(1, 2),
+            },
+        ]
     );
 }
 
@@ -963,35 +1352,52 @@ fn a_diff_copies_as_unified_diff_lines_with_a_hunk_mark_between_edits() {
 fn the_item_cache_forgets_everything_when_another_task_shows() {
     let mut cache = ItemCache::new(8);
     cache.show_task(Some("a"));
-    cache.insert(1, "one", &[]);
+    cache.insert(1, "one");
     cache.show_task(Some("a"));
     assert_eq!(cache.get(1), Some(&"one"));
     cache.show_task(Some("b"));
     assert_eq!(cache.get(1), None);
-    cache.insert(1, "other", &[]);
+    cache.insert(1, "other");
     cache.show_task(None);
     assert_eq!(cache.get(1), None);
 }
 
 #[test]
-fn a_full_item_cache_forgets_only_what_the_task_no_longer_has() {
-    let task: Vec<ChatItem> = (1..=4).map(|id| item(id, reply("x"))).collect();
-    let mut cache = ItemCache::new(3);
+fn a_full_item_cache_forgets_what_was_used_longest_ago() {
+    let mut cache = ItemCache::new(2);
     cache.show_task(Some("a"));
-    for id in [1, 2, 9] {
-        cache.insert(id, id, &task[..2]);
+    for id in 1..=4 {
+        cache.insert(id, id);
     }
-    cache.insert(3, 3, &task[..3]);
-    let kept = |cache: &ItemCache<i64>| -> Vec<i64> {
-        (1..=9).filter(|id| cache.get(*id).is_some()).collect()
-    };
-    assert_eq!(kept(&cache), [1, 2, 3], "9 left the task");
-    cache.insert(4, 4, &task);
     assert_eq!(
-        kept(&cache),
+        cache.ids(),
         [1, 2, 3, 4],
-        "the task's own calls stay, past the limit"
+        "up to twice the limit, it keeps all"
     );
+    assert_eq!(cache.get(1), Some(&1));
+    cache.insert(5, 5);
+    assert_eq!(cache.ids(), [1, 5], "1 was used last, 5 is new");
     cache.clear();
-    assert_eq!(kept(&cache), Vec::<i64>::new());
+    assert_eq!(cache.ids(), Vec::<i64>::new());
+}
+
+#[test]
+fn drawing_fifty_thousand_rows_a_window_at_a_time_prepares_each_row_once() {
+    let mut cache = ItemCache::new(CACHED_ITEMS);
+    cache.show_task(Some("a"));
+    let mut prepared = 0;
+    for top in (0..50_000i64).step_by(5) {
+        for _frame in 0..3 {
+            for id in top..top + 30 {
+                if cache.get(id).is_none() {
+                    prepared += 1;
+                    cache.insert(id, id);
+                }
+            }
+        }
+        if top % 1_000 == 0 {
+            assert!(cache.ids().len() <= 2 * CACHED_ITEMS, "at {top}");
+        }
+    }
+    assert_eq!(prepared, 50_025, "each row is prepared once");
 }
