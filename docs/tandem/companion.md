@@ -44,7 +44,7 @@ Each tool call's line starts with a small icon of its tool, in the colour of the
 
 When Claude makes the same tool call several times in a row (the same tool, the same input and the same result, with nothing between them in the chat), the chat shows it once, with `× <count>` after its line, such as `× 50,000`; its command, edit or output shows once. The calls under a subagent's line merge the same way. A call that has not returned yet, a subagent's own Agent call and a call saved before calls had details never merge.
 
-While the transcript is scrolled to its very bottom, it stays there as anything new arrives or grows: your message, Claude's reply as it streams, tool calls and their output, the working line, a card, or a taller message box. Scroll up, even a little, and it stays where you left it while Claude goes on; scroll back to the bottom and it follows again. Sending a message, and opening or switching a task, goes to the latest message.
+While the transcript is scrolled to its very bottom, it stays there as anything new arrives or grows: your message, Claude's reply as it streams, tool calls and their output, the working line, a card, or a taller message box. Scroll up, even a little, and it stays where you left it while Claude goes on; scroll back to the bottom and it follows again. Sending a message, and opening or switching a task, goes to the latest message. The chat lays out only the part of the transcript on screen, so a conversation with tens of thousands of tool calls opens and scrolls like a short one.
 
 While a turn runs, the last line of the chat shows Claude's spark turning, what Claude is doing (thinking, writing, running a tool) and for how long. In the Agents view a spinner beside a conversation shows that Claude works there. A turn Claude Code starts by itself, such as after a background task ends, shows the same line and the composer's stop button.
 
@@ -415,6 +415,8 @@ The reference conversation in `crates/tandem-claude/helper/test/fixtures/contrac
 - A steered message that Claude Code drops leaves the turn running until you press Stop.
 - Tasks from the earlier Codex-based design are not shown.
 - Explanations on hover exist only on the step card; replies and check cards get syntax colours only, and only for lower-case fence tags.
+- A code box in the chat that you scrolled inside starts at its top again once its row has scrolled far out of view.
+- An Agent line opened in the chat lays out every call its subagent made at once; for a subagent with thousands of different calls, **View** is quicker.
 - A subagent's text and thinking are kept only while Tandem runs. After a restart its view shows its tool calls and the result of its call, which for a background subagent is only Claude Code's launch message.
 - Agents that a workflow runs show only as lines in the panel; they have no view and no stop button of their own.
 - The workflow progress and a shell's output use parts of the Claude Agent SDK that its type declarations do not list (`workflow_progress`, `getTaskOutput`). If an update removes them, the bar shows `Starting…` and the output an error, and nothing else breaks.

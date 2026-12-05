@@ -399,8 +399,9 @@ fn repeat_labels_group_digits_by_thousands() {
     assert_eq!(repeat_label(1_234_567), "× 1,234,567");
 }
 
-#[test]
-fn a_runaway_loop_of_fifty_thousand_calls_builds_into_a_few_rows() {
+/// A user's message, then the same blocked call 50,000 times in a row, then 5,000
+/// different calls: a runaway loop of Claude's.
+fn runaway_items() -> Vec<ChatItem> {
     let mut items = vec![item(0, user("Wait for the build"))];
     for n in 1..=50_000 {
         items.push(item(
@@ -424,6 +425,12 @@ fn a_runaway_loop_of_fifty_thousand_calls_builds_into_a_few_rows() {
             ),
         ));
     }
+    items
+}
+
+#[test]
+fn a_runaway_loop_of_fifty_thousand_calls_builds_into_a_few_rows() {
+    let items = runaway_items();
     let started = std::time::Instant::now();
     let rows = timeline(&items, false, true);
     let took = started.elapsed();
@@ -440,6 +447,50 @@ fn a_runaway_loop_of_fifty_thousand_calls_builds_into_a_few_rows() {
             ..
         }
     ));
+}
+
+#[test]
+fn changed_rows_keeps_what_the_two_share() {
+    assert_eq!(changed_rows(&[1, 2, 3], &[1, 2, 3]), None);
+    assert_eq!(changed_rows::<u8>(&[], &[]), None);
+    // Appended.
+    assert_eq!(changed_rows(&[1, 2, 3], &[1, 2, 3, 4]), Some((3..3, 1)));
+    // Before an unchanged end.
+    assert_eq!(changed_rows(&[1, 2, 9], &[1, 2, 5, 9]), Some((2..2, 1)));
+    // Replaced.
+    assert_eq!(changed_rows(&[1, 2, 3], &[1, 7, 3]), Some((1..2, 1)));
+    // From nothing, and to nothing.
+    assert_eq!(changed_rows(&[], &[1, 2]), Some((0..0, 2)));
+    assert_eq!(changed_rows(&[1, 2], &[]), Some((0..2, 0)));
+    // A run that grew.
+    assert_eq!(changed_rows(&[1, 2, 2], &[1, 2, 2, 2]), Some((3..3, 1)));
+}
+
+#[test]
+fn one_more_call_after_fifty_thousand_changes_only_the_end() {
+    let mut items = runaway_items();
+    let rows = timeline(&items, false, true);
+    items.push(item(
+        55_001,
+        call("e55001", None, bash("echo step 55001"), ok("step 55001")),
+    ));
+    let next = timeline(&items, false, true);
+    // One new row before the unchanged Working row.
+    assert_eq!(changed_rows(&rows, &next), Some((5_002..5_002, 1)));
+    // Not next to the merged run, so it gets a row of its own.
+    items.push(item(
+        55_002,
+        call(
+            "w55002",
+            None,
+            bash("sleep 55; test -s out"),
+            failed("Blocked: sleep 55 followed by test -s"),
+        ),
+    ));
+    assert_eq!(
+        changed_rows(&next, &timeline(&items, false, true)),
+        Some((5_003..5_003, 1))
+    );
 }
 
 #[test]

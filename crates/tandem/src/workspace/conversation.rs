@@ -2,8 +2,9 @@
 //! of its own, apart from the editor.
 use super::chat_jobs::JobsUi;
 use super::chat_logic::{ChatTab, CodeHover, TabMemory, host_branch_replaces, tab_memory_after};
-use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
+use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey, Row};
 use super::chat_tools::ToolCache;
+use super::chat_transcript::Transcript;
 use super::composer_complete::ComposerComplete;
 use super::fonts::FaceStyle as _;
 use super::usage_rings::UsageRings;
@@ -70,7 +71,9 @@ pub(crate) struct ConversationView {
     pub(super) draft_attachments: Vec<Attachment>,
     /// The / and @ lists over the message box.
     pub(super) complete: ComposerComplete,
-    pub(super) scroll: ScrollHandle,
+    /// The transcript's rows and the list that lays out those on screen. The rows are
+    /// worked out again after each change of the conversation (`chat_body`).
+    pub(super) transcript: RefCell<Transcript<Row>>,
     /// The task shown at the last state change, so another task opens at its latest
     /// message.
     shown_task: Option<String>,
@@ -187,7 +190,7 @@ impl ConversationView {
             composer,
             draft_attachments: Vec::new(),
             complete: ComposerComplete::default(),
-            scroll: ScrollHandle::default(),
+            transcript: RefCell::default(),
             shown_task: None,
             tab_memory: TabMemory::default(),
             hover: None,
@@ -235,6 +238,7 @@ impl ConversationView {
         self.step_scroll_for = None;
         self.expanded.clear();
         self.tools.borrow_mut().clear();
+        self.transcript.get_mut().restart();
         self.ticker = None;
         self.jobs = JobsUi::default();
         self.copied.clear();
@@ -499,15 +503,16 @@ impl ConversationView {
     /// Follows a new state of the shown conversation: its tab, scroll positions, usage rings
     /// and the timer of a running turn.
     fn shown_conversation_changed(&mut self, cx: &mut Context<Self>) {
+        self.transcript.get_mut().invalidate();
         let Some(state) = self.state() else {
             return;
         };
         // Opening or switching a task starts at its latest message. Otherwise the
-        // transcript follows new content only while it is at its bottom (`chat_body`).
+        // transcript follows new content only while it is at its end (`Transcript`).
         let task = state.task.as_ref().map(|task| task.id.clone());
         let task_changed = task != self.shown_task;
         if task_changed {
-            self.scroll.scroll_to_bottom();
+            self.transcript.get_mut().restart();
             self.shown_task = task;
         }
         let before = self.tab_memory.tab;
@@ -518,7 +523,7 @@ impl ConversationView {
             self.hover = None;
             if self.tab_memory.tab == ChatTab::Chat {
                 // Claude's answer, or its question, arrives at the end of the transcript.
-                self.scroll.scroll_to_bottom();
+                self.transcript.get_mut().follow();
             }
         }
         let step = view::step_card(&state).map(|card| card.index);
@@ -601,7 +606,7 @@ impl ConversationView {
         self.complete.close();
         self.draft_attachments.clear();
         // Sending goes to the latest message, so the reply shows as it arrives.
-        self.scroll.scroll_to_bottom();
+        self.transcript.get_mut().follow();
         cx.notify();
     }
 

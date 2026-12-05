@@ -5,6 +5,7 @@ mod chat_layout;
 mod chat_logic;
 mod chat_timeline;
 mod chat_tools;
+mod chat_transcript;
 mod chat_view;
 mod chrome;
 mod chrome_logic;

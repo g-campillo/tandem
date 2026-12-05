@@ -348,6 +348,23 @@ pub fn repeat_label(count: usize) -> String {
     format!("× {grouped}")
 }
 
+/// What changed from the rows `old` to `new`: the range of `old` that `new` replaces and
+/// how many rows take its place, keeping the rows the two share at the start and at the
+/// end. `None` when they are the same.
+pub fn changed_rows<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>, usize)> {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if start == old.len() && start == new.len() {
+        return None;
+    }
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some((start..old.len() - end, new.len() - start - end))
+}
+
 /// The most lines of code or output a block in the chat shows at once; a longer one
 /// scrolls inside itself.
 pub const BLOCK_LINES: usize = 16;

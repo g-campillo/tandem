@@ -34,6 +34,7 @@ use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::*;
+use gpui_kit::list;
 use gpui_kit::prelude::FluentBuilder;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -631,61 +632,83 @@ impl ConversationView {
     }
 
     fn chat_body(&self, state: &ChatState, cx: &mut Context<Self>) -> AnyElement {
-        // While the transcript is at its very bottom it stays there: whatever arrives or grows
-        // before the next layout (a message, streamed text, tool output, the Working row, a
-        // card, a taller message box) is laid out with the transcript at its end again. The
-        // handle applies this after layout, with the new end. Scrolled up even slightly, the
-        // transcript stays where the user left it until they scroll back to the end.
-        let scroll = &self.scroll;
-        if super::chat_logic::scrolled_to_bottom(
-            f32::from(scroll.offset().y),
-            f32::from(scroll.max_offset().y),
-        ) {
-            scroll.scroll_to_bottom();
+        // The rows are worked out again only after the conversation changed, not on every
+        // frame; the list keeps the rows that stayed the same with their heights. It
+        // follows its end until the user scrolls up, and again once they are back at the
+        // bottom.
+        {
+            let mut transcript = self.transcript.borrow_mut();
+            if transcript.stale() {
+                let working = view::working_row(state, now_ms()).is_some();
+                transcript.set_rows(timeline(&state.items, state.streaming.is_some(), working));
+            }
         }
-        let working = view::working_row(state, now_ms());
-        let rows: Vec<AnyElement> =
-            timeline(&state.items, state.streaming.is_some(), working.is_some())
-                .into_iter()
-                .map(|row| match row {
-                    Row::You(index) => self.you_row(&state.items[index], cx),
-                    Row::Claude {
-                        item,
-                        count,
-                        nested,
-                        gutter,
-                    } => self.claude_row(state, &state.items[item], count, &nested, gutter, cx),
-                    Row::Streaming(gutter) => self.streaming_row(state, gutter, cx),
-                    Row::Working(gutter) => self.working_row(working.as_ref(), gutter, cx),
-                })
-                .collect();
+        let rows = self.transcript.borrow().list.clone();
+        // It spans the panel, so the wheel scrolls the transcript beside its column too.
         div()
             .v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .child(
-                // It spans the panel, so the wheel scrolls the transcript beside its column too.
+                list(
+                    rows,
+                    cx.processor(|this, index: usize, _window, cx| this.transcript_row(index, cx)),
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+            )
+            .into_any_element()
+    }
+
+    /// The transcript's row `index`, drawn when the list lays it out: in the column, with
+    /// the chat's face and line height, the transcript's padding above the first row and
+    /// below the last. It reads the conversation's state now, so the Working row's time and
+    /// a streamed reply are current. A row the state no longer has draws nothing.
+    fn transcript_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.transcript.borrow().rows();
+        let (Some(state), Some(row)) = (self.state(), rows.get(index)) else {
+            return div().into_any_element();
+        };
+        let content = match row {
+            Row::You(item) => match state.items.get(*item) {
+                Some(item) => self.you_row(item, cx),
+                None => div().into_any_element(),
+            },
+            Row::Claude {
+                item,
+                count,
+                nested,
+                gutter,
+            } => match state.items.get(*item) {
+                Some(item) => self.claude_row(&state, item, *count, nested, *gutter, cx),
+                None => div().into_any_element(),
+            },
+            Row::Streaming(gutter) => self.streaming_row(&state, *gutter, cx),
+            Row::Working(gutter) => {
+                let working = view::working_row(&state, now_ms());
+                self.working_row(working.as_ref(), *gutter, cx)
+            }
+        };
+        let last = index + 1 == rows.len();
+        div()
+            .flex()
+            .justify_center()
+            .w_full()
+            .min_w_0()
+            .child(
                 div()
-                    .id("chat-transcript")
-                    .track_scroll(&self.scroll)
                     .v_flex()
-                    .flex_1()
-                    .min_h_0()
+                    .w_full()
+                    .when_some(self.column_width(cx), |column, width| column.max_w(width))
                     .min_w_0()
-                    .vertical_only()
-                    .items_center()
-                    .child(
-                        div()
-                            .v_flex()
-                            .flex_shrink_0()
-                            .w_full()
-                            .when_some(self.column_width(cx), |column, width| column.max_w(width))
-                            .min_w_0()
-                            .p_3()
-                            .line_height(px(self.chat_line_height(cx)))
-                            .children(rows),
-                    ),
+                    .px_3()
+                    .when(index == 0, |column| column.pt_3())
+                    .when(last, |column| column.pb_3())
+                    .face(&ui_fonts(cx).chat)
+                    .line_height(px(self.chat_line_height(cx)))
+                    .child(content),
             )
             .into_any_element()
     }
