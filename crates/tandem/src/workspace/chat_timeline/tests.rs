@@ -1,4 +1,5 @@
 use super::*;
+use tandem_claude::view::{SubagentRow, SubagentStatus, SubagentView};
 use tandem_core::chat::{CheckResult, EditChange};
 
 fn item(id: i64, kind: ItemKind) -> ChatItem {
@@ -490,6 +491,148 @@ fn one_more_call_after_fifty_thousand_changes_only_the_end() {
     assert_eq!(
         changed_rows(&next, &timeline(&items, false, true)),
         Some((5_003..5_003, 1))
+    );
+}
+
+/// The read-only view of a subagent titled "Look" with `prompt`, `rows` and `status`.
+fn subagent(prompt: Option<&str>, rows: Vec<SubagentRow>, status: SubagentStatus) -> SubagentView {
+    SubagentView {
+        title: "Look".into(),
+        agent_type: None,
+        prompt: prompt.map(str::to_owned),
+        rows,
+        status,
+    }
+}
+
+#[test]
+fn a_running_subagent_has_its_prompt_its_merged_rows_and_a_working_line() {
+    let items = [
+        item(1, call("g1", Some("a1"), bash("grep x"), ok(""))),
+        item(2, call("g2", Some("a1"), bash("grep x"), ok(""))),
+        item(3, call("r1", Some("a1"), bash("cat y"), ok("y"))),
+    ];
+    let view = subagent(
+        Some("Find x"),
+        vec![
+            SubagentRow::Text("Looking.".into()),
+            SubagentRow::Tool {
+                item: 0,
+                nested: vec![],
+            },
+            SubagentRow::Tool {
+                item: 1,
+                nested: vec![],
+            },
+            SubagentRow::Tool {
+                item: 2,
+                nested: vec![],
+            },
+            SubagentRow::Result("Found it.".into()),
+        ],
+        SubagentStatus::Running {
+            doing: "Running Grep…".into(),
+            elapsed: Some("3s".into()),
+        },
+    );
+    assert_eq!(
+        subagent_lines(&view, &items),
+        [
+            SubagentLine::Prompt("Find x".into()),
+            SubagentLine::Text {
+                text: "Looking.".into(),
+                gutter: nested_gutter(0, 5),
+            },
+            SubagentLine::Tool {
+                item: 0,
+                count: 2,
+                nested: vec![],
+                gutter: nested_gutter(1, 5),
+            },
+            SubagentLine::Tool {
+                item: 2,
+                count: 1,
+                nested: vec![],
+                gutter: nested_gutter(2, 5),
+            },
+            SubagentLine::Result {
+                text: "Found it.".into(),
+                gutter: nested_gutter(3, 5),
+            },
+            SubagentLine::Working {
+                doing: "Running Grep…".into(),
+                elapsed: Some("3s".into()),
+                gutter: nested_gutter(4, 5),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_finished_subagent_has_no_prompt_line_or_working_line() {
+    let view = subagent(
+        None,
+        vec![
+            SubagentRow::Text("a".into()),
+            SubagentRow::Result("b".into()),
+        ],
+        SubagentStatus::Finished,
+    );
+    assert_eq!(
+        subagent_lines(&view, &[]),
+        [
+            SubagentLine::Text {
+                text: "a".into(),
+                gutter: nested_gutter(0, 2),
+            },
+            // The last line has no line below.
+            SubagentLine::Result {
+                text: "b".into(),
+                gutter: nested_gutter(1, 2),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_tool_row_with_nested_calls_keeps_its_row_and_merges_its_calls() {
+    let items = [
+        item(1, call("a2", Some("a1"), agent("Inner"), ok("done"))),
+        item(2, call("l1", Some("a2"), bash("ls"), ok("x"))),
+        item(3, call("l2", Some("a2"), bash("ls"), ok("x"))),
+        item(4, call("a3", Some("a1"), agent("Inner"), ok("done"))),
+    ];
+    let view = subagent(
+        None,
+        vec![
+            SubagentRow::Tool {
+                item: 0,
+                nested: vec![1, 2],
+            },
+            SubagentRow::Tool {
+                item: 3,
+                nested: vec![],
+            },
+        ],
+        SubagentStatus::Finished,
+    );
+    // Agent calls never merge, and a row with nested calls never merges.
+    assert_eq!(
+        subagent_lines(&view, &items),
+        [
+            SubagentLine::Tool {
+                item: 0,
+                count: 1,
+                nested: vec![Merged { item: 1, count: 2 }],
+                gutter: nested_gutter(0, 2),
+            },
+            SubagentLine::Tool {
+                item: 3,
+                count: 1,
+                nested: vec![],
+                gutter: nested_gutter(1, 2),
+            },
+        ]
     );
 }
 

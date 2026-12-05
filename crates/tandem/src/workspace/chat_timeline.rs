@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
+use tandem_claude::view::{SubagentRow, SubagentStatus, SubagentView};
 use tandem_core::chat::{ActivityKind, ChatItem, ItemKind, TodoItem, ToolDetail, ToolResult};
 
 /// How many values an `ItemCache` keeps when it cuts back: the ones used most recently.
@@ -363,6 +364,105 @@ pub fn changed_rows<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>,
         .take_while(|(a, b)| a == b)
         .count();
     Some((start..old.len() - end, new.len() - start - end))
+}
+
+/// One line of a subagent's read-only transcript, top to bottom, with the gutter that
+/// joins each row of its timeline to the next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubagentLine {
+    /// What Claude asked it, above its timeline.
+    Prompt(String),
+    Text {
+        text: String,
+        gutter: Gutter,
+    },
+    Thinking {
+        text: String,
+        gutter: Gutter,
+    },
+    /// A tool call it made (`item`, an index into the items), `count` times in a row
+    /// (`same_call`), and for a subagent it started, the calls made under that one.
+    Tool {
+        item: usize,
+        count: usize,
+        nested: Vec<Merged>,
+        gutter: Gutter,
+    },
+    Result {
+        text: String,
+        gutter: Gutter,
+    },
+    /// What it is doing and for how long, while it runs.
+    Working {
+        doing: String,
+        elapsed: Option<String>,
+        gutter: Gutter,
+    },
+}
+
+/// The lines of `view`, the read-only view of a subagent whose calls are among `items`:
+/// its prompt, its rows with each run of the same call in a row made one, and its working
+/// line while it runs.
+pub fn subagent_lines(view: &SubagentView, items: &[ChatItem]) -> Vec<SubagentLine> {
+    // (row, how many same calls it stands for)
+    let mut rows: Vec<(&SubagentRow, usize)> = Vec::with_capacity(view.rows.len());
+    for row in &view.rows {
+        if let SubagentRow::Tool { item, nested } = row
+            && nested.is_empty()
+            && let Some((
+                SubagentRow::Tool {
+                    item: first,
+                    nested: first_nested,
+                },
+                count,
+            )) = rows.last_mut()
+            && first_nested.is_empty()
+            && let (Some(a), Some(b)) = (items.get(*first), items.get(*item))
+            && same_call(&a.kind, &b.kind)
+        {
+            *count += 1;
+            continue;
+        }
+        rows.push((row, 1));
+    }
+    let working = match &view.status {
+        SubagentStatus::Running { doing, elapsed } => Some((doing.clone(), elapsed.clone())),
+        _ => None,
+    };
+    let total = rows.len() + usize::from(working.is_some());
+    let mut lines = Vec::with_capacity(total + 1);
+    lines.extend(view.prompt.clone().map(SubagentLine::Prompt));
+    for (at, (row, count)) in rows.into_iter().enumerate() {
+        let gutter = nested_gutter(at, total);
+        lines.push(match row {
+            SubagentRow::Text(text) => SubagentLine::Text {
+                text: text.clone(),
+                gutter,
+            },
+            SubagentRow::Thinking(text) => SubagentLine::Thinking {
+                text: text.clone(),
+                gutter,
+            },
+            SubagentRow::Tool { item, nested } => SubagentLine::Tool {
+                item: *item,
+                count,
+                nested: merge_calls(items, nested),
+                gutter,
+            },
+            SubagentRow::Result(text) => SubagentLine::Result {
+                text: text.clone(),
+                gutter,
+            },
+        });
+    }
+    if let Some((doing, elapsed)) = working {
+        lines.push(SubagentLine::Working {
+            doing,
+            elapsed,
+            gutter: nested_gutter(total - 1, total),
+        });
+    }
+    lines
 }
 
 /// The most lines of code or output a block in the chat shows at once; a longer one
