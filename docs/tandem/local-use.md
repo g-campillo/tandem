@@ -221,6 +221,12 @@ The folder argument is optional (by default the seed creates a new folder in the
 ~/.cargo/bin/cargo run -p tandem --example tool_calls_seed -- /tmp/tandem-tool-calls
 ```
 
+`long_chat_seed` writes the same small project with one very long conversation, `A runaway wait loop`: 5,000 different commands, a subagent (`Agent`) that ran the same search 2,000 times and read 300 files, then the same blocked `sleep 55` command 50,000 times in a row. It is for checking that the chat stays quick with tens of thousands of tool calls. Writing it takes up to a few minutes. Run it like `chat_ui_seed` and launch Tandem with the command it prints:
+
+```sh
+~/.cargo/bin/cargo run -p tandem --example long_chat_seed -- /tmp/tandem-long-chat
+```
+
 **Background work without Claude.** The helper's test mock plays a few scenarios in place of Claude Code, so the working line, the work panel, shells and live subagents can be checked by hand. It uses only the mock and never your subscription. After `npm ci` in `crates/tandem-claude/helper` and the seed above, make a helper folder that loads the mock, then launch the seed project with it, from the repository root:
 
 ```sh
