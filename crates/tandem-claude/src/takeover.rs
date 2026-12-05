@@ -439,8 +439,8 @@ impl Controller {
             None => match self.capture(scope) {
                 Some(set) => set,
                 None => {
-                    self.claim = None;
-                    return self.update(|state| state.preparing_takeover = false);
+                    self.update(|state| state.preparing_takeover = false);
+                    return self.settle_claim();
                 }
             },
         };
@@ -451,7 +451,7 @@ impl Controller {
         let started = self.start_turn_with(kind.clone(), text, Policy::Takeover, attachments);
         self.update(|state| state.preparing_takeover = false);
         if !started {
-            self.claim = None;
+            self.settle_claim();
         }
         if !started && created {
             // Nothing ran; the new set resolves without files.

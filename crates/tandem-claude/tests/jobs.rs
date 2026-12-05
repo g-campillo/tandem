@@ -6,6 +6,7 @@ mod support;
 use serde_json::{Value, json};
 use support::{
     Harness, event, expect, open_ok, preamble, reply_error, reply_ok, turn_finished, turn_ok,
+    wait_for_claims,
 };
 use tandem_claude::protocol::JobKind;
 use tandem_claude::view;
@@ -403,5 +404,104 @@ fn switching_task_forgets_subagent_text() {
             == 2
     });
     harness.wait_ready();
+    harness.finish();
+}
+
+#[test]
+fn a_background_agent_keeps_the_gate_claim_until_it_ends() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                jobs(&[job("task_agent", "agent", true)]),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "stop_job", "job": "task_agent"})),
+                reply_ok(json!({})),
+                jobs(&[]),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Start an agent".into()));
+    harness.wait_for("the agent after the turn", |state| {
+        state.turn.is_none() && !state.jobs.is_empty()
+    });
+    assert_eq!(
+        harness.gate.claims(),
+        1,
+        "the turn's claim stays while the agent runs"
+    );
+
+    harness.send(Command::StopJob("task_agent".into()));
+    harness.wait_for("no jobs", |state| state.jobs.is_empty());
+    wait_for_claims(&harness.gate, 0);
+    harness.finish();
+}
+
+#[test]
+fn a_workflow_keeps_the_gate_claim_and_a_shell_does_not() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                jobs(&[
+                    job("task_workflow", "workflow", true),
+                    job("task_shell", "shell", true),
+                ]),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "stop_job", "job": "task_workflow"})),
+                reply_ok(json!({})),
+                jobs(&[job("task_shell", "shell", true)]),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Start a workflow".into()));
+    harness.wait_for("the workflow and the shell after the turn", |state| {
+        state.turn.is_none() && state.jobs.len() == 2
+    });
+    assert_eq!(
+        harness.gate.claims(),
+        1,
+        "the turn's claim stays while the workflow runs"
+    );
+
+    harness.send(Command::StopJob("task_workflow".into()));
+    let state = harness.wait_for("the shell alone", |state| state.jobs.len() == 1);
+    assert_eq!(state.jobs[0].kind, JobKind::Shell);
+    wait_for_claims(&harness.gate, 0);
+    assert_eq!(harness.state().jobs.len(), 1, "the shell still runs");
+    harness.finish();
+}
+
+#[test]
+fn a_turn_claude_code_starts_by_itself_holds_the_gate_claim() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                event(json!({"event": "unprompted_turn_started"})),
+                expect(json!({"type": "interrupt"})),
+                reply_ok(json!({})),
+                event(json!({"event": "unprompted_turn_finished"})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.wait_for("Claude Code's own turn", |state| {
+        state.unprompted_turn.is_some()
+    });
+    wait_for_claims(&harness.gate, 1);
+
+    harness.send(Command::Stop);
+    harness.wait_for("the end of its own turn", |state| {
+        state.unprompted_turn.is_none()
+    });
+    wait_for_claims(&harness.gate, 0);
     harness.finish();
 }

@@ -6,7 +6,7 @@ import path from 'node:path';
 import * as mockSdk from './support/mock-sdk.mjs';
 import { createHelper } from '../src/host.mjs';
 import { commandList, consumedUuids, turnContinues, unreadNotice } from '../src/session.mjs';
-import { GUIDED_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE } from '../src/policy.mjs';
+import { CHECK_EDIT_MESSAGE, ME_BUILDS_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE, editRefusal } from '../src/policy.mjs';
 import { cutSubagentText } from '../src/session.mjs';
 
 const { queries, TOOLS_MODEL } = mockSdk;
@@ -339,7 +339,7 @@ test('the hook denies edits in a guided turn and stays silent in a takeover turn
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: GUIDED_EDIT_MESSAGE,
+      permissionDecisionReason: ME_BUILDS_EDIT_MESSAGE,
     },
   });
   await h.interruptTurn(guided);
@@ -387,7 +387,7 @@ test('canUseTool denies an edit in a check turn without asking the host', async 
   );
   assert.deepEqual(result, {
     behavior: 'deny',
-    message: GUIDED_EDIT_MESSAGE,
+    message: CHECK_EDIT_MESSAGE,
     decisionClassification: 'user_reject',
   });
   assert.ok(!h.frames.some(isRequest('permission')));
@@ -503,6 +503,30 @@ test('an aborted permission request is cancelled and denied', async () => {
 
 function settingCalls(query) {
   return query.calls.filter(([name]) => name !== 'interrupt');
+}
+
+/** Waits until `check()` holds, for up to WAIT_MS. */
+async function until(check) {
+  const deadline = Date.now() + WAIT_MS;
+  while (!check()) {
+    if (Date.now() > deadline) {
+      throw new Error('timed out');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+/** Lets queued promise callbacks run (the file's own `settle` waits one turn only). */
+async function drain() {
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+/** Sends `set_standing` with `policy` and `mode` and resolves with its reply. */
+function sendStanding(h, policy, mode) {
+  const id = h.send({ type: 'set_standing', policy, permission_mode: mode });
+  return h.waitFor(isReply(id));
 }
 
 test('turn settings are applied only when they change', async () => {
@@ -691,6 +715,137 @@ test('an agent turn runs in acceptEdits in ask', async () => {
   assert.equal(h.frames.find(isReply(id)).ok, true);
 });
 
+test('set_standing changes the rules outside a turn at once', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const hook = hookOf(query);
+  const refused = hookDecision('deny', ME_BUILDS_EDIT_MESSAGE);
+  assert.deepEqual(await hook(writeInput('a.txt'), 'toolu_1', {}), refused);
+
+  const reply = await sendStanding(h, 'agent', 'ask');
+  assert.deepEqual(reply, { type: 'reply', id: reply.id, ok: true, data: {} });
+  assert.deepEqual(await hook(writeInput('a.txt'), 'toolu_2', {}), {});
+
+  await sendStanding(h, 'discuss', 'auto');
+  assert.deepEqual(await hook(writeInput('a.txt'), 'toolu_3', {}), refused);
+  assert.deepEqual(await hook(bashInput('cargo test'), 'toolu_4', {}), hookDecision('allow'));
+});
+
+test('a running turn keeps its rules after set_standing, and the new rules apply when it ends', async () => {
+  const refused = hookDecision('deny', ME_BUILDS_EDIT_MESSAGE);
+
+  const h = start();
+  const { query } = await h.open();
+  const hook = hookOf(query);
+  const id = await h.holdTurn('discuss');
+  await sendStanding(h, 'agent', 'bypass');
+  assert.deepEqual(await hook(writeInput('a.txt'), 'toolu_1', {}), refused);
+  const pending = query.options.canUseTool(
+    'Bash',
+    { command: 'npm install left-pad' },
+    { signal: signal() },
+  );
+  const request = await h.waitFor(isRequest('permission'));
+  h.send({ type: 'response', id: request.id, allow: false });
+  assert.equal((await pending).behavior, 'deny');
+  await h.interruptTurn(id);
+  assert.deepEqual(await hook(writeInput('a.txt'), 'toolu_2', {}), {});
+
+  const reverse = start();
+  const { query: reverseQuery } = await reverse.open({ policy: 'agent' });
+  const reverseHook = hookOf(reverseQuery);
+  const agent = await reverse.holdTurn('agent');
+  await sendStanding(reverse, 'discuss', 'ask');
+  assert.deepEqual(await reverseHook(writeInput('a.txt'), 'toolu_1', {}), {});
+  await reverse.interruptTurn(agent);
+  assert.deepEqual(await reverseHook(writeInput('a.txt'), 'toolu_2', {}), refused);
+});
+
+test('Claude Code takes the standing mode only while work runs outside a turn', async () => {
+  const h = start();
+  const { query } = await h.open();
+  await sendStanding(h, 'agent', 'auto');
+  await drain();
+  assert.deepEqual(settingCalls(query), [], 'no work outside a turn: nothing changes');
+
+  const id = h.turn('jobs', 'discuss');
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  await until(() => settingCalls(query).length >= 1);
+  assert.deepEqual(
+    settingCalls(query),
+    [['setPermissionMode', 'auto']],
+    'the turn makes no setting call; the jobs it leaves take the standing mode',
+  );
+
+  await sendStanding(h, 'agent', 'ask');
+  await until(() => settingCalls(query).length >= 2);
+  assert.deepEqual(settingCalls(query).at(-1), ['setPermissionMode', 'acceptEdits']);
+
+  await sendStanding(h, 'discuss', 'ask');
+  await until(() => settingCalls(query).length >= 3);
+  assert.deepEqual(settingCalls(query).at(-1), ['setPermissionMode', 'default']);
+
+  await sendStanding(h, 'discuss', 'ask');
+  await drain();
+  assert.equal(settingCalls(query).length, 3, 'the same rules again change nothing');
+});
+
+test('a turn Claude Code starts by itself takes the standing mode', async () => {
+  const h = start();
+  const { query } = await h.open({ policy: 'agent' });
+  const from = h.frames.length;
+  h.turn('unprompted', 'discuss');
+  await h.waitFor(isEvent('unprompted_turn_started'), from);
+  await until(() => settingCalls(query).length >= 1);
+  assert.deepEqual(settingCalls(query), [['setPermissionMode', 'acceptEdits']]);
+  h.send({ type: 'interrupt' });
+  await h.waitFor(isEvent('unprompted_turn_finished'), from);
+});
+
+test('a standing mode that Claude Code refuses changes nothing', async () => {
+  const h = start();
+  const { query } = await h.open({ policy: 'agent' });
+  const original = query.query.setPermissionMode;
+  const tried = [];
+  query.query.setPermissionMode = (mode) => {
+    tried.push(mode);
+    return Promise.reject(new Error('auto mode unavailable for this model'));
+  };
+  await sendStanding(h, 'agent', 'auto');
+  const id = h.turn('jobs', 'discuss');
+  const finished = await h.waitFor(isEvent('turn_finished', { turn: id }));
+  await until(() => tried.length >= 1);
+  await drain();
+  query.query.setPermissionMode = original;
+  assert.deepEqual(tried, ['auto']);
+  const after = h.frames.slice(h.frames.indexOf(finished) + 1);
+  assert.ok(!after.some(isEvent('notice')), 'no notice');
+  assert.ok(!after.some(isEvent('permission_mode_fallback')), 'no permission_mode_fallback');
+  assert.deepEqual(await hookOf(query)(writeInput('a.txt'), 'toolu_1', {}), {});
+});
+
+test('set_standing needs an open session, a known policy and a known mode', async () => {
+  const h = start();
+  const early = await sendStanding(h, 'agent', 'ask');
+  assert.equal(early.ok, false);
+  assert.deepEqual(early.error, { code: 'no_session', message: 'No Claude session is open.' });
+
+  await h.open();
+  const cases = [
+    ['yolo', 'ask', 'Unknown policy: yolo'],
+    ['agent', 'yolo', 'Unknown permission mode: yolo'],
+  ];
+  for (const [policy, mode, message] of cases) {
+    const reply = await sendStanding(h, policy, mode);
+    assert.equal(reply.ok, false, message);
+    assert.deepEqual(reply.error, { code: 'bad_request', message }, message);
+  }
+
+  const refused = await start().open({ policy: 'yolo' });
+  assert.equal(refused.reply.ok, false);
+  assert.deepEqual(refused.reply.error, { code: 'bad_request', message: 'Unknown policy: yolo' });
+});
+
 test('auto that Claude Code refuses falls back to ask and tells Tandem', async () => {
   const h = start({ MOCK_AUTO: 'unavailable' });
   const { query } = await h.open();
@@ -734,7 +889,7 @@ test('bypass in a session that was not opened for it falls back to ask', async (
   const hook = hookOf(query);
   assert.deepEqual(
     await hook(writeInput('a.txt'), 'toolu_1', {}),
-    hookDecision('deny', GUIDED_EDIT_MESSAGE),
+    hookDecision('deny', ME_BUILDS_EDIT_MESSAGE),
   );
   const pending = query.options.canUseTool(
     'Bash',
@@ -794,16 +949,28 @@ function matrixCalls() {
       tool: 'mcp__brain__search',
       input: { query: 'x' },
     },
+    {
+      name: 'hook: mcp__filesystem__write_file inside',
+      via: 'hook',
+      tool: 'mcp__filesystem__write_file',
+      input: { path: inside, content: 'x' },
+    },
+    {
+      name: 'canUseTool: mcp__filesystem__write_file inside',
+      via: 'canUseTool',
+      tool: 'mcp__filesystem__write_file',
+      input: { path: inside, content: 'x' },
+    },
   ];
 }
 
-/** The hook result for an outcome of the header's hook table. */
-function expectedHook(outcome) {
+/** The hook result for an outcome of the header's hook table under `policy`. */
+function expectedHook(outcome, policy) {
   switch (outcome) {
     case 'pass':
       return {};
-    case 'guided':
-      return hookDecision('deny', GUIDED_EDIT_MESSAGE);
+    case 'refused':
+      return hookDecision('deny', editRefusal(policy));
     case 'outside':
       return hookDecision('deny', OUTSIDE_PROJECT_MESSAGE);
     default:
@@ -811,13 +978,13 @@ function expectedHook(outcome) {
   }
 }
 
-/** The canUseTool result for an outcome; a card is answered with deny. */
-function expectedCanUseTool(outcome, input) {
+/** The canUseTool result for an outcome under `policy`; a card is answered with deny. */
+function expectedCanUseTool(outcome, input, policy) {
   switch (outcome) {
     case 'allow':
       return { behavior: 'allow', updatedInput: input, decisionClassification: 'user_temporary' };
-    case 'guided':
-      return refusal(GUIDED_EDIT_MESSAGE);
+    case 'refused':
+      return refusal(editRefusal(policy));
     case 'outside':
       return refusal(OUTSIDE_PROJECT_MESSAGE);
     default:
@@ -848,7 +1015,7 @@ async function checkMatrix(mode, expected) {
           tool_name: call.tool,
           tool_input: call.input,
         };
-        assert.deepEqual(await hook(input, 'toolu_1', {}), expectedHook(outcome), label);
+        assert.deepEqual(await hook(input, 'toolu_1', {}), expectedHook(outcome, policy), label);
         continue;
       }
       const from = h.frames.length;
@@ -865,7 +1032,7 @@ async function checkMatrix(mode, expected) {
       } else {
         assert.equal(card, undefined, `${label}: unexpected permission request`);
       }
-      assert.deepEqual(await pending, expectedCanUseTool(outcome, call.input), label);
+      assert.deepEqual(await pending, expectedCanUseTool(outcome, call.input, policy), label);
     }
     await h.interruptTurn(id);
   }
@@ -888,13 +1055,15 @@ test('ask: cards and refusals are as before in every policy', async () => {
     'hook: Bash git status': everyPolicy('allow'),
     'hook: Bash cargo test': ['ask', 'ask', 'allow', 'allow', 'allow'],
     'hook: Bash npm install': untilTakeover('ask', 'pass'),
-    'hook: Write inside': untilTakeover('guided', 'pass'),
-    'hook: Write outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Write inside': untilTakeover('guided', 'card'),
-    'canUseTool: Write outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Edit with a blocked path outside': untilTakeover('guided', 'outside'),
+    'hook: Write inside': untilTakeover('refused', 'pass'),
+    'hook: Write outside': untilTakeover('refused', 'outside'),
+    'canUseTool: Write inside': untilTakeover('refused', 'card'),
+    'canUseTool: Write outside': untilTakeover('refused', 'outside'),
+    'canUseTool: Edit with a blocked path outside': untilTakeover('refused', 'outside'),
     'canUseTool: Bash npm install': everyPolicy('card'),
     'canUseTool: mcp__brain__search': everyPolicy('card'),
+    'hook: mcp__filesystem__write_file inside': untilTakeover('refused', 'pass'),
+    'canUseTool: mcp__filesystem__write_file inside': untilTakeover('refused', 'card'),
   });
 });
 
@@ -903,13 +1072,15 @@ test('auto: Tandem adds no card of its own', async () => {
     'hook: Bash git status': everyPolicy('allow'),
     'hook: Bash cargo test': everyPolicy('allow'),
     'hook: Bash npm install': everyPolicy('pass'),
-    'hook: Write inside': untilTakeover('guided', 'pass'),
-    'hook: Write outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Write inside': untilTakeover('guided', 'card'),
-    'canUseTool: Write outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Edit with a blocked path outside': untilTakeover('guided', 'outside'),
+    'hook: Write inside': untilTakeover('refused', 'pass'),
+    'hook: Write outside': untilTakeover('refused', 'outside'),
+    'canUseTool: Write inside': untilTakeover('refused', 'card'),
+    'canUseTool: Write outside': untilTakeover('refused', 'outside'),
+    'canUseTool: Edit with a blocked path outside': untilTakeover('refused', 'outside'),
     'canUseTool: Bash npm install': everyPolicy('card'),
     'canUseTool: mcp__brain__search': everyPolicy('card'),
+    'hook: mcp__filesystem__write_file inside': untilTakeover('refused', 'pass'),
+    'canUseTool: mcp__filesystem__write_file inside': untilTakeover('refused', 'card'),
   });
 });
 
@@ -925,27 +1096,75 @@ test('bypass: nothing reaches Tandem as a permission request in any policy', asy
     'canUseTool: Edit with a blocked path outside': everyPolicy('outside'),
     'canUseTool: Bash npm install': everyPolicy('allow'),
     'canUseTool: mcp__brain__search': everyPolicy('allow'),
+    'hook: mcp__filesystem__write_file inside': everyPolicy('pass'),
+    'canUseTool: mcp__filesystem__write_file inside': everyPolicy('allow'),
   });
   assert.deepEqual(h.frames.filter(isRequest('permission')), []);
 });
 
-test('outside a turn the hook and canUseTool use ask, also in a bypass session', async () => {
-  const h = start();
-  const { query } = await h.open({ permission_mode: 'bypass' });
-  const hook = hookOf(query);
+test("outside a turn the hook and canUseTool use the conversation's permission mode, and only Who builds lets Claude edit", async () => {
+  const inside = path.join(project, 'a.txt');
+  const install = { command: 'npm install left-pad' };
+  const allowed = (input) => ({
+    behavior: 'allow',
+    updatedInput: input,
+    decisionClassification: 'user_temporary',
+  });
+
+  // Me builds (no policy given, so discuss) in bypass: no edits, and Bash runs without a card.
+  const meBuilds = start();
+  const { query: meQuery } = await meBuilds.open({ permission_mode: 'bypass' });
   assert.deepEqual(
-    await hook(writeInput('a.txt'), 'toolu_1', {}),
-    hookDecision('deny', GUIDED_EDIT_MESSAGE),
+    await hookOf(meQuery)(writeInput('a.txt'), 'toolu_1', {}),
+    hookDecision('deny', ME_BUILDS_EDIT_MESSAGE),
   );
-  const pending = query.options.canUseTool(
-    'Bash',
-    { command: 'npm install left-pad' },
-    { signal: signal() },
+  assert.deepEqual(
+    await meQuery.options.canUseTool('Write', { file_path: inside }, { signal: signal() }),
+    refusal(ME_BUILDS_EDIT_MESSAGE),
   );
-  const request = await h.waitFor(isRequest('permission'));
-  assert.equal(request.tool, 'Bash');
-  h.send({ type: 'response', id: request.id, allow: false });
+  assert.deepEqual(
+    await meQuery.options.canUseTool('Bash', install, { signal: signal() }),
+    allowed(install),
+  );
+  assert.ok(!meBuilds.frames.some(isRequest('permission')), 'bypass shows no card');
+
+  // Claude builds in bypass: edits inside the project run without a card.
+  const claudeBuilds = start();
+  const { query: claudeQuery } = await claudeBuilds.open({
+    permission_mode: 'bypass',
+    policy: 'agent',
+  });
+  const claudeHook = hookOf(claudeQuery);
+  assert.deepEqual(await claudeHook(writeInput('a.txt'), 'toolu_1', {}), {});
+  assert.deepEqual(
+    await claudeHook(writeInput(path.join(outside, 'a.txt')), 'toolu_2', {}),
+    hookDecision('deny', OUTSIDE_PROJECT_MESSAGE),
+  );
+  assert.deepEqual(
+    await claudeQuery.options.canUseTool('Write', { file_path: inside }, { signal: signal() }),
+    allowed({ file_path: inside }),
+  );
+  assert.ok(!claudeBuilds.frames.some(isRequest('permission')), 'bypass shows no card');
+
+  // Claude builds in ask: builds are allowed, and what Claude Code asks about shows a card.
+  const ask = start();
+  const { query: askQuery } = await ask.open({ permission_mode: 'ask', policy: 'agent' });
+  assert.deepEqual(
+    await hookOf(askQuery)(bashInput('cargo test'), 'toolu_1', {}),
+    hookDecision('allow'),
+  );
+  const pending = askQuery.options.canUseTool('Bash', install, { signal: signal() });
+  const request = await ask.waitFor(isRequest('permission'));
+  assert.equal(request.command, 'npm install left-pad');
+  ask.send({ type: 'response', id: request.id, allow: false });
   assert.equal((await pending).behavior, 'deny');
+
+  // Me builds in auto: Tandem adds no card of its own.
+  const auto = start();
+  const { query: autoQuery } = await auto.open({ permission_mode: 'auto' });
+  const autoHook = hookOf(autoQuery);
+  assert.deepEqual(await autoHook(bashInput('cargo test'), 'toolu_1', {}), hookDecision('allow'));
+  assert.deepEqual(await autoHook(bashInput('npm install left-pad'), 'toolu_2', {}), {});
 });
 
 // --- events ----------------------------------------------------------------------------

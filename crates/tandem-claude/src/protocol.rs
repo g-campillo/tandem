@@ -21,7 +21,11 @@ pub struct OpenSession {
     pub use_my_setup: bool,
     pub model: String,
     pub effort: Option<String>,
+    /// The mode of the turns, and the standing mode for work outside a turn of Tandem's.
     pub permission_mode: PermissionMode,
+    /// The standing policy: the rules for Claude Code's tool calls outside a turn of
+    /// Tandem's (background subagents and workflows, turns it starts by itself).
+    pub policy: Policy,
     pub system_append: String,
 }
 
@@ -46,7 +50,8 @@ pub struct Steer {
     pub attachments: Vec<String>,
 }
 
-/// Which tool permissions the helper applies during a turn.
+/// Which tool permissions the helper applies during a turn, and, as the standing policy
+/// (`OpenSession::policy`, `Outgoing::SetStanding`), outside turns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Policy {
@@ -89,6 +94,14 @@ pub enum Outgoing {
     /// figures follow as a `limits` event.
     RefreshUsage {
         id: u64,
+    },
+    /// Replaces the standing rules, the policy and permission mode for tool calls outside a
+    /// turn of Tandem's. The helper replies at once; a running turn keeps its own rules
+    /// until it ends.
+    SetStanding {
+        id: u64,
+        policy: Policy,
+        permission_mode: PermissionMode,
     },
     CloseSession {
         id: u64,
@@ -661,6 +674,39 @@ mod tests {
     }
 
     #[test]
+    fn set_standing_is_a_frame_of_its_own() {
+        let frame = Outgoing::SetStanding {
+            id: 7,
+            policy: Policy::Agent,
+            permission_mode: PermissionMode::Bypass,
+        };
+        assert_eq!(
+            encode(&frame).unwrap(),
+            b"{\"v\":1,\"type\":\"set_standing\",\"id\":7,\"policy\":\"agent\",\"permission_mode\":\"bypass\"}\n"
+        );
+    }
+
+    #[test]
+    fn open_session_carries_the_standing_policy() {
+        let open = Outgoing::OpenSession {
+            id: 2,
+            open: OpenSession {
+                cwd: "/tmp/project".into(),
+                session_id: Some("s".into()),
+                resume: None,
+                use_my_setup: false,
+                model: "default".into(),
+                effort: None,
+                permission_mode: PermissionMode::Ask,
+                policy: Policy::Agent,
+                system_append: "x".into(),
+            },
+        };
+        let line: Value = serde_json::from_slice(&encode(&open).unwrap()).unwrap();
+        assert_eq!(line["policy"], "agent", "{line}");
+    }
+
+    #[test]
     fn encode_writes_the_version_first() {
         let line = encode(&Outgoing::Response {
             id: "r2".into(),
@@ -754,6 +800,7 @@ mod tests {
                     model: "default".into(),
                     effort: None,
                     permission_mode: mode,
+                    policy: Policy::Discuss,
                     system_append: "x".into(),
                 },
             };

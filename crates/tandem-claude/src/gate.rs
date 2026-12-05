@@ -1,7 +1,10 @@
-//! Which conversations of one project run a turn, so a takeover (which snapshots the
-//! project and can undo every change in it) never overlaps another conversation's turn.
+//! Which conversations of one project run a turn, or work beyond a turn that can change
+//! files, so a takeover (which snapshots the project and can undo every change in it) never
+//! overlaps another conversation's turn, background subagent or workflow.
 
 use crate::companion::lock;
+use crate::protocol::JobKind;
+use crate::state::ChatState;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -12,6 +15,9 @@ pub const HANDOVER_WAITS: &str =
 /// takeover.
 pub const HANDOVER_RUNNING: &str =
     "Claude is taking over in another conversation of this project. Send this when it finishes.";
+/// The banner when Claude Code started a turn by itself after another conversation of the
+/// project took over, so Tandem stopped that turn.
+pub const HANDOVER_STOPS_WORK: &str = "Claude is taking over in another conversation of this project, so Claude stopped here. Send a message when it finishes.";
 
 /// Shared by the companions of one project. Cloning shares the claims.
 #[derive(Clone, Default, Debug)]
@@ -34,6 +40,8 @@ pub struct GateTicket {
     gate: TurnGate,
     task: String,
     serial: u64,
+    /// Whether this claim is a handover.
+    handover: bool,
 }
 
 impl TurnGate {
@@ -61,6 +69,7 @@ impl TurnGate {
             gate: self.clone(),
             task: task.to_owned(),
             serial,
+            handover,
         })
     }
 
@@ -68,6 +77,26 @@ impl TurnGate {
     pub fn claims(&self) -> usize {
         lock(&self.inner).claims.len()
     }
+}
+
+impl GateTicket {
+    /// Whether this claim is a handover: a takeover's.
+    pub fn handover(&self) -> bool {
+        self.handover
+    }
+}
+
+/// Whether Claude Code works in a conversation beyond a turn of Tandem's in a way that can
+/// change the project: a turn it started by itself, or a subagent or a workflow. Such a
+/// conversation keeps its claim, so a takeover elsewhere waits for that work as for a turn.
+/// Shells and other tasks (monitors, MCP tasks) do not count, so a dev server left running
+/// never blocks a takeover.
+pub fn works_beyond_turn(state: &ChatState) -> bool {
+    state.unprompted_turn.is_some()
+        || state
+            .jobs
+            .iter()
+            .any(|job| matches!(job.kind, JobKind::Agent | JobKind::Workflow))
 }
 
 impl Drop for GateTicket {
@@ -86,6 +115,8 @@ impl Drop for GateTicket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Job;
+    use serde_json::json;
 
     #[test]
     fn two_tasks_hold_claims_together() {
@@ -143,5 +174,47 @@ mod tests {
             .claim("b", true)
             .expect("a handover once the gate is free");
         assert_eq!(gate.claims(), 1);
+    }
+
+    #[test]
+    fn a_ticket_says_whether_it_is_a_handover() {
+        let gate = TurnGate::default();
+        let plain = gate.claim("a", false).unwrap();
+        assert!(!plain.handover());
+        drop(plain);
+        let handover = gate.claim("b", true).unwrap();
+        assert!(handover.handover());
+    }
+
+    #[test]
+    fn work_beyond_a_turn_is_a_subagent_a_workflow_or_an_own_turn() {
+        let job = |id: &str, kind: &str| {
+            serde_json::from_value::<Job>(json!({"id": id, "kind": kind})).expect("a job")
+        };
+        let cases = [
+            (vec![], None, false, "no jobs"),
+            (vec![job("s", "shell")], None, false, "a shell"),
+            (vec![job("o", "other")], None, false, "another task"),
+            (vec![job("a", "agent")], None, true, "a subagent"),
+            (vec![job("w", "workflow")], None, true, "a workflow"),
+            (
+                vec![job("s", "shell"), job("a", "agent")],
+                None,
+                true,
+                "a shell and a subagent",
+            ),
+            (
+                vec![],
+                Some(1),
+                true,
+                "a turn Claude Code started by itself",
+            ),
+        ];
+        for (jobs, unprompted_turn, expected, what) in cases {
+            let mut state = ChatState::starting();
+            state.jobs = jobs;
+            state.unprompted_turn = unprompted_turn;
+            assert_eq!(works_beyond_turn(&state), expected, "{what}");
+        }
     }
 }

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tandem_claude::view::{self, claude_works};
 use tandem_claude::{
     ChatState, Command, Companion, CompanionConfig, CompanionLink, Connection, Signal, TurnGate,
+    gate,
 };
 use tandem_core::Store;
 use tandem_core::chat::{ChangeSet, ChatPrefs, Decision, NEW_TASK_TITLE, TaskSummary};
@@ -337,6 +338,22 @@ impl Conversations {
             // Work Claude Code runs in the background does not count: a takeover waits for
             // turns only.
             .filter(|(_, live)| live.companion.state().turn.is_some())
+            .count()
+    }
+
+    /// The number of conversations of `project` that a takeover waits for, leaving out
+    /// `except`: those that run a turn, and those where Claude Code runs a subagent, a
+    /// workflow or a turn of its own (`gate::works_beyond_turn`). Background shells do not
+    /// count. The controller's gate refuses the same takeovers; this lets the UI refuse
+    /// before it saves files.
+    pub fn takeover_waits_for(&self, project: &str, except: Option<&str>) -> usize {
+        self.live
+            .iter()
+            .filter(|(task, live)| live.project == project && except != Some(task.as_str()))
+            .filter(|(_, live)| {
+                let state = live.companion.state();
+                state.turn.is_some() || gate::works_beyond_turn(&state)
+            })
             .count()
     }
 

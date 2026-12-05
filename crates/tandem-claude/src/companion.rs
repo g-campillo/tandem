@@ -5,7 +5,7 @@
 //! lives in `guided.rs` and takeovers in `takeover.rs`.
 
 use crate::client::{HelperClient, Received};
-use crate::gate::GateTicket;
+use crate::gate::{self, GateTicket, HANDOVER_STOPS_WORK};
 use crate::guided::{self, TurnProgress};
 use crate::install::{Launch, sign_in_hint};
 use crate::prompts::{self, cut};
@@ -93,6 +93,16 @@ pub(crate) fn chat_turn(task: &ChatTask) -> (TurnKind, Policy) {
         (Builder::Claude, _) => (TurnKind::Agent, Policy::Agent),
         (Builder::Me, Phase::Discuss | Phase::Plan) => (TurnKind::Chat, Policy::Discuss),
         (Builder::Me, Phase::Build | Phase::Done) => (TurnKind::Chat, Policy::Guided),
+    }
+}
+
+/// The standing policy of a conversation built by `builder`: the rules for Claude Code's
+/// work outside a turn of Tandem's (background subagents and workflows, turns it starts by
+/// itself), the same as a turn the user starts there.
+pub(crate) fn standing_policy(builder: Builder) -> Policy {
+    match builder {
+        Builder::Claude => Policy::Agent,
+        Builder::Me => Policy::Discuss,
     }
 }
 
@@ -266,7 +276,9 @@ fn run(
                 naming: HashMap::new(),
                 reading: HashMap::new(),
                 claim: None,
+                starting_turn: false,
                 opened_with: None,
+                standing: None,
                 next_queued: 1,
             };
             controller.connect();
@@ -433,10 +445,17 @@ pub(crate) struct Controller {
     /// The jobs whose output was asked for, by the id of the request.
     reading: HashMap<u64, String>,
     /// The active task's claim on the project's `TurnGate`, held from just before a turn
-    /// (or a takeover's snapshot) until the turn ends.
+    /// (or a takeover's snapshot) until the turn ends, and on while Claude Code works beyond
+    /// it (`gate::works_beyond_turn`); `settle_claim` keeps it right.
     pub(crate) claim: Option<GateTicket>,
+    /// True while `start_turn_with` sends a turn, so `settle_claim` leaves the claim it just
+    /// took alone (a reopened session forgets its jobs meanwhile).
+    starting_turn: bool,
     /// What the open session was launched with (`session_launch`); `None` without a helper.
     opened_with: Option<(bool, bool)>,
+    /// The standing rules the helper has, from `open_session` or `set_standing`: the policy
+    /// and permission mode for Claude Code's work outside a turn. `None` without a helper.
+    standing: Option<(Policy, PermissionMode)>,
     /// The id of the next message queued while Claude works.
     next_queued: u64,
 }
@@ -498,6 +517,42 @@ impl Controller {
         }
     }
 
+    /// Keeps the claim, as a plain one, while Claude Code works in this conversation beyond
+    /// a turn of Tandem's (`gate::works_beyond_turn`), and drops it once nothing that can
+    /// change the project runs. Runs whenever a turn ends and whenever the jobs or a turn
+    /// Claude Code started by itself change. When the gate refuses the claim (another
+    /// conversation took over meanwhile), a turn Claude Code started by itself is stopped.
+    pub(crate) fn settle_claim(&mut self) {
+        if self.starting_turn {
+            return;
+        }
+        let state = self.snapshot();
+        if state.turn.is_some() || state.preparing_takeover {
+            return;
+        }
+        if !gate::works_beyond_turn(&state) {
+            self.claim = None;
+            return;
+        }
+        if self.claim.as_ref().is_some_and(|ticket| !ticket.handover()) {
+            return;
+        }
+        let Some(task) = state.task.as_ref().map(|task| task.id.clone()) else {
+            self.claim = None;
+            return;
+        };
+        match self.config.gate.claim(&task, false) {
+            Ok(ticket) => self.claim = Some(ticket),
+            Err(_) => {
+                self.claim = None;
+                if state.unprompted_turn.is_some() && !state.stopping {
+                    self.set_banner(HANDOVER_STOPS_WORK);
+                    self.stop();
+                }
+            }
+        }
+    }
+
     fn serve(&mut self) {
         loop {
             let inbound = match self.queue.pop_front() {
@@ -550,6 +605,7 @@ impl Controller {
             Command::RefreshUsage => self.refresh_usage(),
             Command::RefreshPrefs => {
                 self.refresh_prefs();
+                self.send_standing();
             }
             Command::SetWhileWorking(choice) => self.set_while_working(choice),
             Command::UnqueueMessage(id) => self.unqueue(id),
@@ -678,10 +734,15 @@ impl Controller {
                 model: state.prefs.model.clone(),
                 effort: state.prefs.effort.clone(),
                 permission_mode: state.prefs.permission_mode,
+                policy: standing_policy(task.builder),
                 system_append: prompts::SYSTEM_APPEND.to_owned(),
             };
+            let standing = (open.policy, open.permission_mode);
             match self.request(|id| Outgoing::OpenSession { id, open }, OPEN_TIMEOUT) {
-                Ok(data) => return self.session_opened(data, launched),
+                Ok(data) => {
+                    self.standing = Some(standing);
+                    return self.session_opened(data, launched);
+                }
                 Err(error) if error.code.as_deref() == Some("resume_failed") && !retried => {
                     retried = true;
                     let mut task = task;
@@ -872,6 +933,7 @@ impl Controller {
         self.generation += 1;
         self.hello = None;
         self.opened_with = None;
+        self.standing = None;
         // The next helper numbers its commands from 1 again, so the names asked of this one
         // are forgotten.
         self.naming.clear();
@@ -887,6 +949,7 @@ impl Controller {
             state.job_output = None;
         });
         self.end_unprompted_turn();
+        self.settle_claim();
     }
 
     /// Sends a command and waits for its reply, queueing everything else that arrives
@@ -1081,7 +1144,10 @@ impl Controller {
                     truncated,
                 },
             ),
-            Event::Jobs { jobs } => self.update(|state| state.jobs = jobs),
+            Event::Jobs { jobs } => {
+                self.update(|state| state.jobs = jobs);
+                self.settle_claim();
+            }
             Event::SubagentText { parent, kind, text } => {
                 if parent.is_empty() || text.trim().is_empty() || kind == SubagentKind::Other {
                     return;
@@ -1100,9 +1166,12 @@ impl Controller {
                     entries.push(SubagentEntry { kind, text, at });
                 });
             }
-            Event::UnpromptedTurnStarted => self.update(|state| {
-                state.unprompted_turn.get_or_insert_with(now_ms);
-            }),
+            Event::UnpromptedTurnStarted => {
+                self.update(|state| {
+                    state.unprompted_turn.get_or_insert_with(now_ms);
+                });
+                self.settle_claim();
+            }
             Event::UnpromptedTurnFinished => self.end_unprompted_turn(),
             Event::Progress { state, tool } => self.update(|chat| {
                 if chat.turn.is_some() || chat.unprompted_turn.is_some() {
@@ -1255,9 +1324,13 @@ impl Controller {
 
     /// Ends the running turn: drops streaming text and progress, marks an unanswered
     /// permission card denied and appends `notice` when given. Tool calls still waiting for
-    /// a result keep none.
+    /// a result keep none. The gate claim goes, unless Claude Code works on beyond the turn
+    /// (`settle_claim`).
     fn end_turn(&mut self, notice: Option<String>) {
-        self.claim = None;
+        if !gate::works_beyond_turn(&self.snapshot()) {
+            // Before the shown turn ends, so whoever sees it end finds the claim gone.
+            self.claim = None;
+        }
         self.deny_permissions(false);
         let item = notice.and_then(|text| self.store_item(ItemKind::Notice { text }));
         self.update(|state| {
@@ -1268,6 +1341,7 @@ impl Controller {
             state.turn_started_ms = None;
             state.items.extend(item);
         });
+        self.settle_claim();
     }
 
     /// Ends Claude Code's own turn. Unless a turn of Tandem's runs too, what the running turn
@@ -1295,6 +1369,7 @@ impl Controller {
             state.progress = None;
             state.items.extend(notice);
         });
+        self.settle_claim();
         // A message sent during Claude Code's own turn waited for it.
         self.drain_queue();
     }
@@ -1400,7 +1475,7 @@ impl Controller {
     // ----- Permissions -----
 
     fn permission_requested(&mut self, ask: PermissionAsk) {
-        if self.turn_mode == PermissionMode::Bypass {
+        if self.mode_in_force() == PermissionMode::Bypass {
             // Bypass shows no card. The helper already allows these itself; this is the last
             // gate before the UI.
             return self.respond(&ask.request, ResponseBody::Permission { allow: true });
@@ -1823,6 +1898,24 @@ impl Controller {
         if !self.claim_turn(false) {
             return false;
         }
+        self.starting_turn = true;
+        let started = self.send_turn(kind, text, policy, attachments);
+        self.starting_turn = false;
+        if !started {
+            self.settle_claim();
+        }
+        started
+    }
+
+    /// Sends the turn under the claim `start_turn_with` took; `false` when the helper refused
+    /// it (the banner says why).
+    fn send_turn(
+        &mut self,
+        kind: TurnKind,
+        text: String,
+        policy: Policy,
+        attachments: Vec<String>,
+    ) -> bool {
         let mut prefs = self.refresh_prefs();
         // Another conversation switched Use my Claude Code setup, or switched to or from
         // Bypass: the session follows the saved prefs before the turn.
@@ -1862,7 +1955,6 @@ impl Controller {
                 true
             }
             Err(error) => {
-                self.claim = None;
                 self.set_banner(error.message);
                 false
             }
@@ -2007,6 +2099,8 @@ impl Controller {
     }
 
     /// Who builds in the active task, from its next message; a running turn keeps its kind.
+    /// Work Claude Code runs outside a turn (background subagents and workflows, turns it
+    /// starts by itself) follows the new choice at once, or from the end of a running turn.
     /// The choice is also saved as the builder that new tasks start with.
     fn set_builder(&mut self, builder: Builder) {
         let state = self.snapshot();
@@ -2014,6 +2108,7 @@ impl Controller {
             let mut task = task.clone();
             task.builder = builder;
             self.save_task(task);
+            self.send_standing();
         }
         let mut prefs = self.fresh_prefs();
         if prefs.last_builder != builder {
@@ -2023,10 +2118,57 @@ impl Controller {
         }
     }
 
+    /// Gives the helper the standing rules for the active task's Who builds and the shown
+    /// permission mode, when they differ from the ones it has. Claude Code takes Bypass only
+    /// in a session launched for it (`session_launch`), so a session that was not keeps its
+    /// standing mode until it reopens before the next turn. The reply is not waited for (an
+    /// unread reply is dropped in `helper`).
+    fn send_standing(&mut self) {
+        let state = self.snapshot();
+        if !matches!(state.connection, Connection::Ready { .. }) {
+            return;
+        }
+        let (Some(task), Some((_, sent_mode))) = (state.task.as_ref(), self.standing) else {
+            return;
+        };
+        let wanted = state.prefs.permission_mode;
+        let launched_bypass = self.opened_with.is_some_and(|(_, bypass)| bypass);
+        let mode = if wanted == PermissionMode::Bypass && !launched_bypass {
+            sent_mode
+        } else {
+            wanted
+        };
+        let standing = (standing_policy(task.builder), mode);
+        if self.standing == Some(standing) {
+            return;
+        }
+        let Some(client) = &self.client else {
+            return;
+        };
+        let (policy, permission_mode) = standing;
+        let _ = client.command(|id| Outgoing::SetStanding {
+            id,
+            policy,
+            permission_mode,
+        });
+        self.standing = Some(standing);
+    }
+
+    /// The permission mode the helper decided a request with: the running turn's, else the
+    /// standing one (Ask before a session has any).
+    fn mode_in_force(&self) -> PermissionMode {
+        if self.snapshot().turn.is_some() {
+            self.turn_mode
+        } else {
+            self.standing.map_or(PermissionMode::Ask, |(_, mode)| mode)
+        }
+    }
+
     /// Saves the permission mode; it rides on the next turn. Claude Code accepts its bypass
     /// mode only in a session launched for it, so crossing into or out of Bypass, compared
     /// with the open session, reopens the session (resumed), which has to wait until Claude
-    /// is idle.
+    /// is idle. Without a reopen, work outside a turn takes the new mode at once
+    /// (`send_standing`).
     fn set_permission_mode(&mut self, mode: PermissionMode) {
         let mut prefs = self.fresh_prefs();
         let reopens = self
@@ -2043,11 +2185,13 @@ impl Controller {
         self.update(|state| state.prefs = prefs);
         if reopens {
             self.reopen_session();
+        } else {
+            self.send_standing();
         }
     }
 
-    /// Claude Code refused `wanted`: the turn runs in Ask, and so do the next ones until the
-    /// user chooses again.
+    /// Claude Code refused `wanted`: the turn runs in Ask, and so do the next ones and the
+    /// work outside a turn until the user chooses again.
     fn permission_mode_fallback(&mut self, wanted: PermissionMode, reason: &str) {
         self.turn_mode = PermissionMode::Ask;
         let mut prefs = self.fresh_prefs();
@@ -2056,6 +2200,7 @@ impl Controller {
             self.save_prefs(&prefs);
             self.update(|state| state.prefs = prefs);
         }
+        self.send_standing();
         self.append_item(ItemKind::Notice {
             text: format!(
                 "{} is not available, so Tandem is using Ask. Claude Code said: {reason}",
@@ -2200,6 +2345,17 @@ mod tests {
             task.builder = builder;
             task.phase = phase;
             assert_eq!(chat_turn(&task), (kind, policy), "{builder:?} {phase:?}");
+        }
+    }
+
+    #[test]
+    fn standing_policy_follows_who_builds() {
+        let cases = [
+            (Builder::Claude, Policy::Agent),
+            (Builder::Me, Policy::Discuss),
+        ];
+        for (builder, policy) in cases {
+            assert_eq!(standing_policy(builder), policy, "{builder:?}");
         }
     }
 }

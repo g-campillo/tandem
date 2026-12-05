@@ -6,12 +6,13 @@ mod support;
 
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 use support::{
-    Harness, event, expect, open_ok, permission_request, preamble, reply_ok, tool_request,
-    turn_finished, turn_ok_with,
+    Harness, event, expect, hello, open_ok, permission_request, preamble, reply_ok, session_data,
+    tool_request, turn_finished, turn_ok_with,
 };
 use tandem_claude::prompts::AGENT_LINE;
-use tandem_claude::{ChatState, Command, TakeoverRequest, TurnKind};
+use tandem_claude::{ChatState, Command, Connection, TakeoverRequest, TurnKind};
 use tandem_core::chat::{Builder, ChatPrefs, ChatTask, ItemKind, Phase, Plan, PlanStep, StepKind};
 
 const CLAUDE_BUILDS: &str =
@@ -143,6 +144,12 @@ fn set_builder_applies_from_the_next_message_and_is_remembered() {
     harness.start(
         &[
             preamble(),
+            vec![
+                expect(
+                    json!({"type": "set_standing", "policy": "agent", "permission_mode": "ask"}),
+                ),
+                reply_ok(json!({})),
+            ],
             turn_ok_with(json!({"policy": "agent", "text": agent_text("Add a flag")})),
             vec![assistant("Done."), turn_finished(3, "completed")],
         ]
@@ -170,6 +177,89 @@ fn set_builder_applies_from_the_next_message_and_is_remembered() {
 }
 
 #[test]
+fn the_session_opens_with_the_standing_policy_of_who_builds() {
+    for (builder, policy) in [(Builder::Claude, "agent"), (Builder::Me, "discuss")] {
+        let (mut harness, _) = seeded(builder, Phase::Discuss, None);
+        harness.start(
+            &[
+                hello(),
+                open_ok(json!({"policy": policy, "permission_mode": "ask"})),
+            ]
+            .concat(),
+        );
+        harness.wait_ready();
+        harness.finish();
+    }
+}
+
+#[test]
+fn set_builder_tells_the_helper_at_once_and_only_on_a_change() {
+    let (mut harness, _) = seeded(Builder::Me, Phase::Discuss, None);
+    harness.start(
+        &[
+            preamble(),
+            vec![
+                expect(
+                    json!({"type": "set_standing", "policy": "agent", "permission_mode": "ask"}),
+                ),
+                reply_ok(json!({})),
+                expect(
+                    json!({"type": "set_standing", "policy": "discuss", "permission_mode": "ask"}),
+                ),
+                reply_ok(json!({})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::SetBuilder(Builder::Claude));
+    harness.send(Command::SetBuilder(Builder::Claude));
+    harness.send(Command::SetBuilder(Builder::Me));
+
+    harness.wait_sent("two set_standing frames", |sent| {
+        sent.iter()
+            .filter(|frame| frame["type"] == "set_standing")
+            .count()
+            == 2
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        harness.sent_of("set_standing").len(),
+        2,
+        "the repeated choice sent nothing"
+    );
+    harness.finish();
+}
+
+#[test]
+fn set_builder_without_a_ready_session_sends_nothing() {
+    let (mut harness, _) = seeded(Builder::Me, Phase::Discuss, None);
+    let mut session = session_data();
+    session["auth"] = json!({"ok": false, "reason": "signed_out",
+        "detail": "Claude Code is not signed in."});
+    harness.start(
+        &[
+            hello(),
+            vec![expect(json!({"type": "open_session"})), reply_ok(session)],
+        ]
+        .concat(),
+    );
+    harness.wait_for("signed out", |state| {
+        matches!(state.connection, Connection::SignedOut { .. })
+    });
+    harness.send(Command::SetBuilder(Builder::Claude));
+    harness.wait_for("Claude builds", |state| {
+        state
+            .task
+            .as_ref()
+            .is_some_and(|task| task.builder == Builder::Claude)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(harness.sent_of("set_standing").is_empty());
+    harness.finish();
+}
+
+#[test]
 fn set_builder_while_a_turn_runs_changes_only_the_next_turn() {
     let (mut harness, task) = seeded(Builder::Me, Phase::Discuss, None);
     harness.start(
@@ -179,6 +269,10 @@ fn set_builder_while_a_turn_runs_changes_only_the_next_turn() {
             vec![
                 // The permission card holds the turn while the builder changes.
                 permission_request("r1", "npm test"),
+                expect(
+                    json!({"type": "set_standing", "policy": "agent", "permission_mode": "ask"}),
+                ),
+                reply_ok(json!({})),
                 expect(json!({"type": "response", "id": "r1", "allow": true})),
                 assistant("First reply."),
                 turn_finished(3, "completed"),

@@ -435,8 +435,11 @@ pub enum Command {
     SetModel(String),
     SetEffort(Option<String>),
     SetUseMySetup(bool),
+    /// The permission mode, from the next message. The work Claude Code runs outside a turn
+    /// takes the mode at once, except Bypass in a session not launched for it.
     SetPermissionMode(PermissionMode),
-    /// Who builds in the active task; it applies from the next message.
+    /// Who builds in the active task. It applies from the next message, and at once to the
+    /// work Claude Code runs outside a turn.
     SetBuilder(Builder),
     /// "I'll write it" on the plan card: start the guided build.
     ChooseGuided,
@@ -475,7 +478,8 @@ pub enum Command {
     /// Fetch the plan's usage limits now, as when the window becomes active. Ignored unless
     /// the chat is connected; new figures come as a `limits` event.
     RefreshUsage,
-    /// Another conversation saved preferences: read them again.
+    /// Another conversation saved preferences: read them again. The work Claude Code runs
+    /// outside a turn takes the mode at once, except Bypass in a session not launched for it.
     RefreshPrefs,
     /// What Send does while Claude works.
     SetWhileWorking(WhileWorking),

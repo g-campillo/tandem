@@ -5,7 +5,7 @@ import path from 'node:path';
 import { readAttachments, userContent } from './attachments.mjs';
 import { PROTOCOL_VERSION } from './frames.mjs';
 import { NAME_TIMEOUT_MS, nameTask } from './naming.mjs';
-import { PERMISSION_MODES } from './policy.mjs';
+import { PERMISSION_MODES, POLICIES } from './policy.mjs';
 import { codedError, createSession } from './session.mjs';
 
 const CLOSING_ANSWER = { ok: false, allow: false, text: 'Tandem is closing.' };
@@ -14,7 +14,10 @@ function logError(what, error) {
   process.stderr.write(`tandem-claude-helper: ${what}: ${String(error?.message ?? error)}\n`);
 }
 
-/** Exactly one of `session_id` and `resume` names the conversation; a mode must be known. */
+/**
+ * Exactly one of `session_id` and `resume` names the conversation; a mode and a policy, when
+ * given, must be known.
+ */
 function checkOpenFrame(frame) {
   const named = [frame.session_id, frame.resume].filter(
     (value) => typeof value === 'string' && value !== '',
@@ -27,6 +30,9 @@ function checkOpenFrame(frame) {
   }
   if (frame.permission_mode !== undefined && !PERMISSION_MODES.has(frame.permission_mode)) {
     throw codedError('bad_request', `Unknown permission mode: ${String(frame.permission_mode)}`);
+  }
+  if (frame.policy !== undefined && !POLICIES.has(frame.policy)) {
+    throw codedError('bad_request', `Unknown policy: ${String(frame.policy)}`);
   }
 }
 
@@ -185,6 +191,14 @@ export function createHelper({
           // The reply only says the fetch was asked for; new figures follow as a `limits`
           // event. Without an open session there is nothing to fetch.
           session?.refreshUsage();
+          reply({});
+          return;
+        case 'set_standing':
+          // The rules for tool calls outside a turn of Tandem's: a policy and a permission mode.
+          if (!session) {
+            throw codedError('no_session', 'No Claude session is open.');
+          }
+          session.setStanding(frame);
           reply({});
           return;
         case 'close_session':
