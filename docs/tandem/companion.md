@@ -201,7 +201,8 @@ In the tables, **Runs** means without a card, **Asks you** means an Allow/Deny c
 | Other shell commands | Asks you | Asks you | Claude Code's rules decide | Claude Code's rules decide |
 | Edit files inside the project | Refused | Refused | Runs | Runs |
 | Edit files outside the project | Refused | Refused | Refused | Refused |
-| Other tools (for example your MCP servers) | Claude Code's rules decide | Claude Code's rules decide | Claude Code's rules decide | Claude Code's rules decide |
+| Edit files through MCP tools (see below) | Refused | Refused | Claude Code's rules decide | Claude Code's rules decide |
+| Other tools (for example the rest of your MCP servers' tools) | Claude Code's rules decide | Claude Code's rules decide | Claude Code's rules decide | Claude Code's rules decide |
 
 **Auto**
 
@@ -213,7 +214,8 @@ In the tables, **Runs** means without a card, **Asks you** means an Allow/Deny c
 | Other shell commands | Auto mode decides | Auto mode decides | Auto mode decides | Auto mode decides |
 | Edit files inside the project | Refused | Refused | Runs | Runs |
 | Edit files outside the project | Refused | Refused | Refused | Refused |
-| Other tools (for example your MCP servers) | Auto mode decides | Auto mode decides | Auto mode decides | Auto mode decides |
+| Edit files through MCP tools (see below) | Refused | Refused | Auto mode decides | Auto mode decides |
+| Other tools (for example the rest of your MCP servers' tools) | Auto mode decides | Auto mode decides | Auto mode decides | Auto mode decides |
 
 **Bypass**
 
@@ -225,11 +227,13 @@ In the tables, **Runs** means without a card, **Asks you** means an Allow/Deny c
 | Other shell commands | Runs |
 | Edit files inside the project | Runs |
 | Edit files outside the project | Refused |
-| Other tools (for example your MCP servers) | Runs |
+| Edit files through MCP tools (see below) | Runs |
+| Other tools (for example the rest of your MCP servers' tools) | Runs |
 
 - **Reading and research are always allowed.** Read-only shell commands are commands such as `ls`, `cat`, `head`, `grep`, `rg`, `find` (without actions such as `-delete` or `-exec`), `git status`, `git diff`, `git log`, `git show`, and `cd` into a subfolder, also chained with `&&` or piped into `head`, `tail`, `grep`, `rg`, `wc`, `sort` or `uniq`. Tandem's rule does not check the paths these commands read, so they can also read files outside the project.
 - **Build, test and lint commands** run without asking during Check my work, a takeover and an agent turn, and in every turn in Auto and Bypass. They include `cargo build`, `cargo check`, `cargo test`, `cargo clippy` and `cargo fmt --check`; `go build`, `go test` and `go vet`; `npm test` and `npm run test|lint|build|typecheck|check`; `tsc --noEmit`; `pytest` and `python -m pytest|unittest`; `ruff check`; `mypy`; `mvn test`; `gradle test`; `swift build` and `swift test`; and `make test|check|lint|build`. A command that would rewrite files (`--fix`, `--write`, `-w`, `cargo fmt` without `--check`) or uses redirection (other than `2>&1`), `;`, `$(…)` or backticks is never treated as read-only or as a build command. The exact rules are in `crates/tandem-claude/helper/src/policy.mjs`.
-- **In Ask and Auto, edits happen only during a takeover and in an agent turn.** In other turns, Claude Code's `Edit`, `Write` and `NotebookEdit` tools are refused with a message that tells Claude to explain the change instead. Edits inside the project during a takeover are accepted without a card, and the changes card lets you undo them. Edits inside the project in an agent turn are accepted without a card too, but no changes card follows.
+- **In Ask and Auto, edits happen only during a takeover and in an agent turn.** In other turns, Claude Code's `Edit`, `Write` and `NotebookEdit` tools, and MCP tools that edit files, are refused with a message that says why, so Claude explains the change instead: `Who builds is Me in this conversation: the user writes the code, so Tandem does not let Claude change files. Explain the change instead.` in discuss and guided turns, and `This turn checks the user's work, so Tandem does not let Claude change files. Report what needs to change instead.` during a check. Edits inside the project during a takeover are accepted without a card, and the changes card lets you undo them. Edits inside the project in an agent turn are accepted without a card too, but no changes card follows.
+- **MCP tools that edit files.** Tandem counts a tool of one of your MCP servers as an edit when its name contains one of the words edit, write, create, delete, remove, rename, move, copy, replace, patch, apply, insert, update, refactor, modify, append, overwrite, mkdir, rmdir or unlink (in `snake_case`, `kebab-case` or `camelCase`) and its input names a file or folder: a non-empty value under a key such as `path`, `file_path`, `relative_path`, `file`, `files`, `filename`, `dir`, `directory`, `folder`, `source` or `destination`, also nested. So `write_file` or `edit_block` with a path counts, while `read_file`, `list_directory` or a tool that creates a GitHub issue does not. Such a tool follows the edit rows of the tables. Tandem's own tools and every other MCP tool follow Claude Code's rules as before. The exact rule is `isMcpEdit` in `crates/tandem-claude/helper/src/policy.mjs`.
 - **In Bypass, Claude may edit project files in any turn.** Tandem tells Claude to do so only when you ask for a change in the chat; guidance and checks still explain instead of writing your code. The editor stays editable: an open file without unsaved changes reloads when Claude changes it, and a buffer with unsaved changes is kept and marked `Disk changed`.
 - **Edits outside the project folder are refused in every mode**, also when the path gets there through a symlink. This rule covers Claude Code's edit tools; a shell command is not checked this way.
 - **Other shell commands ask you in Ask** with an Allow/Deny card that shows what Claude wants to do and the exact command. Stop also denies a pending card. There is no "always allow" button. In Auto, Claude Code's auto mode decides, and what it asks about shows the same card. In Bypass they run.
@@ -406,6 +410,7 @@ The reference conversation in `crates/tandem-claude/helper/test/fixtures/contrac
 - Permission cards have no "always allow"; Claude Code's sandbox option is not used.
 - Keep and Undo cover takeovers only. Commands that Claude runs in other turns, its edits when Claude builds, and in Bypass its edits outside a takeover have no snapshot and cannot be undone in Tandem.
 - The project-folder rule covers Claude Code's edit tools. Shell commands are not checked this way and can write outside the project.
+- Tandem tells MCP tools that edit files apart by their name and input (see [What Claude may do](#what-claude-may-do)). An MCP tool that changes files under another name, or without a path in its input, is not refused where you build.
 - Switching Permissions to or from Bypass reopens the Claude session and waits until Claude is idle.
 - Commands that Claude runs see saved files only; unsaved buffers reach Claude only through `read_editor_buffer`.
 - The text you have typed but not sent, and the files attached to it, are not saved.

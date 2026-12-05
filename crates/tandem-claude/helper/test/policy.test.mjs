@@ -5,14 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AGENT_TOOL_MESSAGE,
+  CHECK_EDIT_MESSAGE,
   EDIT_TOOLS,
-  GUIDED_EDIT_MESSAGE,
+  MCP_EDIT_WORDS,
+  ME_BUILDS_EDIT_MESSAGE,
   OUTSIDE_PROJECT_MESSAGE,
   PERMISSION_MODES,
   classifyBash,
   decide,
+  editRefusal,
   hookOutput,
   insideProject,
+  isMcpEdit,
   mayEdit,
 } from '../src/policy.mjs';
 
@@ -361,17 +365,81 @@ test('EDIT_TOOLS', () => {
 });
 
 test('edit tools are denied outside takeover', () => {
-  for (const policy of ['discuss', 'guided', 'check']) {
+  for (const [policy, reason] of [
+    ['discuss', ME_BUILDS_EDIT_MESSAGE],
+    ['guided', ME_BUILDS_EDIT_MESSAGE],
+    ['check', CHECK_EDIT_MESSAGE],
+  ]) {
     for (const tool of EDIT_TOOLS) {
       const input =
         tool === 'NotebookEdit' ? { notebook_path: 'a.ipynb' } : { file_path: 'src/main.rs' };
       assert.deepEqual(
         decide({ policy, tool, input, cwd: project }),
-        { decision: 'deny', reason: GUIDED_EDIT_MESSAGE },
+        { decision: 'deny', reason },
         `${tool} in ${policy}`,
       );
     }
   }
+});
+
+test('editRefusal names Who builds, or the check', () => {
+  const cases = [
+    ['discuss', ME_BUILDS_EDIT_MESSAGE],
+    ['guided', ME_BUILDS_EDIT_MESSAGE],
+    ['check', CHECK_EDIT_MESSAGE],
+  ];
+  for (const [policy, expected] of cases) {
+    assert.equal(editRefusal(policy), expected, policy);
+  }
+});
+
+/** An input that names a file `depth` objects down: `{ a: { a: … { path } } }`. */
+function nestedPath(depth) {
+  let input = { path: 'a.rs' };
+  for (let level = 0; level < depth; level += 1) {
+    input = { a: input };
+  }
+  return input;
+}
+
+test('isMcpEdit tells MCP tools that edit files apart', () => {
+  const cases = [
+    ['mcp__filesystem__write_file', { path: 'src/a.rs', content: 'x' }, true, 'a write'],
+    ['mcp__filesystem__edit_file', { path: 'a', edits: [] }, true, 'an edit with a path'],
+    ['mcp__filesystem__move_file', { source: 'a', destination: 'b' }, true, 'two paths'],
+    ['mcp__filesystem__create_directory', { path: 'out' }, true, 'a new folder'],
+    ['mcp__ide__edit', { target: { file: 'src/a.rs' } }, true, 'a nested file'],
+    ['mcp__serena__replace_symbol_body', { relative_path: 'a.rs', body: '' }, true, 'a _path key'],
+    ['mcp__jetbrains__replaceTextInFile', { pathInProject: 'a.rs' }, true, 'camelCase'],
+    ['mcp__desktop-commander__edit_block', { file_path: '/x/a.rs' }, true, 'a kebab-case server'],
+    ['mcp__x__write_files', { files: ['a.rs'] }, true, 'a list of paths'],
+    ['mcp__x__apply_changes', { changes: [{ file_path: 'a' }] }, true, 'a list of objects'],
+    ['mcp__filesystem__read_file', { path: 'a' }, false, 'a read'],
+    ['mcp__filesystem__list_directory', { path: '.' }, false, 'a listing'],
+    ['mcp__github__create_issue', { owner: 'o', repo: 'r', title: 't' }, false, 'no path'],
+    ['mcp__brain__brain_save', { title: 't', body: 'b' }, false, 'no edit word and no path'],
+    ['mcp__x__write_file', {}, false, 'an empty input'],
+    ['mcp__x__write_file', { path: '  ' }, false, 'a blank path'],
+    ['mcp__x__update_profile', { profile: 'p' }, false, 'no path key'],
+    ['mcp__tandem__show_step', { file: 'a' }, false, "Tandem's own tool"],
+    ['Write', { file_path: 'a' }, false, 'not an MCP tool'],
+    ['mcp__editor__read_file', { path: 'a' }, false, "the server's name does not count"],
+    ['mcp__x__write_file', nestedPath(10), false, 'a path nested 10 levels deep'],
+  ];
+  for (const [tool, input, expected, why] of cases) {
+    assert.equal(isMcpEdit(tool, input), expected, `${tool}: ${why}`);
+  }
+});
+
+test('MCP_EDIT_WORDS lists the words of the documented rule', () => {
+  assert.deepEqual(
+    [...MCP_EDIT_WORDS].sort(),
+    [
+      'append', 'apply', 'copy', 'create', 'delete', 'edit', 'insert', 'mkdir', 'modify', 'move',
+      'overwrite', 'patch', 'refactor', 'remove', 'rename', 'replace', 'rmdir', 'unlink', 'update',
+      'write',
+    ],
+  );
 });
 
 test('edit tools inside the project pass during takeover', () => {
@@ -534,7 +602,8 @@ test('mayEdit allows edits during a takeover, in an agent turn and in every bypa
 const ALLOW = { decision: 'allow' };
 const ASK = { decision: 'ask' };
 const PASS = { decision: 'pass' };
-const DENY_GUIDED = { decision: 'deny', reason: GUIDED_EDIT_MESSAGE };
+const DENY_ME = { decision: 'deny', reason: ME_BUILDS_EDIT_MESSAGE };
+const DENY_CHECK = { decision: 'deny', reason: CHECK_EDIT_MESSAGE };
 const DENY_OUTSIDE = { decision: 'deny', reason: OUTSIDE_PROJECT_MESSAGE };
 const DENY_AGENT_TOOL = { decision: 'deny', reason: AGENT_TOOL_MESSAGE };
 
@@ -605,6 +674,28 @@ function hookTable() {
       input: { query: 'x' },
       expected: { ask: everyPolicy(PASS), auto: everyPolicy(PASS), bypass: everyPolicy(PASS) },
     },
+    {
+      label: 'mcp__filesystem__write_file src/main.rs',
+      tool: 'mcp__filesystem__write_file',
+      input: { path: 'src/main.rs', content: 'x' },
+      expected: {
+        ask: [DENY_ME, DENY_ME, DENY_CHECK, PASS, PASS],
+        auto: [DENY_ME, DENY_ME, DENY_CHECK, PASS, PASS],
+        bypass: everyPolicy(PASS),
+      },
+    },
+    {
+      label: 'mcp__filesystem__read_file src/main.rs',
+      tool: 'mcp__filesystem__read_file',
+      input: { path: 'src/main.rs' },
+      expected: { ask: everyPolicy(PASS), auto: everyPolicy(PASS), bypass: everyPolicy(PASS) },
+    },
+    {
+      label: 'mcp__github__create_issue',
+      tool: 'mcp__github__create_issue',
+      input: { owner: 'o', repo: 'r', title: 't' },
+      expected: { ask: everyPolicy(PASS), auto: everyPolicy(PASS), bypass: everyPolicy(PASS) },
+    },
   ];
   const outsideOrMissing = [
     '../outside.txt',
@@ -616,7 +707,7 @@ function hookTable() {
   ];
   for (const tool of EDIT_TOOLS) {
     const inside = tool === 'NotebookEdit' ? 'notebooks/a.ipynb' : 'src/main.rs';
-    const refusedOutsideTakeover = [DENY_GUIDED, DENY_GUIDED, DENY_GUIDED, PASS, PASS];
+    const refusedOutsideTakeover = [DENY_ME, DENY_ME, DENY_CHECK, PASS, PASS];
     rows.push({
       label: `${tool} ${inside}`,
       tool,
@@ -628,7 +719,7 @@ function hookTable() {
       },
     });
     for (const target of outsideOrMissing) {
-      const refused = [DENY_GUIDED, DENY_GUIDED, DENY_GUIDED, DENY_OUTSIDE, DENY_OUTSIDE];
+      const refused = [DENY_ME, DENY_ME, DENY_CHECK, DENY_OUTSIDE, DENY_OUTSIDE];
       rows.push({
         label: `${tool} ${target ?? 'without a path'}`,
         tool,
@@ -718,11 +809,11 @@ test('hookOutput shapes', () => {
   assert.deepEqual(hookOutput({ decision: 'allow' }), {
     hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
   });
-  assert.deepEqual(hookOutput({ decision: 'deny', reason: GUIDED_EDIT_MESSAGE }), {
+  assert.deepEqual(hookOutput({ decision: 'deny', reason: ME_BUILDS_EDIT_MESSAGE }), {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: GUIDED_EDIT_MESSAGE,
+      permissionDecisionReason: ME_BUILDS_EDIT_MESSAGE,
     },
   });
   assert.deepEqual(hookOutput({ decision: 'ask' }), {
@@ -733,8 +824,12 @@ test('hookOutput shapes', () => {
 
 test('messages', () => {
   assert.equal(
-    GUIDED_EDIT_MESSAGE,
-    'Tandem is in guided mode: the user writes the code. Explain the change instead of editing files.',
+    ME_BUILDS_EDIT_MESSAGE,
+    'Who builds is Me in this conversation: the user writes the code, so Tandem does not let Claude change files. Explain the change instead.',
+  );
+  assert.equal(
+    CHECK_EDIT_MESSAGE,
+    "This turn checks the user's work, so Tandem does not let Claude change files. Report what needs to change instead.",
   );
   assert.equal(
     OUTSIDE_PROJECT_MESSAGE,

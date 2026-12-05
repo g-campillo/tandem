@@ -6,7 +6,7 @@ import path from 'node:path';
 import * as mockSdk from './support/mock-sdk.mjs';
 import { createHelper } from '../src/host.mjs';
 import { commandList, consumedUuids, turnContinues, unreadNotice } from '../src/session.mjs';
-import { GUIDED_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE } from '../src/policy.mjs';
+import { CHECK_EDIT_MESSAGE, ME_BUILDS_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE, editRefusal } from '../src/policy.mjs';
 import { cutSubagentText } from '../src/session.mjs';
 
 const { queries, TOOLS_MODEL } = mockSdk;
@@ -339,7 +339,7 @@ test('the hook denies edits in a guided turn and stays silent in a takeover turn
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: GUIDED_EDIT_MESSAGE,
+      permissionDecisionReason: ME_BUILDS_EDIT_MESSAGE,
     },
   });
   await h.interruptTurn(guided);
@@ -387,7 +387,7 @@ test('canUseTool denies an edit in a check turn without asking the host', async 
   );
   assert.deepEqual(result, {
     behavior: 'deny',
-    message: GUIDED_EDIT_MESSAGE,
+    message: CHECK_EDIT_MESSAGE,
     decisionClassification: 'user_reject',
   });
   assert.ok(!h.frames.some(isRequest('permission')));
@@ -734,7 +734,7 @@ test('bypass in a session that was not opened for it falls back to ask', async (
   const hook = hookOf(query);
   assert.deepEqual(
     await hook(writeInput('a.txt'), 'toolu_1', {}),
-    hookDecision('deny', GUIDED_EDIT_MESSAGE),
+    hookDecision('deny', ME_BUILDS_EDIT_MESSAGE),
   );
   const pending = query.options.canUseTool(
     'Bash',
@@ -794,16 +794,28 @@ function matrixCalls() {
       tool: 'mcp__brain__search',
       input: { query: 'x' },
     },
+    {
+      name: 'hook: mcp__filesystem__write_file inside',
+      via: 'hook',
+      tool: 'mcp__filesystem__write_file',
+      input: { path: inside, content: 'x' },
+    },
+    {
+      name: 'canUseTool: mcp__filesystem__write_file inside',
+      via: 'canUseTool',
+      tool: 'mcp__filesystem__write_file',
+      input: { path: inside, content: 'x' },
+    },
   ];
 }
 
-/** The hook result for an outcome of the header's hook table. */
-function expectedHook(outcome) {
+/** The hook result for an outcome of the header's hook table under `policy`. */
+function expectedHook(outcome, policy) {
   switch (outcome) {
     case 'pass':
       return {};
-    case 'guided':
-      return hookDecision('deny', GUIDED_EDIT_MESSAGE);
+    case 'refused':
+      return hookDecision('deny', editRefusal(policy));
     case 'outside':
       return hookDecision('deny', OUTSIDE_PROJECT_MESSAGE);
     default:
@@ -811,13 +823,13 @@ function expectedHook(outcome) {
   }
 }
 
-/** The canUseTool result for an outcome; a card is answered with deny. */
-function expectedCanUseTool(outcome, input) {
+/** The canUseTool result for an outcome under `policy`; a card is answered with deny. */
+function expectedCanUseTool(outcome, input, policy) {
   switch (outcome) {
     case 'allow':
       return { behavior: 'allow', updatedInput: input, decisionClassification: 'user_temporary' };
-    case 'guided':
-      return refusal(GUIDED_EDIT_MESSAGE);
+    case 'refused':
+      return refusal(editRefusal(policy));
     case 'outside':
       return refusal(OUTSIDE_PROJECT_MESSAGE);
     default:
@@ -848,7 +860,7 @@ async function checkMatrix(mode, expected) {
           tool_name: call.tool,
           tool_input: call.input,
         };
-        assert.deepEqual(await hook(input, 'toolu_1', {}), expectedHook(outcome), label);
+        assert.deepEqual(await hook(input, 'toolu_1', {}), expectedHook(outcome, policy), label);
         continue;
       }
       const from = h.frames.length;
@@ -865,7 +877,7 @@ async function checkMatrix(mode, expected) {
       } else {
         assert.equal(card, undefined, `${label}: unexpected permission request`);
       }
-      assert.deepEqual(await pending, expectedCanUseTool(outcome, call.input), label);
+      assert.deepEqual(await pending, expectedCanUseTool(outcome, call.input, policy), label);
     }
     await h.interruptTurn(id);
   }
@@ -888,13 +900,15 @@ test('ask: cards and refusals are as before in every policy', async () => {
     'hook: Bash git status': everyPolicy('allow'),
     'hook: Bash cargo test': ['ask', 'ask', 'allow', 'allow', 'allow'],
     'hook: Bash npm install': untilTakeover('ask', 'pass'),
-    'hook: Write inside': untilTakeover('guided', 'pass'),
-    'hook: Write outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Write inside': untilTakeover('guided', 'card'),
-    'canUseTool: Write outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Edit with a blocked path outside': untilTakeover('guided', 'outside'),
+    'hook: Write inside': untilTakeover('refused', 'pass'),
+    'hook: Write outside': untilTakeover('refused', 'outside'),
+    'canUseTool: Write inside': untilTakeover('refused', 'card'),
+    'canUseTool: Write outside': untilTakeover('refused', 'outside'),
+    'canUseTool: Edit with a blocked path outside': untilTakeover('refused', 'outside'),
     'canUseTool: Bash npm install': everyPolicy('card'),
     'canUseTool: mcp__brain__search': everyPolicy('card'),
+    'hook: mcp__filesystem__write_file inside': untilTakeover('refused', 'pass'),
+    'canUseTool: mcp__filesystem__write_file inside': untilTakeover('refused', 'card'),
   });
 });
 
@@ -903,13 +917,15 @@ test('auto: Tandem adds no card of its own', async () => {
     'hook: Bash git status': everyPolicy('allow'),
     'hook: Bash cargo test': everyPolicy('allow'),
     'hook: Bash npm install': everyPolicy('pass'),
-    'hook: Write inside': untilTakeover('guided', 'pass'),
-    'hook: Write outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Write inside': untilTakeover('guided', 'card'),
-    'canUseTool: Write outside': untilTakeover('guided', 'outside'),
-    'canUseTool: Edit with a blocked path outside': untilTakeover('guided', 'outside'),
+    'hook: Write inside': untilTakeover('refused', 'pass'),
+    'hook: Write outside': untilTakeover('refused', 'outside'),
+    'canUseTool: Write inside': untilTakeover('refused', 'card'),
+    'canUseTool: Write outside': untilTakeover('refused', 'outside'),
+    'canUseTool: Edit with a blocked path outside': untilTakeover('refused', 'outside'),
     'canUseTool: Bash npm install': everyPolicy('card'),
     'canUseTool: mcp__brain__search': everyPolicy('card'),
+    'hook: mcp__filesystem__write_file inside': untilTakeover('refused', 'pass'),
+    'canUseTool: mcp__filesystem__write_file inside': untilTakeover('refused', 'card'),
   });
 });
 
@@ -925,6 +941,8 @@ test('bypass: nothing reaches Tandem as a permission request in any policy', asy
     'canUseTool: Edit with a blocked path outside': everyPolicy('outside'),
     'canUseTool: Bash npm install': everyPolicy('allow'),
     'canUseTool: mcp__brain__search': everyPolicy('allow'),
+    'hook: mcp__filesystem__write_file inside': everyPolicy('pass'),
+    'canUseTool: mcp__filesystem__write_file inside': everyPolicy('allow'),
   });
   assert.deepEqual(h.frames.filter(isRequest('permission')), []);
 });
@@ -935,7 +953,7 @@ test('outside a turn the hook and canUseTool use ask, also in a bypass session',
   const hook = hookOf(query);
   assert.deepEqual(
     await hook(writeInput('a.txt'), 'toolu_1', {}),
-    hookDecision('deny', GUIDED_EDIT_MESSAGE),
+    hookDecision('deny', ME_BUILDS_EDIT_MESSAGE),
   );
   const pending = query.options.canUseTool(
     'Bash',

@@ -9,12 +9,13 @@ import { JOB_MESSAGES, createJobTracker } from './jobs.mjs';
 import {
   EDITING_POLICIES,
   EDIT_TOOLS,
-  GUIDED_EDIT_MESSAGE,
   OUTSIDE_PROJECT_MESSAGE,
   PERMISSION_MODES,
   decide,
+  editRefusal,
   hookOutput,
   insideProject,
+  isMcpEdit,
   mayEdit,
 } from './policy.mjs';
 import { TANDEM_TOOL_NAMES, createTandemServer } from './tools.mjs';
@@ -258,9 +259,12 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     const args = input ?? {};
     const policy = current?.policy ?? 'discuss';
     const mode = current?.mode ?? 'ask';
+    if (isMcpEdit(toolName, args) && !mayEdit(policy, mode)) {
+      return Promise.resolve(deny(editRefusal(policy)));
+    }
     if (EDIT_TOOLS.has(toolName)) {
       if (!mayEdit(policy, mode)) {
-        return Promise.resolve(deny(GUIDED_EDIT_MESSAGE));
+        return Promise.resolve(deny(editRefusal(policy)));
       }
       const target = args.file_path ?? args.notebook_path;
       const blocked = options.blockedPath;

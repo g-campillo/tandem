@@ -1,6 +1,7 @@
 // Tool-permission policy for the five turn kinds: discuss, guided, check, takeover and agent.
 // Claude may change files during a takeover turn, in an agent turn, or in any turn when the
-// permission mode is bypass, and never outside the project folder.
+// permission mode is bypass, and never outside the project folder. The same rules cover MCP
+// tools that edit files (`isMcpEdit`).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,8 +21,18 @@ export function mayEdit(policy, mode) {
   return EDITING_POLICIES.has(policy) || mode === 'bypass';
 }
 
-export const GUIDED_EDIT_MESSAGE =
-  'Tandem is in guided mode: the user writes the code. Explain the change instead of editing files.';
+/** Why an edit is refused in a conversation where the user builds: discuss and guided. */
+export const ME_BUILDS_EDIT_MESSAGE =
+  'Who builds is Me in this conversation: the user writes the code, so Tandem does not let Claude change files. Explain the change instead.';
+/** Why an edit is refused while Claude checks the user's work. */
+export const CHECK_EDIT_MESSAGE =
+  "This turn checks the user's work, so Tandem does not let Claude change files. Report what needs to change instead.";
+
+/** Why an edit is refused under `policy`, one of the policies `mayEdit` refuses. */
+export function editRefusal(policy) {
+  return policy === 'check' ? CHECK_EDIT_MESSAGE : ME_BUILDS_EDIT_MESSAGE;
+}
+
 export const OUTSIDE_PROJECT_MESSAGE =
   'Tandem only lets Claude change files inside the project folder.';
 
@@ -33,6 +44,77 @@ export const GUIDED_TOOLS = new Set(
 );
 export const AGENT_TOOL_MESSAGE =
   'Claude builds in this conversation, so it has no guided plan or steps. Do the work directly, then say what you changed.';
+
+/**
+ * Words in the name of an MCP tool that mark it as one that changes files, when its input
+ * also names a file or folder (`isMcpEdit`).
+ */
+export const MCP_EDIT_WORDS = new Set([
+  'edit', 'write', 'create', 'delete', 'remove', 'rename', 'move', 'copy', 'replace', 'patch',
+  'apply', 'insert', 'update', 'refactor', 'modify', 'append', 'overwrite', 'mkdir', 'rmdir',
+  'unlink',
+]);
+/**
+ * Input keys (lower case, without `_` and `-`) that name a file or folder, besides every key
+ * that contains `path`.
+ */
+const PATH_KEYS = new Set([
+  'file', 'files', 'filename', 'filenames', 'targetfile', 'sourcefile', 'dir', 'directory',
+  'folder', 'source', 'destination',
+]);
+/** How many levels deep `isMcpEdit` looks into a tool's input. */
+const MAX_INPUT_DEPTH = 8;
+
+/** The words of an MCP tool's own name: `mcp__fs__writeFile` gives `write` and `file`. */
+function mcpToolWords(tool) {
+  return tool
+    .split('__')
+    .slice(2)
+    .join('_')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== '');
+}
+
+function isPathKey(key) {
+  const normalized = key.toLowerCase().replace(/[-_]/g, '');
+  return normalized.includes('path') || PATH_KEYS.has(normalized);
+}
+
+/** A non-empty string, or a list that holds one. */
+function namesPath(value) {
+  const named = (item) => typeof item === 'string' && item.trim() !== '';
+  return named(value) || (Array.isArray(value) && value.some(named));
+}
+
+/** True when `value` has a path key with a path, at most MAX_INPUT_DEPTH levels down. */
+function hasPathArgument(value, depth = 0) {
+  if (depth > MAX_INPUT_DEPTH || value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasPathArgument(item, depth + 1));
+  }
+  return Object.entries(value).some(
+    ([key, item]) => (isPathKey(key) && namesPath(item)) || hasPathArgument(item, depth + 1),
+  );
+}
+
+/**
+ * True when `tool` is an MCP tool that edits files: a tool of an MCP server other than
+ * Tandem's own whose name has a word of MCP_EDIT_WORDS and whose input names a file or
+ * folder. `mcp__filesystem__write_file {path}` and `mcp__ide__edit {target: {file}}` are
+ * edits; `read_file`, `list_directory` and `mcp__github__create_issue` (no path) are not.
+ */
+export function isMcpEdit(tool, input) {
+  if (!tool.startsWith('mcp__') || tool.startsWith(TANDEM_TOOL_PREFIX)) {
+    return false;
+  }
+  return (
+    mcpToolWords(tool).some((word) => MCP_EDIT_WORDS.has(word)) && hasPathArgument(input ?? {})
+  );
+}
 
 /** Real path of `target`, following symlinks in the part that exists. */
 function realpathOfPossiblyMissing(target) {
@@ -414,6 +496,8 @@ export function classifyBash(command) {
  * Decides a tool call for the given policy and permission mode (`ask`, `auto` or `bypass`;
  * missing or unknown counts as `ask`): `allow`, `deny` (with a reason Claude sees), `ask` (the
  * user decides in Tandem) or `pass` (Claude Code's own permission mode and rules decide).
+ * MCP tools that edit files (`isMcpEdit`) follow the same edit rules as Claude Code's edit
+ * tools, without the project-folder check.
  */
 export function decide({ policy, mode = 'ask', tool, input, cwd }) {
   const args = input ?? {};
@@ -423,9 +507,14 @@ export function decide({ policy, mode = 'ask', tool, input, cwd }) {
     }
     return { decision: 'allow' };
   }
+  if (isMcpEdit(tool, args)) {
+    return mayEdit(policy, mode)
+      ? { decision: 'pass' }
+      : { decision: 'deny', reason: editRefusal(policy) };
+  }
   if (EDIT_TOOLS.has(tool)) {
     if (!mayEdit(policy, mode)) {
-      return { decision: 'deny', reason: GUIDED_EDIT_MESSAGE };
+      return { decision: 'deny', reason: editRefusal(policy) };
     }
     const target = args.file_path ?? args.notebook_path;
     if (typeof target !== 'string' || target === '' || !insideProject(cwd, target)) {
