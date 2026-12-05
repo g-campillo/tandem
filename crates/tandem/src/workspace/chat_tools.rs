@@ -326,7 +326,7 @@ impl ConversationView {
             .map(|project| project.to_string_lossy().into_owned())
             .unwrap_or_default();
         let prepared = Rc::new(prepare(&item.kind, &root, theme)?);
-        cache.insert(item.id, prepared.clone(), &state.items);
+        cache.insert(item.id, prepared.clone());
         Some(prepared)
     }
 

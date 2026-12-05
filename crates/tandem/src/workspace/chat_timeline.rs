@@ -5,22 +5,24 @@
 //! that it copied, and which worked-out calls are kept for drawing. Kept free of GPUI so
 //! they are tested directly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
 use tandem_core::chat::{ActivityKind, ChatItem, ItemKind, TodoItem, ToolDetail, ToolResult};
 
-/// How many values an `ItemCache` holds before adding one first forgets those of items
-/// its task no longer has.
+/// How many values an `ItemCache` keeps when it cuts back: the ones used most recently.
 pub const CACHED_ITEMS: usize = 512;
 
 /// Values worked out for the chat items of one task, by item id. Showing another task
-/// forgets them all. Once it holds its limit, adding a value first forgets those whose
-/// item the task no longer has, but never the task's own: they are drawn on every frame,
-/// so it grows with a task that has more.
+/// forgets them all. It holds up to twice its limit; one value more cuts it back to the
+/// `limit` values used most recently. So a value costs constant time on average however
+/// long the task is, and the rows on screen, used on every frame, stay.
 pub struct ItemCache<V> {
     task: Option<String>,
-    values: HashMap<i64, V>,
+    /// Each value, with the use count at its last `get` or `insert`.
+    values: HashMap<i64, (V, u64)>,
+    /// How many times a value was asked for or kept: it orders the uses.
+    uses: u64,
     limit: usize,
 }
 
@@ -35,7 +37,8 @@ impl<V> ItemCache<V> {
         ItemCache {
             task: None,
             values: HashMap::new(),
-            limit,
+            uses: 0,
+            limit: limit.max(1),
         }
     }
 
@@ -48,22 +51,41 @@ impl<V> ItemCache<V> {
         }
     }
 
-    pub fn get(&self, id: i64) -> Option<&V> {
-        self.values.get(&id)
+    /// The value kept for item `id`; asking counts as using it.
+    pub fn get(&mut self, id: i64) -> Option<&V> {
+        self.uses += 1;
+        let uses = self.uses;
+        self.values.get_mut(&id).map(|(value, used)| {
+            *used = uses;
+            &*value
+        })
     }
 
-    /// Keeps `value` for item `id`; `items` are the task's items.
-    pub fn insert(&mut self, id: i64, value: V, items: &[ChatItem]) {
-        if self.values.len() >= self.limit {
-            let current: HashSet<i64> = items.iter().map(|item| item.id).collect();
-            self.values.retain(|id, _| current.contains(id));
+    /// Keeps `value` for item `id`. Past twice the limit it forgets all but the `limit`
+    /// values used most recently.
+    pub fn insert(&mut self, id: i64, value: V) {
+        self.uses += 1;
+        self.values.insert(id, (value, self.uses));
+        if self.values.len() > 2 * self.limit {
+            let mut uses: Vec<u64> = self.values.values().map(|(_, used)| *used).collect();
+            let cut = uses.len() - self.limit;
+            let (_, oldest_kept, _) = uses.select_nth_unstable(cut);
+            let oldest_kept = *oldest_kept;
+            self.values.retain(|_, (_, used)| *used >= oldest_kept);
         }
-        self.values.insert(id, value);
     }
 
     pub fn clear(&mut self) {
         self.values.clear();
         self.task = None;
+    }
+
+    /// The ids it holds, smallest first.
+    #[cfg(test)]
+    pub fn ids(&self) -> Vec<i64> {
+        let mut ids: Vec<i64> = self.values.keys().copied().collect();
+        ids.sort_unstable();
+        ids
     }
 }
 

@@ -963,35 +963,52 @@ fn a_diff_copies_as_unified_diff_lines_with_a_hunk_mark_between_edits() {
 fn the_item_cache_forgets_everything_when_another_task_shows() {
     let mut cache = ItemCache::new(8);
     cache.show_task(Some("a"));
-    cache.insert(1, "one", &[]);
+    cache.insert(1, "one");
     cache.show_task(Some("a"));
     assert_eq!(cache.get(1), Some(&"one"));
     cache.show_task(Some("b"));
     assert_eq!(cache.get(1), None);
-    cache.insert(1, "other", &[]);
+    cache.insert(1, "other");
     cache.show_task(None);
     assert_eq!(cache.get(1), None);
 }
 
 #[test]
-fn a_full_item_cache_forgets_only_what_the_task_no_longer_has() {
-    let task: Vec<ChatItem> = (1..=4).map(|id| item(id, reply("x"))).collect();
-    let mut cache = ItemCache::new(3);
+fn a_full_item_cache_forgets_what_was_used_longest_ago() {
+    let mut cache = ItemCache::new(2);
     cache.show_task(Some("a"));
-    for id in [1, 2, 9] {
-        cache.insert(id, id, &task[..2]);
+    for id in 1..=4 {
+        cache.insert(id, id);
     }
-    cache.insert(3, 3, &task[..3]);
-    let kept = |cache: &ItemCache<i64>| -> Vec<i64> {
-        (1..=9).filter(|id| cache.get(*id).is_some()).collect()
-    };
-    assert_eq!(kept(&cache), [1, 2, 3], "9 left the task");
-    cache.insert(4, 4, &task);
     assert_eq!(
-        kept(&cache),
+        cache.ids(),
         [1, 2, 3, 4],
-        "the task's own calls stay, past the limit"
+        "up to twice the limit, it keeps all"
     );
+    assert_eq!(cache.get(1), Some(&1));
+    cache.insert(5, 5);
+    assert_eq!(cache.ids(), [1, 5], "1 was used last, 5 is new");
     cache.clear();
-    assert_eq!(kept(&cache), Vec::<i64>::new());
+    assert_eq!(cache.ids(), Vec::<i64>::new());
+}
+
+#[test]
+fn drawing_fifty_thousand_rows_a_window_at_a_time_prepares_each_row_once() {
+    let mut cache = ItemCache::new(CACHED_ITEMS);
+    cache.show_task(Some("a"));
+    let mut prepared = 0;
+    for top in (0..50_000i64).step_by(5) {
+        for _frame in 0..3 {
+            for id in top..top + 30 {
+                if cache.get(id).is_none() {
+                    prepared += 1;
+                    cache.insert(id, id);
+                }
+            }
+        }
+        if top % 1_000 == 0 {
+            assert!(cache.ids().len() <= 2 * CACHED_ITEMS, "at {top}");
+        }
+    }
+    assert_eq!(prepared, 50_025, "each row is prepared once");
 }
