@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use tandem_claude::protocol::{
     self, Event, Incoming, Job, JobKind, Outgoing, ProgressState, SubagentKind, WireLimit,
-    WorkflowAgent, WorkflowProgress,
+    WorkflowAgent, WorkflowPhase, WorkflowProgress,
 };
 use tandem_core::chat::ToolDetail;
 
@@ -282,8 +282,15 @@ fn jobs_carry_the_expected_values() {
             failed: 1,
             queued: 1,
             total: 4,
+            phases: vec![WorkflowPhase {
+                title: "plan".into(),
+                done: 1,
+                failed: 1,
+                total: 4,
+            }],
             agents: vec![WorkflowAgent {
                 label: "plan #2 implement".into(),
+                agent_type: Some("implementer".into()),
                 started_ms: Some(TIME),
                 last_tool: Some("Edit".into()),
             }],

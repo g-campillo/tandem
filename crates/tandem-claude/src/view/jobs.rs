@@ -2,7 +2,7 @@
 //! (`ChatState::jobs`): subagents, background shells and workflows.
 
 use super::{format_elapsed, tool_display_name};
-use crate::protocol::{Job, JobKind};
+use crate::protocol::{Job, JobKind, WorkflowPhase};
 use crate::state::ChatState;
 use tandem_core::chat::{ItemKind, ToolDetail};
 
@@ -56,8 +56,13 @@ pub struct WorkflowLine {
     pub counts: String,
     /// "<n> failed" when any failed.
     pub failed: Option<String>,
+    /// "<n> queued" while Claude Code holds agents in its queue.
+    pub queued: Option<String>,
+    /// Each phase's finished agents out of its agents, "plan-a 2/2 · plan-b 1/3", when the
+    /// workflow has two phases or more.
+    pub phases: Option<String>,
     pub elapsed: Option<String>,
-    /// Its running agents; at most `PANEL_LINES`.
+    /// Its running agents, with their agent type; at most `PANEL_LINES`.
     pub agents: Vec<JobLine>,
     pub more_agents: usize,
 }
@@ -180,13 +185,19 @@ fn workflow_line(job: &Job, elapsed: impl Fn(Option<i64>) -> Option<String>) -> 
         }
         _ => (None, "Starting…".to_owned(), None),
     };
+    let queued = progress
+        .filter(|progress| progress.queued > 0)
+        .map(|progress| format!("{} queued", progress.queued));
+    let phases = progress
+        .filter(|progress| progress.phases.len() > 1)
+        .map(|progress| phases_label(&progress.phases));
     let mut agents: Vec<JobLine> = progress
         .into_iter()
         .flat_map(|progress| &progress.agents)
         .map(|agent| JobLine {
             id: String::new(),
             title: agent.label.clone(),
-            agent_type: None,
+            agent_type: non_empty(agent.agent_type.as_deref()).map(str::to_owned),
             doing: non_empty(agent.last_tool.as_deref()).map(tool_display_name),
             elapsed: elapsed(agent.started_ms),
             view: None,
@@ -199,10 +210,29 @@ fn workflow_line(job: &Job, elapsed: impl Fn(Option<i64>) -> Option<String>) -> 
         fraction,
         counts,
         failed,
+        queued,
+        phases,
         elapsed: elapsed(job.started_ms),
         agents,
         more_agents,
     }
+}
+
+/// "plan-a 2/2 · plan-b 1/3": each phase's finished agents (done, skipped or failed) out of
+/// its agents so far. A phase without a title is called by its place, "Phase 2".
+fn phases_label(phases: &[WorkflowPhase]) -> String {
+    phases
+        .iter()
+        .enumerate()
+        .map(|(place, phase)| {
+            let finished = phase.done + phase.failed;
+            match non_empty(Some(&phase.title)) {
+                Some(title) => format!("{title} {finished}/{}", phase.total),
+                None => format!("Phase {} {finished}/{}", place + 1, phase.total),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// A subagent or another task; `fallback` titles one without a description.
@@ -302,8 +332,18 @@ mod tests {
     fn running(label: &str, started_ms: Option<i64>, last_tool: Option<&str>) -> WorkflowAgent {
         WorkflowAgent {
             label: label.into(),
+            agent_type: None,
             started_ms,
             last_tool: last_tool.map(Into::into),
+        }
+    }
+
+    fn phase(title: &str, done: u32, failed: u32, total: u32) -> WorkflowPhase {
+        WorkflowPhase {
+            title: title.into(),
+            done,
+            failed,
+            total,
         }
     }
 
@@ -315,6 +355,7 @@ mod tests {
                 failed: 0,
                 queued: 0,
                 total,
+                phases: Vec::new(),
                 agents,
             }),
             ..job("task_flow", JobKind::Workflow, "Run the plan")
@@ -376,6 +417,8 @@ mod tests {
         assert_eq!(line.fraction, Some(0.5));
         assert_eq!(line.counts, "4 of 8 agents");
         assert_eq!(line.failed.as_deref(), Some("1 failed"));
+        assert_eq!(line.queued.as_deref(), Some("2 queued"));
+        assert_eq!(line.phases, None);
         assert_eq!(line.elapsed.as_deref(), Some("12s"));
         assert_eq!(
             line.agents,
@@ -400,6 +443,63 @@ mod tests {
         );
         assert_eq!(line.more_agents, 0);
         assert!(panel.agents.is_empty() && panel.shells.is_empty());
+    }
+
+    #[test]
+    fn a_workflow_with_two_phases_or_more_shows_each_phases_finished_agents() {
+        // (phases, the phase line)
+        let cases = [
+            (vec![], None),
+            (vec![phase("plan", 1, 0, 3)], None),
+            (
+                vec![phase("plan-a", 2, 0, 2), phase("plan-b", 0, 1, 3)],
+                Some("plan-a 2/2 · plan-b 1/3"),
+            ),
+            (
+                vec![phase("", 1, 0, 1), phase("b", 0, 0, 2)],
+                Some("Phase 1 1/1 · b 0/2"),
+            ),
+        ];
+        for (phases, expected) in cases {
+            let mut flow = workflow(Some("flow"), 5, vec![]);
+            flow.workflow.as_mut().unwrap().phases = phases.clone();
+            let line = panel(vec![flow]).workflows.remove(0);
+            assert_eq!(line.phases.as_deref(), expected, "{phases:?}");
+        }
+    }
+
+    #[test]
+    fn a_workflow_counts_its_queued_agents_when_it_has_any() {
+        for (queued, expected) in [(0, None), (3, Some("3 queued"))] {
+            let mut flow = workflow(Some("flow"), 5, vec![]);
+            flow.workflow.as_mut().unwrap().queued = queued;
+            let line = panel(vec![flow]).workflows.remove(0);
+            assert_eq!(line.queued.as_deref(), expected, "{queued}");
+        }
+    }
+
+    #[test]
+    fn a_workflow_agent_shows_its_agent_type() {
+        let agents = vec![
+            WorkflowAgent {
+                agent_type: Some("implementer".into()),
+                ..running("a", Some(NOW), None)
+            },
+            WorkflowAgent {
+                agent_type: Some(String::new()),
+                ..running("b", Some(NOW), None)
+            },
+            running("c", Some(NOW), None),
+        ];
+        let line = panel(vec![workflow(Some("flow"), 3, agents)])
+            .workflows
+            .remove(0);
+        let types: Vec<Option<&str>> = line
+            .agents
+            .iter()
+            .map(|agent| agent.agent_type.as_deref())
+            .collect();
+        assert_eq!(types, [Some("implementer"), None, None]);
     }
 
     #[test]

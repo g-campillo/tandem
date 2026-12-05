@@ -1,7 +1,7 @@
 //! The work Claude Code runs beside the conversation, drawn above the message box:
-//! workflows with their progress, subagents and background shells with the output of the
-//! one selected; and the read-only view of a subagent, which shows in place of the
-//! transcript and the composer.
+//! workflows with their progress, phases and agents, subagents and background shells with
+//! the output of the one selected; and the read-only view of a subagent, which shows in
+//! place of the transcript and the composer.
 use super::chat_timeline::{DotState, nested_gutter, plain_output};
 use super::chat_tools::{SPARK, marked_row, spark, timeline_row};
 use super::conversation::ConversationView;
@@ -134,6 +134,7 @@ impl ConversationView {
         let mut lines: Vec<AnyElement> = Vec::new();
         for workflow in &workflows {
             lines.push(self.workflow_row(workflow, p, cx));
+            lines.extend(workflow.phases.clone().map(|phases| phases_row(phases, p)));
             lines.extend(
                 workflow
                     .agents
@@ -172,8 +173,8 @@ impl ConversationView {
         )
     }
 
-    /// A workflow: its spark, its title, the bar of its finished agents, their counts, how
-    /// long it has run and its Stop button.
+    /// A workflow: its spark, its title, the bar of its finished agents, their counts, its
+    /// failed and queued agents, how long it has run and its Stop button.
     fn workflow_row(
         &self,
         workflow: &WorkflowLine,
@@ -216,6 +217,12 @@ impl ConversationView {
                     .failed
                     .clone()
                     .map(|failed| fixed(failed).text_color(p.error)),
+            )
+            .children(
+                workflow
+                    .queued
+                    .clone()
+                    .map(|queued| fixed(queued).text_color(p.secondary_foreground)),
             )
             .children(
                 workflow
@@ -628,8 +635,19 @@ impl ConversationView {
     }
 }
 
-/// An agent of a workflow, under the workflow: its label, what it does and how long it has
-/// run. Claude Code gives it no task id, so it cannot be stopped on its own.
+/// A workflow's phases with their finished agents, on one line under the workflow.
+fn phases_row(phases: String, p: Palette) -> AnyElement {
+    div()
+        .h_flex()
+        .min_w_0()
+        .pl(px(INDENT))
+        .text_color(p.secondary_foreground)
+        .child(cut(phases))
+        .into_any_element()
+}
+
+/// An agent of a workflow, under the workflow: its label, its agent type, what it does and
+/// how long it has run. Claude Code gives it no task id, so it cannot be stopped on its own.
 fn workflow_agent_row(agent: &JobLine, p: Palette) -> AnyElement {
     div()
         .h_flex()
@@ -638,6 +656,12 @@ fn workflow_agent_row(agent: &JobLine, p: Palette) -> AnyElement {
         .min_w_0()
         .pl(px(INDENT))
         .child(cut(agent.title.clone()))
+        .children(
+            agent
+                .agent_type
+                .clone()
+                .map(|agent_type| fixed(agent_type).text_color(p.secondary_foreground)),
+        )
         .children(
             agent
                 .doing
