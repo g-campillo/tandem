@@ -4,6 +4,7 @@ mod support;
 
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 use support::{
     Harness, event, expect, hello, open_ok, permission_request, preamble, reply_ok, turn_finished,
     turn_ok, turn_ok_with,
@@ -89,12 +90,14 @@ fn edit_request(id: &str, path: &str) -> Value {
 }
 
 /// Expects a `turn` in `wanted`, accepts it, and reports that Claude Code refused that mode
-/// before the turn started.
+/// before the turn started, then expects the standing mode Ask that the fallback sends.
 fn refused_turn(wanted: &str, reason: &str) -> Vec<Value> {
     vec![
         expect(json!({"type": "turn", "permission_mode": wanted})),
         reply_ok(json!({})),
         event(json!({"event": "permission_mode_fallback", "wanted": wanted, "reason": reason})),
+        expect(json!({"type": "set_standing", "permission_mode": "ask"})),
+        reply_ok(json!({})),
         event(json!({"event": "turn_started", "turn": "$id"})),
     ]
 }
@@ -196,6 +199,12 @@ fn auto_is_saved_and_applies_from_the_next_turn_without_reopening() {
     let harness = Harness::started(
         &[
             preamble(),
+            vec![
+                expect(
+                    json!({"type": "set_standing", "policy": "discuss", "permission_mode": "auto"}),
+                ),
+                reply_ok(json!({})),
+            ],
             turn_ok_with(json!({"permission_mode": "auto"})),
             vec![assistant("ok"), turn_finished(3, "completed")],
         ]
@@ -211,7 +220,47 @@ fn auto_is_saved_and_applies_from_the_next_turn_without_reopening() {
 
     harness.send(Command::Send("hi".into()));
     finished_with(&harness, "ok");
+    assert_eq!(harness.sent_of("set_standing").len(), 1);
     assert_eq!(harness.sent_of("open_session").len(), 1);
+    assert!(harness.sent_of("close_session").is_empty());
+    harness.finish();
+}
+
+#[test]
+fn a_permission_mode_change_reaches_work_outside_a_turn() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                expect(
+                    json!({"type": "set_standing", "policy": "discuss", "permission_mode": "auto"}),
+                ),
+                reply_ok(json!({})),
+                expect(
+                    json!({"type": "set_standing", "policy": "discuss", "permission_mode": "ask"}),
+                ),
+                reply_ok(json!({})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::SetPermissionMode(PermissionMode::Auto));
+    harness.send(Command::SetPermissionMode(PermissionMode::Ask));
+    harness.send(Command::SetPermissionMode(PermissionMode::Ask));
+
+    harness.wait_sent("two set_standing frames", |sent| {
+        sent.iter()
+            .filter(|frame| frame["type"] == "set_standing")
+            .count()
+            == 2
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        harness.sent_of("set_standing").len(),
+        2,
+        "the repeated choice sent nothing"
+    );
     assert!(harness.sent_of("close_session").is_empty());
     harness.finish();
 }
@@ -271,6 +320,12 @@ fn bypass_is_not_switched_while_claude_works() {
         &[
             preamble(),
             turn_ok_with(json!({"permission_mode": "ask"})),
+            vec![
+                expect(
+                    json!({"type": "set_standing", "policy": "discuss", "permission_mode": "auto"}),
+                ),
+                reply_ok(json!({})),
+            ],
             stopped(3),
             vec![
                 expect(json!({"type": "close_session"})),
@@ -396,6 +451,89 @@ fn ask_and_auto_still_show_the_card() {
         assert_eq!(state.pending_permission, None, "{wire}");
         harness.finish();
     }
+}
+
+#[test]
+fn a_permission_request_outside_a_turn_follows_the_standing_mode() {
+    let mut harness = Harness::new();
+    save_mode(&harness, PermissionMode::Bypass);
+    harness.start(
+        &[
+            hello(),
+            open_ok(json!({"permission_mode": "bypass", "policy": "discuss"})),
+            vec![
+                permission_request("r1", "npm install left-pad"),
+                expect(json!({"type": "response", "id": "r1", "allow": true})),
+                expect(
+                    json!({"type": "set_standing", "policy": "discuss", "permission_mode": "ask"}),
+                ),
+                reply_ok(json!({})),
+                permission_request("r2", "npm install left-pad"),
+                expect(json!({"type": "response", "id": "r2", "allow": false})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.wait_sent("the r1 response", |sent| {
+        sent.iter()
+            .any(|frame| frame["type"] == "response" && frame["id"] == "r1")
+    });
+    assert!(
+        !has_permission_item(&harness.state()),
+        "Bypass shows no card"
+    );
+
+    // Ask chosen in another conversation: leaving Bypass needs no reopen for this.
+    save_mode(&harness, PermissionMode::Ask);
+    harness.send(Command::RefreshPrefs);
+    harness.wait_for("the card", |state| state.pending_permission.is_some());
+    harness.send(Command::Permission { allow: false });
+    harness.wait_sent("the r2 response", |sent| {
+        sent.iter()
+            .any(|frame| frame["type"] == "response" && frame["id"] == "r2")
+    });
+    assert!(harness.sent_of("turn").is_empty());
+    harness.finish();
+}
+
+#[test]
+fn a_permission_request_after_a_bypass_turn_shows_a_card_when_the_standing_mode_asks() {
+    let mut harness = Harness::new();
+    save_mode(&harness, PermissionMode::Bypass);
+    harness.start(
+        &[
+            hello(),
+            open_ok(json!({"permission_mode": "bypass"})),
+            turn_ok_with(json!({"permission_mode": "bypass"})),
+            vec![
+                assistant("first"),
+                turn_finished(3, "completed"),
+                expect(json!({"type": "close_session"})),
+                reply_ok(json!({})),
+            ],
+            open_ok(json!({"permission_mode": "ask"})),
+            vec![
+                permission_request("r1", "npm install left-pad"),
+                expect(json!({"type": "response", "id": "r1", "allow": false})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("hi".into()));
+    finished_with(&harness, "first");
+
+    harness.send(Command::SetPermissionMode(PermissionMode::Ask));
+    let state = harness.wait_for("the card", |state| state.pending_permission.is_some());
+    assert_eq!(state.turn, None);
+    assert_eq!(harness.sent_of("open_session").len(), 2);
+    harness.send(Command::Permission { allow: false });
+    harness.wait_sent("the r1 response", |sent| {
+        sent.iter()
+            .any(|frame| frame["type"] == "response" && frame["id"] == "r1")
+    });
+    harness.finish();
 }
 
 #[test]

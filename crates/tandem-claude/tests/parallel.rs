@@ -593,6 +593,46 @@ fn refresh_prefs_updates_the_shown_prefs() {
 }
 
 #[test]
+fn a_mode_chosen_in_another_conversation_reaches_work_outside_a_turn() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            vec![
+                expect(
+                    json!({"type": "set_standing", "policy": "discuss", "permission_mode": "auto"}),
+                ),
+                reply_ok(json!({})),
+                expect(json!({"type": "refresh_usage"})),
+                reply_ok(json!({})),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    save_prefs_elsewhere(&harness, |prefs| {
+        prefs.permission_mode = PermissionMode::Auto;
+    });
+    harness.send(Command::RefreshPrefs);
+    harness.wait_sent("the set_standing frame", |sent| {
+        sent.iter().any(|frame| frame["type"] == "set_standing")
+    });
+
+    save_prefs_elsewhere(&harness, |prefs| prefs.model = "opus".into());
+    harness.send(Command::RefreshPrefs);
+    // Handled after RefreshPrefs, so every frame RefreshPrefs sent comes before it.
+    harness.send(Command::RefreshUsage);
+    harness.wait_sent("the refresh_usage frame", |sent| {
+        sent.iter().any(|frame| frame["type"] == "refresh_usage")
+    });
+    assert_eq!(
+        sent_types(&harness),
+        ["hello", "open_session", "set_standing", "refresh_usage"],
+        "a change that leaves the rules alone sends nothing"
+    );
+    harness.finish();
+}
+
+#[test]
 fn a_turn_after_bypass_was_chosen_elsewhere_reopens_the_session() {
     let harness = Harness::started(
         &[

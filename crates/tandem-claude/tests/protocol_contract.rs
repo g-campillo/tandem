@@ -86,6 +86,36 @@ fn the_fixture_asks_for_fresh_usage() {
 }
 
 #[test]
+fn the_fixture_sets_the_standing_rules() {
+    let sent = frames("to_helper");
+    assert!(
+        sent.iter().any(|frame| frame["type"] == "set_standing"
+            && frame["policy"].is_string()
+            && frame["permission_mode"].is_string()),
+        "the fixture sends set_standing with a policy and a permission mode"
+    );
+    let open = sent
+        .iter()
+        .find(|frame| frame["type"] == "open_session")
+        .expect("the fixture sends open_session");
+    assert!(
+        open["policy"].is_string(),
+        "open_session has a policy: {open}"
+    );
+    assert!(
+        frames("from_helper").iter().any(|frame| matches!(
+            protocol::decode(&serde_json::to_vec(frame).unwrap()).unwrap(),
+            Incoming::Reply {
+                id: 19,
+                ok: true,
+                ..
+            }
+        )),
+        "the set_standing reply is ok"
+    );
+}
+
+#[test]
 fn a_steer_without_a_running_turn_is_refused_with_no_turn() {
     assert!(
         frames("to_helper")

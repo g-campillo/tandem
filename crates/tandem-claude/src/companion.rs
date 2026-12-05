@@ -96,6 +96,16 @@ pub(crate) fn chat_turn(task: &ChatTask) -> (TurnKind, Policy) {
     }
 }
 
+/// The standing policy of a conversation built by `builder`: the rules for Claude Code's
+/// work outside a turn of Tandem's (background subagents and workflows, turns it starts by
+/// itself), the same as a turn the user starts there.
+pub(crate) fn standing_policy(builder: Builder) -> Policy {
+    match builder {
+        Builder::Claude => Policy::Agent,
+        Builder::Me => Policy::Discuss,
+    }
+}
+
 /// What a Claude session is launched with: Use my Claude Code setup, and Bypass. A session
 /// takes a change to either only when it opens again.
 fn session_launch(prefs: &ChatPrefs) -> (bool, bool) {
@@ -267,6 +277,7 @@ fn run(
                 reading: HashMap::new(),
                 claim: None,
                 opened_with: None,
+                standing: None,
                 next_queued: 1,
             };
             controller.connect();
@@ -437,6 +448,9 @@ pub(crate) struct Controller {
     pub(crate) claim: Option<GateTicket>,
     /// What the open session was launched with (`session_launch`); `None` without a helper.
     opened_with: Option<(bool, bool)>,
+    /// The standing rules the helper has, from `open_session` or `set_standing`: the policy
+    /// and permission mode for Claude Code's work outside a turn. `None` without a helper.
+    standing: Option<(Policy, PermissionMode)>,
     /// The id of the next message queued while Claude works.
     next_queued: u64,
 }
@@ -550,6 +564,7 @@ impl Controller {
             Command::RefreshUsage => self.refresh_usage(),
             Command::RefreshPrefs => {
                 self.refresh_prefs();
+                self.send_standing();
             }
             Command::SetWhileWorking(choice) => self.set_while_working(choice),
             Command::UnqueueMessage(id) => self.unqueue(id),
@@ -678,10 +693,15 @@ impl Controller {
                 model: state.prefs.model.clone(),
                 effort: state.prefs.effort.clone(),
                 permission_mode: state.prefs.permission_mode,
+                policy: standing_policy(task.builder),
                 system_append: prompts::SYSTEM_APPEND.to_owned(),
             };
+            let standing = (open.policy, open.permission_mode);
             match self.request(|id| Outgoing::OpenSession { id, open }, OPEN_TIMEOUT) {
-                Ok(data) => return self.session_opened(data, launched),
+                Ok(data) => {
+                    self.standing = Some(standing);
+                    return self.session_opened(data, launched);
+                }
                 Err(error) if error.code.as_deref() == Some("resume_failed") && !retried => {
                     retried = true;
                     let mut task = task;
@@ -872,6 +892,7 @@ impl Controller {
         self.generation += 1;
         self.hello = None;
         self.opened_with = None;
+        self.standing = None;
         // The next helper numbers its commands from 1 again, so the names asked of this one
         // are forgotten.
         self.naming.clear();
@@ -1400,7 +1421,7 @@ impl Controller {
     // ----- Permissions -----
 
     fn permission_requested(&mut self, ask: PermissionAsk) {
-        if self.turn_mode == PermissionMode::Bypass {
+        if self.mode_in_force() == PermissionMode::Bypass {
             // Bypass shows no card. The helper already allows these itself; this is the last
             // gate before the UI.
             return self.respond(&ask.request, ResponseBody::Permission { allow: true });
@@ -2007,6 +2028,8 @@ impl Controller {
     }
 
     /// Who builds in the active task, from its next message; a running turn keeps its kind.
+    /// Work Claude Code runs outside a turn (background subagents and workflows, turns it
+    /// starts by itself) follows the new choice at once, or from the end of a running turn.
     /// The choice is also saved as the builder that new tasks start with.
     fn set_builder(&mut self, builder: Builder) {
         let state = self.snapshot();
@@ -2014,6 +2037,7 @@ impl Controller {
             let mut task = task.clone();
             task.builder = builder;
             self.save_task(task);
+            self.send_standing();
         }
         let mut prefs = self.fresh_prefs();
         if prefs.last_builder != builder {
@@ -2023,10 +2047,57 @@ impl Controller {
         }
     }
 
+    /// Gives the helper the standing rules for the active task's Who builds and the shown
+    /// permission mode, when they differ from the ones it has. Claude Code takes Bypass only
+    /// in a session launched for it (`session_launch`), so a session that was not keeps its
+    /// standing mode until it reopens before the next turn. The reply is not waited for (an
+    /// unread reply is dropped in `helper`).
+    fn send_standing(&mut self) {
+        let state = self.snapshot();
+        if !matches!(state.connection, Connection::Ready { .. }) {
+            return;
+        }
+        let (Some(task), Some((_, sent_mode))) = (state.task.as_ref(), self.standing) else {
+            return;
+        };
+        let wanted = state.prefs.permission_mode;
+        let launched_bypass = self.opened_with.is_some_and(|(_, bypass)| bypass);
+        let mode = if wanted == PermissionMode::Bypass && !launched_bypass {
+            sent_mode
+        } else {
+            wanted
+        };
+        let standing = (standing_policy(task.builder), mode);
+        if self.standing == Some(standing) {
+            return;
+        }
+        let Some(client) = &self.client else {
+            return;
+        };
+        let (policy, permission_mode) = standing;
+        let _ = client.command(|id| Outgoing::SetStanding {
+            id,
+            policy,
+            permission_mode,
+        });
+        self.standing = Some(standing);
+    }
+
+    /// The permission mode the helper decided a request with: the running turn's, else the
+    /// standing one (Ask before a session has any).
+    fn mode_in_force(&self) -> PermissionMode {
+        if self.snapshot().turn.is_some() {
+            self.turn_mode
+        } else {
+            self.standing.map_or(PermissionMode::Ask, |(_, mode)| mode)
+        }
+    }
+
     /// Saves the permission mode; it rides on the next turn. Claude Code accepts its bypass
     /// mode only in a session launched for it, so crossing into or out of Bypass, compared
     /// with the open session, reopens the session (resumed), which has to wait until Claude
-    /// is idle.
+    /// is idle. Without a reopen, work outside a turn takes the new mode at once
+    /// (`send_standing`).
     fn set_permission_mode(&mut self, mode: PermissionMode) {
         let mut prefs = self.fresh_prefs();
         let reopens = self
@@ -2043,11 +2114,13 @@ impl Controller {
         self.update(|state| state.prefs = prefs);
         if reopens {
             self.reopen_session();
+        } else {
+            self.send_standing();
         }
     }
 
-    /// Claude Code refused `wanted`: the turn runs in Ask, and so do the next ones until the
-    /// user chooses again.
+    /// Claude Code refused `wanted`: the turn runs in Ask, and so do the next ones and the
+    /// work outside a turn until the user chooses again.
     fn permission_mode_fallback(&mut self, wanted: PermissionMode, reason: &str) {
         self.turn_mode = PermissionMode::Ask;
         let mut prefs = self.fresh_prefs();
@@ -2056,6 +2129,7 @@ impl Controller {
             self.save_prefs(&prefs);
             self.update(|state| state.prefs = prefs);
         }
+        self.send_standing();
         self.append_item(ItemKind::Notice {
             text: format!(
                 "{} is not available, so Tandem is using Ask. Claude Code said: {reason}",
@@ -2200,6 +2274,17 @@ mod tests {
             task.builder = builder;
             task.phase = phase;
             assert_eq!(chat_turn(&task), (kind, policy), "{builder:?} {phase:?}");
+        }
+    }
+
+    #[test]
+    fn standing_policy_follows_who_builds() {
+        let cases = [
+            (Builder::Claude, Policy::Agent),
+            (Builder::Me, Policy::Discuss),
+        ];
+        for (builder, policy) in cases {
+            assert_eq!(standing_policy(builder), policy, "{builder:?}");
         }
     }
 }
