@@ -302,6 +302,7 @@ mod tests {
     fn running(label: &str, started_ms: Option<i64>, last_tool: Option<&str>) -> WorkflowAgent {
         WorkflowAgent {
             label: label.into(),
+            agent_type: None,
             started_ms,
             last_tool: last_tool.map(Into::into),
         }
@@ -315,6 +316,7 @@ mod tests {
                 failed: 0,
                 queued: 0,
                 total,
+                phases: Vec::new(),
                 agents,
             }),
             ..job("task_flow", JobKind::Workflow, "Run the plan")

@@ -63,6 +63,7 @@ function scenarioRows(now) {
       type: 'workflow_agent',
       index: 0,
       label: 'plan #1 implement',
+      phaseIndex: 0,
       phaseTitle: 'plan',
       state: 'done',
       queuedAt: now - 90000,
@@ -72,6 +73,7 @@ function scenarioRows(now) {
       type: 'workflow_agent',
       index: 1,
       label: 'plan #1 review',
+      phaseIndex: 0,
       phaseTitle: 'plan',
       state: 'error',
       startedAt: now - 60000,
@@ -80,7 +82,9 @@ function scenarioRows(now) {
       type: 'workflow_agent',
       index: 2,
       label: 'plan #2 implement',
+      phaseIndex: 0,
       phaseTitle: 'plan',
+      agentType: 'implementer',
       state: 'progress',
       startedAt: now - 30000,
       lastToolName: 'Edit',
@@ -89,6 +93,7 @@ function scenarioRows(now) {
       type: 'workflow_agent',
       index: 3,
       label: 'plan #3 implement',
+      phaseIndex: 0,
       phaseTitle: 'plan',
       state: 'start',
       queuedAt: now - 10000,
@@ -110,7 +115,7 @@ function workflowStarted() {
   });
 }
 
-const ZERO = { done: 0, failed: 0, queued: 0, total: 0, agents: [] };
+const ZERO = { done: 0, failed: 0, queued: 0, total: 0, phases: [], agents: [] };
 
 test('the task subtypes are the ones that carry tasks', () => {
   assert.deepEqual(
@@ -233,7 +238,15 @@ test("a workflow's progress rows give its summary", () => {
     failed: 1,
     queued: 1,
     total: 4,
-    agents: [{ label: 'plan #2 implement', started_ms: 70000, last_tool: 'Edit' }],
+    phases: [{ title: 'plan', done: 1, failed: 1, total: 4 }],
+    agents: [
+      {
+        label: 'plan #2 implement',
+        agent_type: 'implementer',
+        started_ms: 70000,
+        last_tool: 'Edit',
+      },
+    ],
   });
   assert.equal(jobs.get('task_wf').last_tool, null);
   assert.equal(jobs.get('task_wf').description, 'Run the plan');
@@ -260,7 +273,7 @@ test('a workflow summary counts skipped agents as done', () => {
   const summary = workflowSummary([
     { type: 'workflow_agent', label: 'a', state: 'start', skipped: true, queuedAt: 1 },
   ]);
-  assert.deepEqual(summary, { done: 1, failed: 0, queued: 0, total: 1, agents: [] });
+  assert.deepEqual(summary, { done: 1, failed: 0, queued: 0, total: 1, phases: [], agents: [] });
 });
 
 test('a workflow agent that was never queued is running', () => {
@@ -270,7 +283,8 @@ test('a workflow agent that was never queued is running', () => {
     failed: 0,
     queued: 0,
     total: 1,
-    agents: [{ label: 'a', started_ms: null, last_tool: null }],
+    phases: [],
+    agents: [{ label: 'a', agent_type: null, started_ms: null, last_tool: null }],
   });
 });
 
@@ -279,7 +293,9 @@ test('a queued workflow agent that has used tokens is running', () => {
     { type: 'workflow_agent', label: 'a', state: 'progress', queuedAt: 5, tokens: 5 },
   ]);
   assert.equal(summary.queued, 0);
-  assert.deepEqual(summary.agents, [{ label: 'a', started_ms: null, last_tool: null }]);
+  assert.deepEqual(summary.agents, [
+    { label: 'a', agent_type: null, started_ms: null, last_tool: null },
+  ]);
 });
 
 test('workflow log and phase rows are not agents', () => {
@@ -293,14 +309,77 @@ test('workflow log and phase rows are not agents', () => {
 
 test('a workflow agent without a label is called Agent', () => {
   const summary = workflowSummary([{ type: 'workflow_agent', state: 'start', startedAt: 7 }]);
-  assert.deepEqual(summary.agents, [{ label: 'Agent', started_ms: 7, last_tool: null }]);
+  assert.deepEqual(summary.agents, [
+    { label: 'Agent', agent_type: null, started_ms: 7, last_tool: null },
+  ]);
 });
 
 test('a workflow agent whose start is not a number has no start time', () => {
   const summary = workflowSummary([
     { type: 'workflow_agent', label: 'a', state: 'start', startedAt: '2026-12-03T10:00:00Z' },
   ]);
-  assert.deepEqual(summary.agents, [{ label: 'a', started_ms: null, last_tool: null }]);
+  assert.deepEqual(summary.agents, [
+    { label: 'a', agent_type: null, started_ms: null, last_tool: null },
+  ]);
+});
+
+test("a workflow's agents are counted by phase, in phase order", () => {
+  const agent = (phaseIndex, state, fields = {}) => ({
+    type: 'workflow_agent',
+    label: 'a',
+    phaseIndex,
+    state,
+    startedAt: 5,
+    ...fields,
+  });
+  const summary = workflowSummary([
+    { type: 'workflow_phase', index: 2, title: 'review' },
+    { type: 'workflow_phase', index: 1, title: 'implement' },
+    agent(2, 'done'),
+    agent(1, 'error'),
+    agent(2, 'start', { startedAt: undefined, queuedAt: 4 }),
+    agent(1, 'progress'),
+    agent(2, 'start', { skipped: true }),
+  ]);
+  assert.deepEqual(summary.phases, [
+    { title: 'implement', done: 0, failed: 1, total: 2 },
+    { title: 'review', done: 2, failed: 0, total: 3 },
+  ]);
+  assert.deepEqual([summary.done, summary.failed, summary.queued, summary.total], [2, 1, 1, 5]);
+});
+
+test("a phase without a phase row takes its agents' phase title, else its number", () => {
+  const summary = workflowSummary([
+    { type: 'workflow_phase', index: 1, title: '' },
+    { type: 'workflow_agent', label: 'a', phaseIndex: 1, phaseTitle: 'build', state: 'done' },
+    { type: 'workflow_agent', label: 'b', phaseIndex: 3, state: 'done' },
+    { type: 'workflow_agent', label: 'c', state: 'done' },
+  ]);
+  assert.deepEqual(
+    summary.phases.map((phase) => phase.title),
+    ['Phase 0', 'build', 'Phase 3'],
+  );
+});
+
+test('a workflow whose agents have no phase numbers has no phases', () => {
+  const summary = workflowSummary([
+    { type: 'workflow_phase', index: 0, title: 'plan' },
+    { type: 'workflow_agent', label: 'a', phaseTitle: 'plan', state: 'done' },
+    { type: 'workflow_agent', label: 'b', phaseIndex: '1', state: 'done' },
+  ]);
+  assert.deepEqual(summary.phases, []);
+  assert.equal(summary.done, 2);
+});
+
+test('a workflow agent whose type is not a string has none', () => {
+  const summary = workflowSummary([
+    { type: 'workflow_agent', label: 'a', state: 'start', agentType: 7 },
+    { type: 'workflow_agent', label: 'b', state: 'start', agentType: '' },
+  ]);
+  assert.deepEqual(
+    summary.agents.map((agent) => agent.agent_type),
+    [null, null],
+  );
 });
 
 test('a workflow without agents is all zeros', () => {

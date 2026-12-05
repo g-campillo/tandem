@@ -214,6 +214,10 @@ pub struct WorkflowProgress {
     pub queued: u32,
     #[serde(default)]
     pub total: u32,
+    /// Its phases with their agents so far, in phase order; empty when Claude Code gives
+    /// its agents no phase numbers.
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub phases: Vec<WorkflowPhase>,
     /// The agents running now.
     #[serde(default, deserialize_with = "lenient_list")]
     pub agents: Vec<WorkflowAgent>,
@@ -223,10 +227,27 @@ pub struct WorkflowProgress {
 pub struct WorkflowAgent {
     #[serde(default)]
     pub label: String,
+    /// Its agent type, such as "implementer".
+    #[serde(default, deserialize_with = "lenient")]
+    pub agent_type: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub started_ms: Option<i64>,
     #[serde(default, deserialize_with = "lenient")]
     pub last_tool: Option<String>,
+}
+
+/// One phase of a workflow and its agents so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct WorkflowPhase {
+    #[serde(default)]
+    pub title: String,
+    /// Done or skipped.
+    #[serde(default)]
+    pub done: u32,
+    #[serde(default)]
+    pub failed: u32,
+    #[serde(default)]
+    pub total: u32,
 }
 
 /// A list field read leniently: anything but a list of the right shape is empty.
@@ -1204,9 +1225,9 @@ mod tests {
     }
 
     #[test]
-    fn a_workflow_job_carries_its_agents() {
+    fn a_workflow_job_carries_its_phases_and_agents() {
         let decoded = jobs(
-            r#"{"v":1,"type":"event","event":"jobs","jobs":[{"id":"t1","kind":"workflow","background":true,"started_ms":1000,"workflow":{"name":"build-execute","done":1,"failed":1,"queued":1,"total":4,"agents":[{"label":"plan #2 implement","started_ms":70000,"last_tool":"Edit"}]}}]}"#,
+            r#"{"v":1,"type":"event","event":"jobs","jobs":[{"id":"t1","kind":"workflow","background":true,"started_ms":1000,"workflow":{"name":"build-execute","done":1,"failed":1,"queued":1,"total":4,"phases":[{"title":"plan","done":1,"failed":1,"total":4}],"agents":[{"label":"plan #2 implement","agent_type":"implementer","started_ms":70000,"last_tool":"Edit"}]}}]}"#,
         );
         assert_eq!(
             decoded[0].workflow,
@@ -1216,8 +1237,15 @@ mod tests {
                 failed: 1,
                 queued: 1,
                 total: 4,
+                phases: vec![WorkflowPhase {
+                    title: "plan".into(),
+                    done: 1,
+                    failed: 1,
+                    total: 4,
+                }],
                 agents: vec![WorkflowAgent {
                     label: "plan #2 implement".into(),
+                    agent_type: Some("implementer".into()),
                     started_ms: Some(70_000),
                     last_tool: Some("Edit".into()),
                 }],
@@ -1225,6 +1253,29 @@ mod tests {
         );
         assert!(decoded[0].background);
         assert_eq!(decoded[0].started_ms, Some(1000));
+    }
+
+    #[test]
+    fn a_workflow_from_an_older_helper_has_no_phases_or_agent_types() {
+        let decoded = jobs(
+            r#"{"v":1,"type":"event","event":"jobs","jobs":[{"id":"t1","kind":"workflow","workflow":{"name":"flow","total":1,"agents":[{"label":"a","started_ms":5}]}}]}"#,
+        );
+        let progress = decoded[0].workflow.as_ref().expect("its progress");
+        assert!(progress.phases.is_empty());
+        assert_eq!(progress.agents[0].label, "a");
+        assert_eq!(progress.agents[0].agent_type, None);
+    }
+
+    #[test]
+    fn damaged_workflow_phases_and_agent_types_are_dropped() {
+        let decoded = jobs(
+            r#"{"v":1,"type":"event","event":"jobs","jobs":[{"id":"t1","kind":"workflow","workflow":{"name":"flow","done":1,"total":2,"phases":"many","agents":[{"label":"a","agent_type":7}]}}]}"#,
+        );
+        let progress = decoded[0].workflow.as_ref().expect("its progress");
+        assert_eq!((progress.done, progress.total), (1, 2));
+        assert!(progress.phases.is_empty());
+        assert_eq!(progress.agents[0].label, "a");
+        assert_eq!(progress.agents[0].agent_type, None);
     }
 
     #[test]

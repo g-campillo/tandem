@@ -1948,12 +1948,15 @@ test('the jobs scenario sends the work Claude Code runs and leaves out its own',
     failed: 0,
     queued: 0,
     total: 0,
+    phases: [],
     agents: [],
   });
-  const { agents, ...counts } = lists[4][0].workflow;
+  const { agents, phases, ...counts } = lists[4][0].workflow;
   assert.deepEqual(counts, { name: 'build-execute', done: 1, failed: 1, queued: 1, total: 4 });
+  assert.deepEqual(phases, [{ title: 'plan', done: 1, failed: 1, total: 4 }]);
   assert.equal(agents.length, 1);
   assert.equal(agents[0].label, 'plan #2 implement');
+  assert.equal(agents[0].agent_type, 'implementer');
   assert.equal(agents[0].last_tool, 'Edit');
   assert.ok(agents[0].started_ms >= before - 30000 && agents[0].started_ms <= after - 30000);
 
@@ -2139,6 +2142,26 @@ test('a workflow that Claude starts from a script stays in the jobs after the tu
       [['plan-b #2 implement', 'Read']],
     ],
   );
+  assert.deepEqual(
+    workflows.map((workflow) => workflow.phases),
+    [
+      [],
+      [
+        { title: 'plan-a', done: 0, failed: 0, total: 1 },
+        { title: 'plan-b', done: 0, failed: 0, total: 2 },
+      ],
+      [
+        { title: 'plan-a', done: 0, failed: 0, total: 1 },
+        { title: 'plan-b', done: 0, failed: 0, total: 2 },
+      ],
+      [
+        { title: 'plan-a', done: 1, failed: 0, total: 1 },
+        { title: 'plan-b', done: 0, failed: 1, total: 2 },
+      ],
+    ],
+  );
+  const types = workflows.flatMap((workflow) => workflow.agents.map((agent) => agent.agent_type));
+  assert.ok(types.length > 0 && types.every((type) => type === 'implementer'));
 });
 
 test('stop_job stops a workflow after the turn and its later progress never comes', async () => {
