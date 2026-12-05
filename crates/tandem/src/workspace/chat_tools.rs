@@ -3,9 +3,9 @@
 //! (a command, a diff, a written file or JSON, coloured by its grammar), its output and the
 //! calls a subagent made under it. A card longer than a few lines scrolls inside itself.
 use super::chat_timeline::{
-    BLOCK_PAD_X, BLOCK_PAD_Y, CodeText, CopyKey, DiffSign, DotState, Gutter, ItemCache, ToolBody,
-    ToolView, block_max_height, code_text, counted, diff_text, nested_gutter, split_runs,
-    todo_mark, tool_view,
+    BLOCK_PAD_X, BLOCK_PAD_Y, CodeText, CopyKey, DiffSign, DotState, Gutter, ItemCache, Merged,
+    ToolBody, ToolView, block_max_height, code_text, counted, diff_text, nested_gutter,
+    repeat_label, split_runs, todo_mark, tool_view,
 };
 use super::chat_view::CopiedSide;
 use super::code_view::syntax_runs;
@@ -339,13 +339,14 @@ impl ConversationView {
     }
 
     /// A tool call on the timeline: its summary line, then its card, its output or error,
-    /// and for a subagent call the calls it made (`nested`, items of `state`) while the user
-    /// has them open.
+    /// and for a subagent call the calls it made (`nested`, runs of items of `state`) while
+    /// the user has them open. `count` same calls in a row show as this one.
     pub(super) fn tool_content(
         &self,
         state: &ChatState,
         item: &ChatItem,
-        nested: &[usize],
+        count: usize,
+        nested: &[Merged],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(tool) = self.prepared_tool(state, item, cx) else {
@@ -354,17 +355,16 @@ impl ConversationView {
         let p = palette(cx.theme().mode);
         let id = item.id;
         let expanded = self.expanded.contains(&id);
-        let legacy = matches!(&item.kind, ItemKind::Activity { detail: None, .. });
         // Search hits and subagent calls open with the summary line; the rest show and
         // scroll in their cards.
         let hits = matches!(tool.view.body, ToolBody::Results(_));
         let disclosure = hits || !nested.is_empty();
         let summary = self.tool_summary(
             &tool,
-            legacy,
+            item,
             disclosure.then_some(expanded),
-            nested.len(),
-            id,
+            nested.iter().map(|run| run.count).sum(),
+            count,
             cx,
         );
         // A subagent's View button sits beside its summary line, never inside the line,
@@ -421,11 +421,12 @@ impl ConversationView {
         column
             .when(expanded && !nested.is_empty(), |d| {
                 d.child(div().v_flex().min_w_0().pt_1().children(
-                    nested.iter().enumerate().filter_map(|(at, index)| {
-                        let child = state.items.get(*index)?;
+                    nested.iter().enumerate().filter_map(|(at, run)| {
+                        let child = state.items.get(run.item)?;
                         Some(self.claude_row(
                             state,
                             child,
+                            run.count,
                             &[],
                             nested_gutter(at, nested.len()),
                             cx,
@@ -438,16 +439,18 @@ impl ConversationView {
 
     /// The line at the top of a tool call. With `disclosure` (whether it is open) a click
     /// on it opens or folds the call's hits or subagent calls; `nested` subagent calls are
-    /// counted after it.
+    /// counted after it, and `repeats` same calls in a row show as `× N`.
     fn tool_summary(
         &self,
         tool: &PreparedTool,
-        legacy: bool,
+        item: &ChatItem,
         disclosure: Option<bool>,
         nested: usize,
-        item_id: i64,
+        repeats: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let legacy = matches!(&item.kind, ItemKind::Activity { detail: None, .. });
+        let item_id = item.id;
         let p = palette(cx.theme().mode);
         let code = &ui_fonts(cx).chat_code;
         let summary = &tool.view.summary;
@@ -522,6 +525,13 @@ impl ConversationView {
                     div()
                         .text_color(p.secondary_foreground)
                         .child(counted(nested, "tool call")),
+                )
+            })
+            .when(repeats > 1, |d| {
+                d.child(
+                    div()
+                        .text_color(p.secondary_foreground)
+                        .child(repeat_label(repeats)),
                 )
             })
             .when_some(disclosure, |d, open| {

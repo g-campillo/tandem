@@ -6,7 +6,7 @@ use super::chat_layout::{
 };
 use super::chat_logic::{ChatTab, check_title, finding_label, task_menu_label, task_menu_name};
 use super::chat_timeline::{
-    BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Row, block_max_height, dot_state,
+    BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Merged, Row, block_max_height, dot_state,
     fence_label, in_running_turn, timeline,
 };
 use super::chat_tools::{SPARK, claude_header, marked_row, spark, timeline_row};
@@ -651,9 +651,10 @@ impl ConversationView {
                     Row::You(index) => self.you_row(&state.items[index], cx),
                     Row::Claude {
                         item,
+                        count,
                         nested,
                         gutter,
-                    } => self.claude_row(state, &state.items[item], &nested, gutter, cx),
+                    } => self.claude_row(state, &state.items[item], count, &nested, gutter, cx),
                     Row::Streaming(gutter) => self.streaming_row(state, gutter, cx),
                     Row::Working(gutter) => self.working_row(working.as_ref(), gutter, cx),
                 })
@@ -750,13 +751,15 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// One of Claude's items on the timeline, with its dot; a subagent call holds the calls
-    /// it made (`nested`, items of `state`).
+    /// One of Claude's items on the timeline, with its dot. `count` same tool calls in a
+    /// row show as this one; a subagent call holds the calls it made (`nested`, runs of
+    /// items of `state`).
     pub(super) fn claude_row(
         &self,
         state: &ChatState,
         item: &ChatItem,
-        nested: &[usize],
+        count: usize,
+        nested: &[Merged],
         gutter: Gutter,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -785,7 +788,7 @@ impl ConversationView {
                 12.,
             ),
             ItemKind::Activity { .. } => (
-                self.tool_content(state, item, nested, cx),
+                self.tool_content(state, item, count, nested, cx),
                 self.dot_top(0., cx),
                 8.,
             ),

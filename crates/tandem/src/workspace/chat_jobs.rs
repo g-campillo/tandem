@@ -2,7 +2,7 @@
 //! workflows with their progress, subagents and background shells with the output of the
 //! one selected; and the read-only view of a subagent, which shows in place of the
 //! transcript and the composer.
-use super::chat_timeline::{DotState, nested_gutter, plain_output};
+use super::chat_timeline::{DotState, merge_calls, nested_gutter, plain_output};
 use super::chat_tools::{SPARK, marked_row, spark, timeline_row};
 use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
@@ -537,7 +537,14 @@ impl ConversationView {
                         .into_any_element(),
                 ),
                 SubagentRow::Tool { item, nested } => match state.items.get(item) {
-                    Some(item) => self.claude_row(state, item, &nested, gutter, cx),
+                    Some(item) => self.claude_row(
+                        state,
+                        item,
+                        1,
+                        &merge_calls(&state.items, &nested),
+                        gutter,
+                        cx,
+                    ),
                     None => continue,
                 },
                 SubagentRow::Result(text) => text_row(

@@ -1,9 +1,9 @@
 //! The chat timeline's pure decisions: which side each item sits on, where Claude's
-//! header and the connector lines go, which tool calls nest under a subagent call, each
-//! row's status dot, what each tool call shows (its summary line, diff, output and
-//! search results), how tall a code block gets before it scrolls, which Copy button shows
-//! that it copied, and which worked-out calls are kept for drawing. Kept free of GPUI so
-//! they are tested directly.
+//! header and the connector lines go, which tool calls nest under a subagent call, which
+//! runs of the same tool call show as one row, each row's status dot, what each tool call
+//! shows (its summary line, diff, output and search results), how tall a code block gets
+//! before it scrolls, which Copy button shows that it copied, and which worked-out calls
+//! are kept for drawing. Kept free of GPUI so they are tested directly.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -164,10 +164,13 @@ pub struct Gutter {
 pub enum Row {
     /// A message from the user, on the right.
     You(usize),
-    /// One of Claude's items on the left timeline, with the subagent calls made under it.
+    /// One of Claude's items on the left timeline. A run of `count` same tool calls in a
+    /// row (`same_call`) shows as its first call `item`; a subagent call holds the calls
+    /// made under it, runs merged too.
     Claude {
         item: usize,
-        nested: Vec<usize>,
+        count: usize,
+        nested: Vec<Merged>,
         gutter: Gutter,
     },
     /// Claude's reply as it arrives.
@@ -179,19 +182,21 @@ pub enum Row {
 /// The transcript's rows for `items`, followed by the streaming reply and the working
 /// row when they show. Tool calls a subagent made (`parent` set) sit under the call that
 /// started the subagent, and calls of a subagent started by another subagent under the
-/// outermost one; a call whose subagent is not in the chat keeps a row of its own.
+/// outermost one; a call whose subagent is not in the chat keeps a row of its own. A run
+/// of the same tool call in a row, at the top level or under one subagent call, is one row
+/// (`same_call`).
 pub fn timeline(items: &[ChatItem], streaming: bool, working: bool) -> Vec<Row> {
     // The top-level row each tool use id belongs to.
     let mut owner = std::collections::HashMap::<&str, usize>::new();
-    // (item, nested items) of each top-level row, and `None` for each tail row.
-    let mut rows: Vec<Option<(usize, Vec<usize>)>> = Vec::new();
+    // (item, nested items) of each top-level row.
+    let mut rows: Vec<(usize, Vec<usize>)> = Vec::new();
     for (index, item) in items.iter().enumerate() {
         if let ItemKind::Activity { id, parent, .. } = &item.kind {
             let parent_row = parent
                 .as_deref()
                 .and_then(|parent| owner.get(parent).copied());
             if let Some(row) = parent_row {
-                if let Some(Some((_, nested))) = rows.get_mut(row) {
+                if let Some((_, nested)) = rows.get_mut(row) {
                     nested.push(index);
                 }
                 if let Some(id) = id {
@@ -203,14 +208,35 @@ pub fn timeline(items: &[ChatItem], streaming: bool, working: bool) -> Vec<Row> 
                 owner.insert(id, rows.len());
             }
         }
-        rows.push(Some((index, Vec::new())));
+        rows.push((index, Vec::new()));
     }
-    let you = |row: &Option<(usize, Vec<usize>)>| matches!(row, Some((index, _)) if matches!(items[*index].kind, ItemKind::User { .. }));
+    // Each run of the same call in a row becomes one row: at the top level here, and
+    // under each subagent call through `merge_calls`. A row with nested calls never
+    // merges. `None` stands for each tail row.
+    let mut runs: Vec<Option<(Merged, Vec<Merged>)>> = Vec::with_capacity(rows.len() + 2);
+    for (index, nested) in rows {
+        if nested.is_empty()
+            && let Some(Some((run, run_nested))) = runs.last_mut()
+            && run_nested.is_empty()
+            && same_call(&items[run.item].kind, &items[index].kind)
+        {
+            run.count += 1;
+            continue;
+        }
+        runs.push(Some((
+            Merged {
+                item: index,
+                count: 1,
+            },
+            merge_calls(items, &nested),
+        )));
+    }
+    let you = |row: &Option<(Merged, Vec<Merged>)>| matches!(row, Some((run, _)) if matches!(items[run.item].kind, ItemKind::User { .. }));
     let tail = usize::from(streaming) + usize::from(working);
-    rows.extend(std::iter::repeat_n(None, tail));
-    let claude_at = |at: Option<usize>| at.and_then(|at| rows.get(at)).is_some_and(|row| !you(row));
-    let mut shown = Vec::with_capacity(rows.len());
-    for (at, row) in rows.iter().enumerate() {
+    runs.extend(std::iter::repeat_n(None, tail));
+    let claude_at = |at: Option<usize>| at.and_then(|at| runs.get(at)).is_some_and(|row| !you(row));
+    let mut shown = Vec::with_capacity(runs.len());
+    for (at, row) in runs.iter().enumerate() {
         let line_above = claude_at(at.checked_sub(1));
         let gutter = Gutter {
             header: !line_above,
@@ -218,13 +244,14 @@ pub fn timeline(items: &[ChatItem], streaming: bool, working: bool) -> Vec<Row> 
             line_below: claude_at(Some(at + 1)),
         };
         shown.push(match row {
-            Some((index, _)) if you(row) => Row::You(*index),
-            Some((index, nested)) => Row::Claude {
-                item: *index,
+            Some((run, _)) if you(row) => Row::You(run.item),
+            Some((run, nested)) => Row::Claude {
+                item: run.item,
+                count: run.count,
                 nested: nested.clone(),
                 gutter,
             },
-            None if streaming && at + tail == rows.len() => Row::Streaming(gutter),
+            None if streaming && at + tail == runs.len() => Row::Streaming(gutter),
             None => Row::Working(gutter),
         });
     }
@@ -239,6 +266,86 @@ pub fn nested_gutter(index: usize, count: usize) -> Gutter {
         line_above: index > 0,
         line_below: index + 1 < count,
     }
+}
+
+/// A run of the same tool call in a row, shown as one row: the first call's index in the
+/// items and how many calls the run holds (1 for a call alone).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Merged {
+    pub item: usize,
+    pub count: usize,
+}
+
+/// Whether `a` and `b` are the same tool call: the same tool and label, made by the same
+/// caller, with the same input and the same result (its output and its error and
+/// truncated flags). Their ids are not compared. A call without a result yet, a call saved
+/// before calls had details and a subagent call never match, so they always keep a row.
+pub fn same_call(a: &ItemKind, b: &ItemKind) -> bool {
+    match (a, b) {
+        (
+            ItemKind::Activity {
+                kind,
+                label,
+                tool,
+                parent,
+                detail: Some(detail),
+                result: Some(result),
+                ..
+            },
+            ItemKind::Activity {
+                kind: other_kind,
+                label: other_label,
+                tool: other_tool,
+                parent: other_parent,
+                detail: Some(other_detail),
+                result: Some(other_result),
+                ..
+            },
+        ) => {
+            !matches!(detail, ToolDetail::Agent { .. })
+                && kind == other_kind
+                && label == other_label
+                && tool == other_tool
+                && parent == other_parent
+                && detail == other_detail
+                && result == other_result
+        }
+        _ => false,
+    }
+}
+
+/// The items at `indexes`, in order, with each run of the same call in a row
+/// (`same_call`) made one.
+pub fn merge_calls(items: &[ChatItem], indexes: &[usize]) -> Vec<Merged> {
+    let mut merged: Vec<Merged> = Vec::with_capacity(indexes.len());
+    for &index in indexes {
+        if let Some(run) = merged.last_mut()
+            && let (Some(first), Some(next)) = (items.get(run.item), items.get(index))
+            && same_call(&first.kind, &next.kind)
+        {
+            run.count += 1;
+            continue;
+        }
+        merged.push(Merged {
+            item: index,
+            count: 1,
+        });
+    }
+    merged
+}
+
+/// The mark after the line of a row that stands for `count` calls: "× 2", "× 1,000",
+/// "× 50,000".
+pub fn repeat_label(count: usize) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("× {grouped}")
 }
 
 /// The most lines of code or output a block in the chat shows at once; a longer one

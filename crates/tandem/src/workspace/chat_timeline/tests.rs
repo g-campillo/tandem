@@ -63,6 +63,14 @@ fn agent(description: &str) -> Option<ToolDetail> {
     })
 }
 
+fn bash(command: &str) -> Option<ToolDetail> {
+    Some(ToolDetail::Bash {
+        command: command.into(),
+        description: None,
+        truncated: false,
+    })
+}
+
 #[test]
 fn an_item_is_in_the_running_turn_when_made_after_it_started() {
     let made = item(5, reply("hi"));
@@ -140,9 +148,15 @@ fn gutter(header: bool, line_above: bool, line_below: bool) -> Gutter {
 fn claude(item: usize, gutter: Gutter) -> Row {
     Row::Claude {
         item,
+        count: 1,
         nested: Vec::new(),
         gutter,
     }
+}
+
+/// A call alone, merged with no other.
+fn once(item: usize) -> Merged {
+    Merged { item, count: 1 }
 }
 
 #[test]
@@ -221,7 +235,8 @@ fn subagent_calls_nest_under_their_agent_call() {
             Row::You(0),
             Row::Claude {
                 item: 1,
-                nested: vec![2, 4],
+                count: 1,
+                nested: vec![once(2), once(4)],
                 gutter: gutter(true, false, true),
             },
             claude(3, gutter(false, true, true)),
@@ -241,10 +256,190 @@ fn calls_of_a_nested_agent_nest_under_the_outer_agent() {
         timeline(&items, false, false),
         [Row::Claude {
             item: 0,
-            nested: vec![1, 2],
+            count: 1,
+            nested: vec![once(1), once(2)],
             gutter: gutter(true, false, false),
         }]
     );
+}
+
+#[test]
+fn the_same_call_in_a_row_is_one_row_with_its_count() {
+    let mut items = vec![item(1, user("Wait"))];
+    for n in 1..=3 {
+        items.push(item(
+            n + 1,
+            call(&format!("t{n}"), None, bash("sleep 55"), failed("Blocked")),
+        ));
+    }
+    items.push(item(5, call("t4", None, bash("echo hi"), ok("hi"))));
+    items.push(item(
+        6,
+        call("t5", None, bash("sleep 55"), failed("Blocked")),
+    ));
+    assert_eq!(
+        timeline(&items, false, false),
+        [
+            Row::You(0),
+            Row::Claude {
+                item: 1,
+                count: 3,
+                nested: vec![],
+                gutter: gutter(true, false, true),
+            },
+            claude(4, gutter(false, true, true)),
+            claude(5, gutter(false, true, false)),
+        ]
+    );
+}
+
+#[test]
+fn calls_that_differ_or_have_not_returned_keep_their_rows() {
+    let sleep = |id: &str| call(id, None, bash("sleep 55"), failed("Blocked"));
+    // The same tool, input and result, with other ids.
+    assert!(same_call(&sleep("t1"), &sleep("t2")));
+    // Another command.
+    assert!(!same_call(
+        &sleep("t1"),
+        &call("t2", None, bash("sleep 56"), failed("Blocked"))
+    ));
+    // Another output.
+    assert!(!same_call(
+        &sleep("t1"),
+        &call("t2", None, bash("sleep 55"), failed("Blocked again"))
+    ));
+    // The same output, but one is an error.
+    assert!(!same_call(
+        &sleep("t1"),
+        &call("t2", None, bash("sleep 55"), ok("Blocked"))
+    ));
+    // Made by another caller.
+    assert!(!same_call(
+        &sleep("t1"),
+        &call("t2", Some("a1"), bash("sleep 55"), failed("Blocked"))
+    ));
+    // Neither has returned.
+    assert!(!same_call(
+        &call("t1", None, bash("sleep 55"), None),
+        &call("t2", None, bash("sleep 55"), None)
+    ));
+    // Saved before calls had details.
+    assert!(!same_call(
+        &call("t1", None, None, failed("Blocked")),
+        &call("t2", None, None, failed("Blocked"))
+    ));
+    // Subagent calls.
+    assert!(!same_call(
+        &call("a1", None, agent("Look"), ok("done")),
+        &call("a2", None, agent("Look"), ok("done"))
+    ));
+    // Text between two same calls keeps them apart.
+    let items = [
+        item(1, sleep("t1")),
+        item(2, reply("Again.")),
+        item(3, sleep("t2")),
+    ];
+    assert_eq!(
+        timeline(&items, false, false),
+        [
+            claude(0, gutter(true, false, true)),
+            claude(1, gutter(false, true, true)),
+            claude(2, gutter(false, true, false)),
+        ]
+    );
+}
+
+/// A subagent call, then three same calls under it and one other.
+fn subagent_with_same_calls() -> Vec<ChatItem> {
+    let mut items = vec![item(1, call("a1", None, agent("Look"), None))];
+    for n in 1..=3 {
+        items.push(item(
+            n + 1,
+            call(&format!("g{n}"), Some("a1"), bash("grep x"), ok("")),
+        ));
+    }
+    items.push(item(5, call("r1", Some("a1"), bash("cat y"), ok("y"))));
+    items
+}
+
+#[test]
+fn same_calls_under_a_subagent_merge_under_its_line() {
+    let items = subagent_with_same_calls();
+    assert_eq!(
+        timeline(&items, false, false),
+        [Row::Claude {
+            item: 0,
+            count: 1,
+            nested: vec![Merged { item: 1, count: 3 }, once(4)],
+            gutter: gutter(true, false, false),
+        }]
+    );
+}
+
+#[test]
+fn merge_calls_counts_each_run() {
+    let items = subagent_with_same_calls();
+    assert_eq!(
+        merge_calls(&items, &[1, 2, 3, 4]),
+        [Merged { item: 1, count: 3 }, once(4)]
+    );
+    // Runs follow the order given.
+    assert_eq!(merge_calls(&items, &[2, 4, 3]), [once(2), once(4), once(3)]);
+    assert!(merge_calls(&items, &[]).is_empty());
+    // An index past the items never merges.
+    assert_eq!(merge_calls(&items, &[0, 99]), [once(0), once(99)]);
+}
+
+#[test]
+fn repeat_labels_group_digits_by_thousands() {
+    assert_eq!(repeat_label(2), "× 2");
+    assert_eq!(repeat_label(999), "× 999");
+    assert_eq!(repeat_label(1000), "× 1,000");
+    assert_eq!(repeat_label(50_000), "× 50,000");
+    assert_eq!(repeat_label(1_234_567), "× 1,234,567");
+}
+
+#[test]
+fn a_runaway_loop_of_fifty_thousand_calls_builds_into_a_few_rows() {
+    let mut items = vec![item(0, user("Wait for the build"))];
+    for n in 1..=50_000 {
+        items.push(item(
+            n,
+            call(
+                &format!("w{n}"),
+                None,
+                bash("sleep 55; test -s out"),
+                failed("Blocked: sleep 55 followed by test -s"),
+            ),
+        ));
+    }
+    for n in 50_001..=55_000 {
+        items.push(item(
+            n,
+            call(
+                &format!("e{n}"),
+                None,
+                bash(&format!("echo step {n}")),
+                ok(&format!("step {n}")),
+            ),
+        ));
+    }
+    let started = std::time::Instant::now();
+    let rows = timeline(&items, false, true);
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(5),
+        "55,000 items took {took:?} to build"
+    );
+    assert_eq!(rows.len(), 1 + 1 + 5_000 + 1);
+    assert!(matches!(
+        rows[1],
+        Row::Claude {
+            item: 1,
+            count: 50_000,
+            ..
+        }
+    ));
 }
 
 #[test]
