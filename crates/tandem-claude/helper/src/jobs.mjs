@@ -95,7 +95,11 @@ export function createJobTracker({ now = Date.now } = {}) {
       description: text(message.description) ?? '',
       tool_use_id: text(message.tool_use_id),
       agent_type: text(message.subagent_type),
-      background: message.is_backgrounded === true,
+      // Claude Code's own rule: a task runs in the background unless it says it does not.
+      // An Agent or Bash call's task starts with is_backgrounded false; a workflow's task,
+      // and a monitor's or an MCP server's, has no such field and is background work from
+      // the start, so it outlives the turn.
+      background: message.is_backgrounded !== false,
       started_ms: now(),
       last_tool: null,
       summary: null,
@@ -141,7 +145,11 @@ export function createJobTracker({ now = Date.now } = {}) {
     return true;
   }
 
-  /** The live background tasks: the others are gone; a foreground job named here went to the background. */
+  /**
+   * The live background tasks: the others are gone; a foreground job named here went to
+   * the background. Claude Code sends it before the task_started of a task it adds, so a
+   * task named here that is not known yet is left to its task_started.
+   */
   function backgroundChanged(message) {
     if (!Array.isArray(message.tasks)) {
       return false;

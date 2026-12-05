@@ -16,6 +16,7 @@ function started(fields = {}) {
     description: 'Find callers',
     subagent_type: 'explorer',
     task_type: 'local_agent',
+    is_backgrounded: false,
     prompt: 'Find the callers of parse.',
     ...fields,
   };
@@ -99,12 +100,13 @@ function scenarioRows(now) {
 function workflowStarted() {
   return started({
     task_id: 'task_wf',
-    tool_use_id: undefined,
+    tool_use_id: 'toolu_cc_wf',
     subagent_type: undefined,
     task_type: 'local_workflow',
     workflow_name: 'build-execute',
     description: 'Run the plan',
-    is_backgrounded: true,
+    // A workflow's task_started has no is_backgrounded.
+    is_backgrounded: undefined,
   });
 }
 
@@ -215,7 +217,7 @@ test("a workflow's progress rows give its summary", () => {
   const job = jobs.get('task_wf');
   assert.equal(job.kind, 'workflow');
   assert.equal(job.background, true);
-  assert.equal(job.tool_use_id, null);
+  assert.equal(job.tool_use_id, 'toolu_cc_wf');
   assert.equal(job.agent_type, null);
   assert.deepEqual(job.workflow, { name: 'build-execute', ...ZERO });
   const message = progress({
@@ -400,6 +402,67 @@ test('list returns copies: changing one does not change the tracker', () => {
   assert.deepEqual(ids(jobs), ['task_wf']);
   assert.equal(jobs.list()[0].description, 'Run the plan');
   assert.deepEqual(jobs.list()[0].workflow.agents, []);
+});
+
+test('a task runs in the background unless it says is_backgrounded false', () => {
+  // (is_backgrounded in task_started, background)
+  const cases = [
+    [false, false],
+    [true, true],
+    [undefined, true],
+    [null, true],
+    ['yes', true],
+  ];
+  for (const [flag, background] of cases) {
+    const jobs = tracker();
+    jobs.handle(started({ is_backgrounded: flag }));
+    assert.equal(jobs.get('task_a').background, background, String(flag));
+  }
+});
+
+test('a workflow started from a script stays after the turn until it ends', () => {
+  const jobs = tracker();
+  const live = backgroundChanged([
+    { task_id: 'task_wf', task_type: 'local_workflow', description: 'Run the plan' },
+  ]);
+  const rows = (state, fields = {}) => [
+    {
+      type: 'workflow_agent',
+      index: 1,
+      label: 'probe one',
+      phaseIndex: 1,
+      phaseTitle: 'probe',
+      state,
+      queuedAt: 10,
+      startedAt: 20,
+      ...fields,
+    },
+  ];
+  // Claude Code names the workflow before its task_started.
+  jobs.handle(live);
+  assert.deepEqual(ids(jobs), []);
+  assert.equal(jobs.handle(workflowStarted()), true);
+  assert.equal(jobs.get('task_wf').background, true);
+  assert.equal(jobs.handle(progress({ task_id: 'task_wf', workflow_progress: rows('start') })), true);
+  assert.equal(jobs.endTurn(), false);
+  assert.deepEqual(ids(jobs), ['task_wf']);
+  const done = progress({ task_id: 'task_wf', workflow_progress: rows('done', { tokens: 50 }) });
+  assert.equal(jobs.handle(done), true);
+  assert.equal(jobs.get('task_wf').workflow.done, 1);
+  jobs.handle(live);
+  assert.deepEqual(ids(jobs), ['task_wf']);
+  assert.equal(jobs.handle(updated({ status: 'completed', end_time: 30 }, 'task_wf')), true);
+  assert.deepEqual(ids(jobs), []);
+  assert.equal(jobs.handle(notification('task_wf')), false);
+  jobs.handle(backgroundChanged([]));
+  assert.deepEqual(ids(jobs), []);
+});
+
+test('a workflow that background_tasks_changed leaves out is gone', () => {
+  const jobs = tracker();
+  jobs.handle(workflowStarted());
+  assert.equal(jobs.handle(backgroundChanged([])), true);
+  assert.deepEqual(ids(jobs), []);
 });
 
 test('get answers null for an unknown job', () => {

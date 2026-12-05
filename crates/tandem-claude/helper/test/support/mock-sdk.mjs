@@ -371,9 +371,10 @@ function taskStarted(fields) {
 
 /**
  * Claude Code's task messages: a subagent with its own text and a tool call, a workflow, a
- * background shell, two background subagents, and tasks Tandem leaves out. The workflow, the
- * shell and `task_bg` still run when the turn ends; they go into `liveJobs` as they start,
- * so `stopTask` can stop them.
+ * background shell, two background subagents, and tasks Tandem leaves out. The workflow comes
+ * as Claude Code 2.1.334 sends one: named in background_tasks_changed first, and without
+ * is_backgrounded. The workflow, the shell and `task_bg` still run when the turn ends; they
+ * go into `liveJobs` as they start, so `stopTask` can stop them.
  */
 function* jobsScenario(cwd, liveJobs) {
   const now = Date.now();
@@ -389,6 +390,7 @@ function* jobsScenario(cwd, liveJobs) {
     description: 'Find callers',
     subagent_type: 'explorer',
     task_type: 'local_agent',
+    is_backgrounded: false,
     prompt: 'Find the callers of parse.',
   });
   yield {
@@ -437,12 +439,18 @@ function* jobsScenario(cwd, liveJobs) {
   };
   yield toolResults(null, [['toolu_j', 'parse is called once, in src/main.rs.']]);
   liveJobs.add('task_wf');
+  // Claude Code names a new background task before its task_started, which has no
+  // is_backgrounded for a workflow.
+  yield {
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [{ task_id: 'task_wf', task_type: 'local_workflow', description: 'Run the plan' }],
+  };
   yield taskStarted({
     task_id: 'task_wf',
     task_type: 'local_workflow',
     workflow_name: 'build-execute',
     description: 'Run the plan',
-    is_backgrounded: true,
   });
   yield {
     type: 'system',
@@ -602,6 +610,154 @@ function* endedTwiceScenario() {
   yield SUCCESS;
 }
 
+/** Resolves after `ms` milliseconds (at once for 0 or a value that is not a number). */
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** The phases of the `workflow` scenario, as Claude Code's workflow_phase rows. */
+const FLOW_PHASES = [
+  { type: 'workflow_phase', index: 1, title: 'plan-a' },
+  { type: 'workflow_phase', index: 2, title: 'plan-b' },
+];
+
+/** A workflow_agent row as Claude Code 2.1.334 sends it; `phase` is 1 (plan-a) or 2 (plan-b). */
+function flowAgent(index, phase, label, state, fields = {}) {
+  return {
+    type: 'workflow_agent',
+    index,
+    label,
+    phaseIndex: phase,
+    phaseTitle: phase === 1 ? 'plan-a' : 'plan-b',
+    agentType: 'implementer',
+    model: 'claude-opus-5-5',
+    state,
+    attempt: 1,
+    ...fields,
+  };
+}
+
+/**
+ * A workflow that Claude starts from a Code Mode script, as Claude Code 2.1.334 sends it:
+ * the inner Workflow call, background_tasks_changed before task_started, task_started
+ * without is_backgrounded, one progress in the turn, and the rest after the turn's result:
+ * a throttled update without rows, two updates with rows, then its end. `stepMs`
+ * (MOCK_STEP_MS) spaces the steps after the turn. A step that finds the workflow stopped
+ * (by `stopTask`) ends the scenario.
+ */
+async function* workflowScenario(liveJobs, stepMs) {
+  const now = Date.now();
+  const progress = (agents) => ({
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: 'task_flow',
+    tool_use_id: 'toolu_cc_wf',
+    description: 'Run the plans',
+    usage: { total_tokens: 0, tool_uses: 0, duration_ms: 0 },
+    workflow_progress: [...FLOW_PHASES, ...agents],
+  });
+  yield REQUESTING;
+  yield toolUse('toolu_cc_wf', 'Workflow', { scriptPath: '/tmp/dev-kit/execute.js' });
+  liveJobs.add('task_flow');
+  yield {
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [{ task_id: 'task_flow', task_type: 'local_workflow', description: 'Run the plans' }],
+  };
+  yield taskStarted({
+    task_id: 'task_flow',
+    tool_use_id: 'toolu_cc_wf',
+    task_type: 'local_workflow',
+    workflow_name: 'build-execute',
+    description: 'Run the plans',
+    prompt: 'Run the plans',
+  });
+  yield toolResults(null, [['toolu_cc_wf', 'Workflow launched in background. Task ID: task_flow']]);
+  yield progress([
+    flowAgent(1, 1, 'plan-a #1 implement', 'start', { queuedAt: now, startedAt: now }),
+    flowAgent(2, 2, 'plan-b #1 implement', 'start', { queuedAt: now, startedAt: now }),
+    flowAgent(3, 2, 'plan-b #2 implement', 'start', { queuedAt: now }),
+  ]);
+  yield assistantText('The workflow runs in the background.');
+  yield SUCCESS;
+  const steps = [
+    [
+      {
+        type: 'system',
+        subtype: 'task_progress',
+        task_id: 'task_flow',
+        tool_use_id: 'toolu_cc_wf',
+        description: 'plan-a: plan-a #1 implement',
+        last_tool_name: 'plan-a #1 implement',
+        usage: { total_tokens: 0, tool_uses: 0, duration_ms: 0 },
+        workflow_agent_tool_calls: [{ index: 1, toolName: 'Edit' }],
+      },
+    ],
+    [
+      progress([
+        flowAgent(1, 1, 'plan-a #1 implement', 'progress', {
+          queuedAt: now,
+          startedAt: now,
+          lastToolName: 'Edit',
+        }),
+        flowAgent(2, 2, 'plan-b #1 implement', 'progress', {
+          queuedAt: now,
+          startedAt: now,
+          lastToolName: 'Bash',
+        }),
+        flowAgent(3, 2, 'plan-b #2 implement', 'start', { queuedAt: now }),
+      ]),
+    ],
+    [
+      progress([
+        flowAgent(1, 1, 'plan-a #1 implement', 'done', {
+          queuedAt: now,
+          startedAt: now,
+          tokens: 1200,
+        }),
+        flowAgent(2, 2, 'plan-b #1 implement', 'error', {
+          queuedAt: now,
+          startedAt: now,
+          tokens: 300,
+        }),
+        flowAgent(3, 2, 'plan-b #2 implement', 'progress', {
+          queuedAt: now,
+          startedAt: now,
+          lastToolName: 'Read',
+        }),
+      ]),
+    ],
+    [
+      {
+        type: 'system',
+        subtype: 'task_updated',
+        task_id: 'task_flow',
+        patch: { status: 'completed', end_time: Date.now() },
+      },
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'task_flow',
+        tool_use_id: 'toolu_cc_wf',
+        status: 'completed',
+        output_file: '',
+        summary: 'Dynamic workflow "build-execute" completed',
+      },
+      { type: 'system', subtype: 'background_tasks_changed', tasks: [] },
+    ],
+  ];
+  for (const [at, step] of steps.entries()) {
+    await pause(stepMs);
+    if (!liveJobs.has('task_flow')) {
+      return;
+    }
+    if (at === steps.length - 1) {
+      liveJobs.delete('task_flow');
+    }
+    yield* step;
+  }
+}
+
 export function query({ prompt, options }) {
   const record = { options, calls: [], prompts: [], cancelled: [], closed: false };
   queries.push(record);
@@ -624,7 +780,7 @@ export function query({ prompt, options }) {
   let cancelQueued = false;
   /** The `live` mode's default replies so far, which number their message ids. */
   let liveReplies = 0;
-  /** The jobs scenario's tasks that still run, which `stopTask` can stop. */
+  /** The jobs and workflow scenarios' tasks that still run, which `stopTask` can stop. */
   const liveJobs = new Set();
   /**
    * Task notifications from stopTask, which the session reads before the scenario's next
@@ -701,6 +857,9 @@ export function query({ prompt, options }) {
           break;
         case 'ended twice':
           yield* endedTwiceScenario();
+          break;
+        case 'workflow':
+          yield* workflowScenario(liveJobs, Number(options.env?.MOCK_STEP_MS ?? 0));
           break;
         case 'cut_off':
           // A real response stopped by the output limit: it has an error and real usage.

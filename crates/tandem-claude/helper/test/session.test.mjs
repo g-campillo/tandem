@@ -2087,6 +2087,80 @@ test('read_job_output needs a session, a job id and a Claude Code that can read 
   }
 });
 
+/** The `jobs` events from frame `from` on until one with no jobs, after the turn `workflow`. */
+async function runWorkflow(h) {
+  const from = h.frames.length;
+  const id = h.turn('workflow');
+  await h.waitFor((frame) => isEvent('jobs')(frame) && frame.jobs.length === 0, from);
+  return { from, id, sent: eventsNamed(h, 'jobs', from) };
+}
+
+test('a workflow that Claude starts from a script stays in the jobs after the turn until it ends', async () => {
+  const h = start();
+  await h.open();
+  const { from, id, sent } = await runWorkflow(h);
+  assert.deepEqual(
+    sent.map((frame) => frame.jobs.map((job) => job.id)),
+    [['task_flow'], ['task_flow'], ['task_flow'], ['task_flow'], []],
+  );
+  const finished = h.frames.findIndex(
+    (frame, at) => at >= from && isEvent('turn_finished', { turn: id })(frame),
+  );
+  assert.ok(h.frames.indexOf(sent[1]) < finished, 'two lists come in the turn');
+  assert.ok(finished < h.frames.indexOf(sent[2]), 'the others come after it');
+  const [flow] = sent[0].jobs;
+  assert.equal(flow.kind, 'workflow');
+  assert.equal(flow.background, true);
+  assert.equal(flow.tool_use_id, 'toolu_cc_wf');
+  assert.equal(flow.description, 'Run the plans');
+  assert.equal(flow.workflow.name, 'build-execute');
+  const workflows = sent.slice(0, 4).map((frame) => frame.jobs[0].workflow);
+  assert.deepEqual(
+    workflows.map(({ done, failed, queued, total }) => ({ done, failed, queued, total })),
+    [
+      { done: 0, failed: 0, queued: 0, total: 0 },
+      { done: 0, failed: 0, queued: 1, total: 3 },
+      { done: 0, failed: 0, queued: 1, total: 3 },
+      { done: 1, failed: 1, queued: 0, total: 3 },
+    ],
+  );
+  assert.deepEqual(
+    workflows.map((workflow) => workflow.agents.map((agent) => [agent.label, agent.last_tool])),
+    [
+      [],
+      [
+        ['plan-a #1 implement', null],
+        ['plan-b #1 implement', null],
+      ],
+      [
+        ['plan-a #1 implement', 'Edit'],
+        ['plan-b #1 implement', 'Bash'],
+      ],
+      [['plan-b #2 implement', 'Read']],
+    ],
+  );
+});
+
+test('stop_job stops a workflow after the turn and its later progress never comes', async () => {
+  const h = start({ MOCK_STEP_MS: '100' });
+  const { query } = await h.open();
+  const id = h.turn('workflow');
+  await h.waitFor(isEvent('turn_finished', { turn: id }));
+  const from = h.frames.length;
+  const stop = h.send({ type: 'stop_job', job: 'task_flow' });
+  const reply = await h.waitFor(isReply(stop), from);
+  assert.equal(reply.ok, true);
+  await h.waitFor((frame) => isEvent('jobs')(frame) && frame.jobs.length === 0, from);
+  const next = h.turn('hello');
+  await h.waitFor(isEvent('turn_finished', { turn: next }), from);
+  assert.deepEqual(
+    eventsNamed(h, 'jobs', from).map((frame) => frame.jobs),
+    [[]],
+  );
+  const stops = query.calls.filter(([name]) => name === 'stopTask');
+  assert.deepEqual(stops, [['stopTask', 'task_flow']]);
+});
+
 // --- subagents --------------------------------------------------------------------------
 
 /** The `subagent_text` events from frame `from` on, as `[parent, kind, text]`. */
