@@ -176,7 +176,6 @@ test('the session options follow the open_session frame', async () => {
     'mcp__tandem__read_editor_buffer',
   ]);
   assert.deepEqual(options.disallowedTools, [
-    'AskUserQuestion',
     'EnterPlanMode',
     'ExitPlanMode',
     'EnterWorktree',
@@ -658,7 +657,6 @@ test('a setting that cannot be applied becomes a notice and the turn still runs'
 
 const POLICY_ORDER = ['discuss', 'guided', 'check', 'takeover', 'agent'];
 const DISALLOWED_TOOLS = [
-  'AskUserQuestion',
   'EnterPlanMode',
   'ExitPlanMode',
   'EnterWorktree',
@@ -705,10 +703,11 @@ test('a session opened in bypass may switch to bypassPermissions', async () => {
   assert.equal(query.options.permissionMode, 'default');
 });
 
-test('every mode keeps AskUserQuestion, plan mode and worktree tools switched off', async () => {
+test('every mode keeps plan mode and worktree tools switched off and lets AskUserQuestion through', async () => {
   for (const mode of ['ask', 'auto', 'bypass']) {
     const { query } = await start().open({ permission_mode: mode });
     assert.deepEqual(query.options.disallowedTools, DISALLOWED_TOOLS);
+    assert.ok(!query.options.disallowedTools.includes('AskUserQuestion'));
   }
 });
 

@@ -25,6 +25,7 @@ mod pane_logic;
 mod panels;
 mod panes;
 mod provider;
+mod question_dialog;
 mod settings;
 mod settings_languages;
 mod settings_look;

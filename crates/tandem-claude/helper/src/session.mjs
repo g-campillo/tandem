@@ -425,7 +425,6 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       mcpServers: { tandem: createTandemServer({ sdk, askHost }) },
       allowedTools: ['Grep', 'Glob', 'WebSearch', 'WebFetch', ...TANDEM_TOOL_NAMES],
       disallowedTools: [
-        'AskUserQuestion',
         'EnterPlanMode',
         'ExitPlanMode',
         'EnterWorktree',

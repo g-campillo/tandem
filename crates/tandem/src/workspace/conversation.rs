@@ -8,6 +8,7 @@ use super::chat_transcript::Transcript;
 use super::composer_complete::ComposerComplete;
 use super::drafts::{Draft, DraftKey, Drafts};
 use super::fonts::FaceStyle as _;
+use super::question_dialog::{OnScreen, QuestionDialog};
 use super::usage_rings::UsageRings;
 use super::*;
 use crate::appearance::{interface_text, navigation_button, palette, solid_section, ui_fonts};
@@ -17,15 +18,17 @@ use crate::conversations::{
 use crate::shell::ChatWidthGlobal;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use tandem_claude::gate::HANDOVER_RUNNING;
 use tandem_claude::queue::SendAction;
-use tandem_claude::view::{self, OpenTarget};
+use tandem_claude::view::{self, DialogStep, OpenTarget};
 use tandem_claude::{ChatState, TakeoverRequest, UserMessage};
 use tandem_core::chat::{Attachment, Builder, Mode, Phase};
 
@@ -107,6 +110,14 @@ pub(crate) struct ConversationView {
     /// The Copy button that shows it just copied, and the timer that ends it.
     pub(super) copied: CopyConfirmation,
     copied_timer: Option<Task<()>>,
+    /// The question dialog's view while the shown conversation has Claude's questions
+    /// pending. It keeps what the user chose while another dialog hides it.
+    question: Option<Entity<QuestionDialog>>,
+    /// Alive while the question dialog is on screen.
+    question_open: Weak<OnScreen>,
+    /// The question the user last answered or dismissed. It stays pending until the
+    /// controller hears back, and the dialog must not open for it again meanwhile.
+    answered_question: Option<String>,
     _composer_events: Subscription,
     /// The registry's news about the conversations of every project.
     _conversation_events: Subscription,
@@ -212,6 +223,9 @@ impl ConversationView {
             _activation: activation,
             copied: CopyConfirmation::default(),
             copied_timer: None,
+            question: None,
+            question_open: Weak::new(),
+            answered_question: None,
             _composer_events: events,
             _conversation_events: conversation_events,
         }
@@ -226,21 +240,23 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.switch_draft(
-            Some((project.to_string_lossy().into_owned(), task.to_owned())),
-            window,
-            cx,
-        );
+        let incoming = (project.to_string_lossy().into_owned(), task.to_owned());
+        // The question dialog belongs to the conversation shown.
+        if self.draft_key().as_ref() != Some(&incoming) {
+            self.close_question(window, cx);
+        }
+        self.switch_draft(Some(incoming), window, cx);
         self.reset(cx);
         let link = conversations(cx).update(cx, |registry, cx| registry.show(project, task, cx));
         self.link = Some(link);
         self.project = Some(project.to_path_buf());
         self.branch = tandem_core::git::head_branch(project);
-        self.shown_conversation_changed(cx);
+        self.shown_conversation_changed(window, cx);
     }
 
     /// Shows no conversation: keeps the draft of the one shown and empties the message box.
     pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_question(window, cx);
         self.switch_draft(None, window, cx);
         self.reset(cx);
     }
@@ -524,7 +540,7 @@ impl ConversationView {
     fn on_conversation_event(
         &mut self,
         event: &ConversationEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(key) = self
@@ -543,7 +559,7 @@ impl ConversationView {
                 let activity = conversations(cx).read(cx).activity(task);
                 let listed = self.listed_activity.insert(task.clone(), activity);
                 if shown {
-                    self.shown_conversation_changed(cx);
+                    self.shown_conversation_changed(window, cx);
                 } else if listed.unwrap_or_default() != activity {
                     cx.notify();
                 }
@@ -554,9 +570,10 @@ impl ConversationView {
         }
     }
 
-    /// Follows a new state of the shown conversation: its tab, scroll positions, usage rings
-    /// and the timer of a running turn.
-    fn shown_conversation_changed(&mut self, cx: &mut Context<Self>) {
+    /// Follows a new state of the shown conversation: its question dialog, tab, scroll
+    /// positions, usage rings and the timer of a running turn.
+    fn shown_conversation_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_question(window, cx);
         self.transcript.get_mut().invalidate();
         let Some(state) = self.state() else {
             return;
@@ -677,6 +694,126 @@ impl ConversationView {
         };
         cx.emit(ConversationRequest::OpenStepFile(target));
     }
+
+    /// What the question dialog does for the shown conversation now.
+    fn question_step(&self, cx: &App) -> DialogStep {
+        let state = self.state();
+        let pending = state
+            .as_ref()
+            .and_then(|state| state.pending_question.as_ref())
+            .map(|pending| pending.request.as_str());
+        let form = self
+            .question
+            .as_ref()
+            .map(|dialog| dialog.read(cx).request());
+        view::dialog_step(
+            pending,
+            form,
+            self.question_open.strong_count() > 0,
+            self.answered_question.as_deref(),
+        )
+    }
+
+    /// Opens, keeps or closes the question dialog for the shown conversation's pending
+    /// questions.
+    fn sync_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = self
+            .state()
+            .and_then(|state| state.pending_question.clone());
+        // Request ids start again with each helper, so an answered id that no longer waits
+        // is forgotten.
+        if pending.as_ref().map(|pending| &pending.request) != self.answered_question.as_ref() {
+            self.answered_question = None;
+        }
+        match self.question_step(cx) {
+            DialogStep::Keep => {}
+            DialogStep::Close => self.close_question(window, cx),
+            DialogStep::Open { fresh } => {
+                let Some(pending) = pending else {
+                    return;
+                };
+                self.hide_question(window, cx);
+                if fresh {
+                    let conversation = cx.entity().downgrade();
+                    self.question =
+                        Some(cx.new(|cx| QuestionDialog::new(&pending, conversation, window, cx)));
+                }
+                self.open_question_dialog(window, cx);
+            }
+        }
+    }
+
+    /// Puts the question dialog on screen.
+    fn open_question_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.question.clone() else {
+            return;
+        };
+        let on_screen = Rc::new(OnScreen);
+        self.question_open = Rc::downgrade(&on_screen);
+        let width = dialog.read(cx).width();
+        let first = Cell::new(true);
+        window.open_dialog(cx, move |modal, window, cx| {
+            // The dialog layer keeps this builder, and so `on_screen`, while the dialog is
+            // open: `question_open` sees it go however the dialog closes.
+            let _on_screen = &on_screen;
+            if first.replace(false) {
+                let focus = dialog.focus_handle(cx);
+                focus.focus(window, cx);
+            }
+            modal
+                .w(px(width))
+                .max_w(window.viewport_size().width - px(48.))
+                .p_0()
+                .close_button(false)
+                // No key, backdrop click or default button closes it: Escape and Enter
+                // belong to the dialog (`QuestionDialog::key`).
+                .keyboard(false)
+                .overlay_closable(false)
+                .entrance(DialogEntrance::None)
+                .on_ok(|_, _, _| false)
+                .on_cancel(|_, _, _| false)
+                .child(dialog.clone())
+        });
+    }
+
+    /// Takes the question dialog off the screen; its form stays.
+    fn hide_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.question_open.strong_count() > 0 {
+            self.question_open = Weak::new();
+            // The newest dialog is the question dialog: Tandem's other dialogs (the command
+            // center and Go to Line) close the open dialog in place of opening over it.
+            window.close_dialog(cx);
+        }
+    }
+
+    /// Closes the question dialog and forgets its form and the answered question.
+    fn close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_question(window, cx);
+        self.question = None;
+        self.answered_question = None;
+    }
+
+    /// Sends the user's answer to, or dismissal of, question `request` (`command`) and
+    /// closes the dialog. The command of a dialog that no longer shows is dropped.
+    pub(super) fn finish_question(
+        &mut self,
+        request: &str,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .question
+            .as_ref()
+            .is_none_or(|dialog| dialog.read(cx).request() != request)
+        {
+            return;
+        }
+        self.send(command);
+        self.close_question(window, cx);
+        self.answered_question = Some(request.to_owned());
+        cx.notify();
+    }
 }
 
 /// Whether a conversation asks who builds in it: it is new, with no message yet and no turn
@@ -687,6 +824,10 @@ fn shows_builder_choice(state: &ChatState) -> bool {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The question dialog comes back after another dialog closed it.
+        if self.question_step(cx) != DialogStep::Keep {
+            cx.defer_in(window, |this, window, cx| this.sync_question(window, cx));
+        }
         // Each part of the panel keeps to the conversation's column itself (`column`), so the
         // transcript and the Step tab span the panel and the wheel scrolls them beside the
         // column too.
