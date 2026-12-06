@@ -1,8 +1,8 @@
 //! The preview of a question's option: an HTML fragment Claude wrote, shown in a WebKit
 //! view above GPUI's view. The page runs no JavaScript, loads nothing (its
-//! Content-Security-Policy allows inline styles and `data:` images only), keeps no data and
-//! follows no link. The pure parts build the page and decide what may load; the WebKit
-//! calls are in `imp`.
+//! Content-Security-Policy allows inline styles and `data:` images only, and its link tags
+//! become `wbr` tags), keeps no data, takes no clicks and follows no link. The pure parts
+//! build the page and decide what may load; the WebKit calls are in `imp`.
 use gpui_kit::Hsla;
 #[cfg(any(target_os = "macos", test))]
 use gpui_kit::{Bounds, Pixels, Rgba};
@@ -40,11 +40,38 @@ fn css_color(color: Hsla) -> String {
     )
 }
 
+/// `fragment` with each link tag turned into a `wbr` tag, which shows nothing and loads
+/// nothing: WebKit connects to the host of a `preconnect` link whatever the policy says. The
+/// HTML parser names a tag by the letters after `<` up to a space, `/` or `>`, in any case,
+/// so this finds every link tag of the fragment.
+#[cfg(any(target_os = "macos", test))]
+fn inert_link_tags(fragment: &str) -> String {
+    let bytes = fragment.as_bytes();
+    let mut inert = String::with_capacity(fragment.len());
+    let mut copied = 0;
+    for (at, _) in fragment.match_indices('<') {
+        let name = &bytes[at + 1..];
+        let is_link = name.len() >= 4
+            && name[..4].eq_ignore_ascii_case(b"link")
+            && name.get(4).is_none_or(|end| {
+                matches!(end, b'\t' | b'\n' | b'\x0C' | b'\r' | b' ' | b'/' | b'>')
+            });
+        if is_link {
+            inert.push_str(&fragment[copied..at]);
+            inert.push_str("<wbr");
+            copied = at + "<link".len();
+        }
+    }
+    inert.push_str(&fragment[copied..]);
+    inert
+}
+
 /// The page for `fragment`: the policy first, so nothing in the fragment loads before it,
-/// then the look, then the fragment as Claude wrote it. The font name loses the characters
-/// that could end its CSS string or the style element.
+/// then the look, then the fragment as Claude wrote it but for its link tags. The font name
+/// loses the characters that could end its CSS string or the style element.
 #[cfg(any(target_os = "macos", test))]
 fn preview_page(fragment: &str, look: &PreviewLook) -> String {
+    let fragment = inert_link_tags(fragment);
     let font: String = look
         .font
         .chars()
@@ -98,7 +125,7 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-    use objc2_app_kit::{NSResponder, NSView, NSWindowOrderingMode};
+    use objc2_app_kit::{NSEvent, NSResponder, NSView, NSWindowOrderingMode};
     use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
     use objc2_web_kit::{
         WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKWebView,
@@ -120,6 +147,26 @@ mod imp {
             fn accepts_first_responder(&self) -> bool {
                 false
             }
+
+            /// Clicks stay out of WebKit, which connects to a link's host when a click follows
+            /// the link, before the navigation delegate refuses it.
+            #[unsafe(method(mouseDown:))]
+            fn mouse_down(&self, _event: &NSEvent) {}
+
+            #[unsafe(method(mouseUp:))]
+            fn mouse_up(&self, _event: &NSEvent) {}
+
+            #[unsafe(method(rightMouseDown:))]
+            fn right_mouse_down(&self, _event: &NSEvent) {}
+
+            #[unsafe(method(rightMouseUp:))]
+            fn right_mouse_up(&self, _event: &NSEvent) {}
+
+            #[unsafe(method(otherMouseDown:))]
+            fn other_mouse_down(&self, _event: &NSEvent) {}
+
+            #[unsafe(method(otherMouseUp:))]
+            fn other_mouse_up(&self, _event: &NSEvent) {}
         }
     );
 
@@ -206,6 +253,8 @@ mod imp {
                 configuration.setDefaultWebpagePreferences(Some(&preferences));
                 configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
                 let view = PreviewWebView::new(&configuration, mtm);
+                // A force click on a link would load the link in a preview of its own.
+                view.setAllowsLinkPreview(false);
                 let navigation = Navigation::new(mtm);
                 view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation)));
                 (view, navigation)
@@ -269,6 +318,38 @@ mod imp {
             self.view.removeFromSuperview();
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use objc2::ClassType as _;
+        use objc2::sel;
+
+        #[test]
+        fn clicks_never_reach_webkit() {
+            let ours = PreviewWebView::class();
+            let webkit = WKWebView::class();
+            for selector in [
+                sel!(mouseDown:),
+                sel!(mouseUp:),
+                sel!(rightMouseDown:),
+                sel!(rightMouseUp:),
+                sel!(otherMouseDown:),
+                sel!(otherMouseUp:),
+            ] {
+                let address = |class: &objc2::runtime::AnyClass| {
+                    class
+                        .instance_method(selector)
+                        .map(|method| method.implementation() as *const ())
+                };
+                assert_ne!(
+                    address(ours),
+                    address(webkit),
+                    "{selector:?} goes to WebKit"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -315,6 +396,30 @@ mod tests {
         let fragment = page.find("<p>Hi</p>").expect("the page has the fragment");
         assert!(policy < fragment);
         assert!(page.contains("<body><p>Hi</p></body>"));
+    }
+
+    #[test]
+    fn link_tags_become_wbr_tags() {
+        let page = preview_page(
+            "<link rel=\"preconnect\" href=\"https://a.example\">\
+             <LINK REL=dns-prefetch HREF=https://b.example>\
+             <Link\trel=preconnect href=https://c.example>\
+             <link/rel=preconnect href=https://d.example>\
+             <p>x</p><link>",
+            &look(),
+        );
+        assert!(!page.to_ascii_lowercase().contains("<link"));
+        assert!(page.contains("<wbr rel=\"preconnect\" href=\"https://a.example\">"));
+        assert!(page.contains("<wbr REL=dns-prefetch HREF=https://b.example>"));
+        assert!(page.contains("<wbr\trel=preconnect href=https://c.example>"));
+        assert!(page.contains("<wbr/rel=preconnect href=https://d.example>"));
+        assert!(page.contains("<p>x</p><wbr></body>"));
+    }
+
+    #[test]
+    fn tags_that_only_start_like_link_stay() {
+        let page = preview_page("<link-card>a link</link-card><linked>", &look());
+        assert!(page.contains("<body><link-card>a link</link-card><linked></body>"));
     }
 
     #[test]
