@@ -2,7 +2,7 @@
 //! whether it can show, and how wide it is.
 use super::agents_view::SIDEBAR_WIDTH;
 use crate::appearance::PANEL_INSET;
-use tandem_core::windows::SidebarSide;
+use tandem_core::windows::{SidebarSide, TerminalPaneWidth};
 
 /// The registry title of ⌃`, also the title bar button's name.
 pub(super) const TOGGLE_TERMINAL: &str = "Toggle Terminal";
@@ -14,8 +14,6 @@ pub(super) const FOLDER_MISSING: &str = "Folder not found";
 pub(super) const TERMINAL_MIN: f32 = 320.;
 /// What the pane leaves the conversation when the window allows it.
 pub(super) const CONVERSATION_MIN: f32 = 360.;
-/// The pane's width before the user drags its edge.
-pub(super) const DEFAULT_WIDTH: f32 = 480.;
 
 /// A panel of the Agents view's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,15 +64,29 @@ pub(super) fn pane_width(width: f32, window_width: f32) -> f32 {
     let width = if width.is_finite() {
         width
     } else {
-        DEFAULT_WIDTH
+        TerminalPaneWidth::DEFAULT
     };
     width.clamp(TERMINAL_MIN, most)
+}
+
+/// The pane's width while its left edge is dragged to `pointer_x`, in a row of panels
+/// whose right edge is at `row_right`. The pane ends at the row's padding, or at the gap
+/// before the sidebar when the sidebar is on the right.
+pub(super) fn dragged_width(pointer_x: f32, row_right: f32, side: SidebarSide) -> f32 {
+    let right = match side {
+        SidebarSide::Left => row_right - PANEL_INSET,
+        SidebarSide::Right => row_right - PANEL_INSET - SIDEBAR_WIDTH - PANEL_INSET,
+    };
+    right - pointer_x
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings GPUI's `test` attribute in place of the standard one.
-    use super::{FOLDER_MISSING, NO_PROJECT, Panel, pane_width, panel_order, terminal_unavailable};
+    use super::{
+        FOLDER_MISSING, NO_PROJECT, Panel, dragged_width, pane_width, panel_order,
+        terminal_unavailable,
+    };
     use tandem_core::windows::SidebarSide;
 
     #[test]
@@ -141,5 +153,17 @@ mod tests {
     #[test]
     fn a_width_that_is_not_finite_is_the_default() {
         assert_eq!(pane_width(f32::NAN, 1600.), 480.);
+    }
+
+    #[test]
+    fn dragging_the_edge_measures_from_the_row_padding_with_the_sidebar_on_the_left() {
+        // 1600 less the row's padding (6) and the pointer at 1000.
+        assert_eq!(dragged_width(1000., 1600., SidebarSide::Left), 594.);
+    }
+
+    #[test]
+    fn dragging_the_edge_measures_from_the_sidebar_gap_with_the_sidebar_on_the_right() {
+        // 1600 less the padding, the sidebar and the gap before it (272), and the pointer at 700.
+        assert_eq!(dragged_width(700., 1600., SidebarSide::Right), 628.);
     }
 }

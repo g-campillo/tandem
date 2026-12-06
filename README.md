@@ -36,6 +36,7 @@ Tandem opens in the Agents view. Your projects are on the left, each with its co
 - **Open file** on a step card switches to the Code view and opens the file.
 - A project whose folder is gone shows `Folder not found`. Its conversations still show, and its Code view says `Folder not found: <path>`.
 - The sidebar is on the left. Settings → **Appearance** → **Layout** → **Agents sidebar** puts it on the right.
+- **Terminal.** The terminal icon at the right of the title bar, ⌃` or ⌘J shows a shell in the selected project's folder beside the conversation. Each project has its own shell, separate from the Code view's terminal. It keeps running while the pane is hidden, in the Code view and while another project shows. It ends with the pane's bin (**Stop Terminal**), when its project moves to a window of its own, or when the window closes. Drag the pane's left edge to resize it, from 320 points to half the window; a double click returns it to 480. Every window and the next launch keep the width; the pane itself starts hidden.
 - The conversation is a column in the middle of the window, at most 760 points wide. Settings → **Appearance** → **Layout** → **Chat width** makes it **Narrow** (640), **Medium** (760), **Wide** (1000) or **Full**, which uses the whole middle of the window and grows with it. The wheel scrolls the conversation anywhere in the middle, beside the column too.
 
 The main window shows every project. A project can also have a window of its own, which shows only that project:

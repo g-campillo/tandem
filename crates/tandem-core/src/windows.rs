@@ -1,6 +1,6 @@
-//! The windows open at quit, the side of the Agents view's sidebar and the width of its
-//! conversation. All are app-wide preferences, saved in `settings` under `open_windows`,
-//! `sidebar_side` and `chat_width`.
+//! The windows open at quit, the side of the Agents view's sidebar, and the widths of its
+//! conversation and its terminal pane. All are app-wide preferences, saved in `settings`
+//! under `open_windows`, `sidebar_side`, `chat_width` and `terminal_pane_width`.
 use crate::Store;
 use anyhow::{Context, Result};
 use rusqlite::OptionalExtension;
@@ -98,6 +98,23 @@ impl ChatWidth {
     }
 }
 
+/// How wide the Agents view's terminal pane is, in points, in every window. The Agents
+/// view keeps it inside its limits for the window it draws in.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TerminalPaneWidth(pub f32);
+
+impl TerminalPaneWidth {
+    /// The width before the user drags the pane's edge.
+    pub const DEFAULT: f32 = 480.;
+}
+
+impl Default for TerminalPaneWidth {
+    fn default() -> Self {
+        Self(Self::DEFAULT)
+    }
+}
+
 impl Store {
     /// The windows saved at the last quit, or none when none were saved.
     pub fn open_windows(&self) -> Result<Vec<OpenWindow>> {
@@ -125,6 +142,20 @@ impl Store {
     /// Saves the chat width for every window.
     pub fn save_chat_width(&mut self, width: ChatWidth) -> Result<()> {
         save_setting(self, "chat_width", &width)
+    }
+
+    /// The saved terminal pane width, or 480 when none was saved.
+    pub fn terminal_pane_width(&self) -> Result<TerminalPaneWidth> {
+        setting(
+            self,
+            "terminal_pane_width",
+            "The saved terminal width is damaged",
+        )
+    }
+
+    /// Saves the terminal pane width for every window.
+    pub fn save_terminal_pane_width(&mut self, width: TerminalPaneWidth) -> Result<()> {
+        save_setting(self, "terminal_pane_width", &width)
     }
 }
 

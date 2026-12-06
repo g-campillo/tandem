@@ -1,8 +1,9 @@
 //! The Agents view: the projects and their conversations in a sidebar, beside the
 //! conversation shown in the middle of the window.
 
-use super::terminal_pane::{DEFAULT_WIDTH, Panel, pane_width, panel_order};
-use super::{Shell, SidebarSideGlobal, view_switch};
+use super::agents_terminal::TerminalResize;
+use super::terminal_pane::{Panel, pane_width, panel_order};
+use super::{Shell, SidebarSideGlobal, TerminalWidthGlobal, view_switch};
 use crate::appearance::{
     PANEL_INSET, compact_button, glass_panel, interface_text, navigation_button, palette,
     panel_metadata, path_button, row_height, ui_fonts,
@@ -250,7 +251,10 @@ impl Shell {
         };
         let middle = glass_panel(cx).flex_1().child(middle).into_any_element();
         let sidebar = self.sidebar(cx);
-        let width = pane_width(DEFAULT_WIDTH, f32::from(window.viewport_size().width));
+        let width = pane_width(
+            cx.global::<TerminalWidthGlobal>().0.0,
+            f32::from(window.viewport_size().width),
+        );
         let mut terminal = self.terminal_panel(width, cx);
         let order = panel_order(cx.global::<SidebarSideGlobal>().0, terminal.is_some());
         let (mut sidebar, mut middle) = (Some(sidebar), Some(middle));
@@ -267,6 +271,7 @@ impl Shell {
             .size_full()
             .bg(p.chrome())
             .text_color(p.foreground)
+            .on_drop(cx.listener(|this, _: &TerminalResize, _, cx| this.save_terminal_width(cx)))
             .child(title_bar)
             .child(
                 div()
@@ -278,6 +283,7 @@ impl Shell {
                     .gap(px(PANEL_INSET))
                     .px(px(PANEL_INSET))
                     .pb(px(PANEL_INSET))
+                    .on_drag_move(cx.listener(Self::resize_terminal_pane))
                     .children(panels),
             )
             .into_any_element()

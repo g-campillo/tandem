@@ -1,19 +1,22 @@
 //! The Agents view's terminal pane: the Shell's shell of each project, the title bar button
-//! that shows or hides the pane, and the pane's drawing.
+//! that shows or hides the pane, the pane's drawing and the drag of its edge.
 
-use super::terminal_pane::{TOGGLE_TERMINAL, terminal_unavailable};
-use super::{Shell, agents_view};
+use super::terminal_pane::{TOGGLE_TERMINAL, dragged_width, pane_width, terminal_unavailable};
+use super::{Shell, SidebarSideGlobal, TerminalWidthGlobal, agents_view};
 use crate::appearance::{glass_panel, palette, ui_fonts};
 use crate::workspace::commands::shortcut;
 use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::{terminal_font, tooltip};
+use anyhow::anyhow;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::resizable::HandleEdge;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use std::path::Path;
-use tandem_core::windows::ViewKind;
+use std::rc::Rc;
+use tandem_core::windows::{TerminalPaneWidth, ViewKind};
 use tandem_terminal::{Terminal, TerminalView};
 
 /// The pane's name in its header.
@@ -22,6 +25,16 @@ const TERMINAL: &str = "Terminal";
 const STOP_TERMINAL: &str = "Stop Terminal";
 /// The header button that hides the pane.
 const HIDE_TERMINAL: &str = "Hide Terminal";
+
+/// The drag of the terminal pane's left edge.
+#[derive(Clone)]
+pub(super) struct TerminalResize;
+
+impl Render for TerminalResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 impl Shell {
     /// ⌃`: the Code view's terminal in the Code view, the terminal pane in the Agents view.
@@ -178,8 +191,51 @@ impl Shell {
         }
     }
 
+    /// Follows a drag of the pane's left edge: the edge moves with the pointer, inside the
+    /// pane's limits. Saved when the drag ends (`save_terminal_width`).
+    pub(super) fn resize_terminal_pane(
+        &mut self,
+        event: &DragMoveEvent<TerminalResize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = cx.global::<SidebarSideGlobal>().0;
+        let wanted = dragged_width(
+            f32::from(event.event.position.x),
+            f32::from(event.bounds.right()),
+            side,
+        );
+        let width = pane_width(wanted, f32::from(window.viewport_size().width));
+        if width != cx.global::<TerminalWidthGlobal>().0.0 {
+            cx.set_global(TerminalWidthGlobal(TerminalPaneWidth(width)));
+            cx.notify();
+        }
+    }
+
+    /// Saves the pane's width for every window. A failed save shows the error.
+    pub(super) fn save_terminal_width(&mut self, cx: &mut Context<Self>) {
+        let width = cx.global::<TerminalWidthGlobal>().0;
+        let result = self
+            .store
+            .lock()
+            .map_err(|_| anyhow!("Recovery store unavailable"))
+            .and_then(|mut store| store.save_terminal_pane_width(width));
+        if let Err(error) = result {
+            self.notice(format!("Could not save the terminal width: {error:#}"), cx);
+        }
+    }
+
+    /// A double click on the pane's edge: back to 480 points, saved.
+    fn reset_terminal_width(&mut self, cx: &mut Context<Self>) {
+        cx.set_global(TerminalWidthGlobal(TerminalPaneWidth::default()));
+        self.save_terminal_width(cx);
+        cx.notify();
+    }
+
     /// The terminal pane, `width` wide: a header with its name, Stop and Hide over the
-    /// selected project's shell. `None` while the pane is hidden or has no shell.
+    /// selected project's shell, and the handle on its left edge that resizes it. A double
+    /// click on the handle returns the pane to its default width. `None` while the pane is
+    /// hidden or has no shell.
     pub(super) fn terminal_panel(&self, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.terminal_open {
             return None;
@@ -227,11 +283,28 @@ impl Shell {
                     ),
             );
         Some(
-            glass_panel(cx)
-                .w(px(width))
+            div()
+                .relative()
+                .h_flex()
+                .items_stretch()
+                .min_h_0()
                 .flex_shrink_0()
-                .child(header)
-                .child(div().flex_1().min_h_0().child(terminal))
+                .w(px(width))
+                .child(
+                    glass_panel(cx)
+                        .flex_1()
+                        .child(header)
+                        .child(div().flex_1().min_h_0().child(terminal)),
+                )
+                .child(
+                    resize_handle("agents-terminal-divider", Axis::Horizontal)
+                        .inside(HandleEdge::Leading)
+                        .with_appearance(Rc::new(|_, _, _| Some(Empty.into_any_element())))
+                        .on_drag(TerminalResize, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_double_click(
+                            cx.listener(|this, _, _, cx| this.reset_terminal_width(cx)),
+                        ),
+                )
                 .into_any_element(),
         )
     }

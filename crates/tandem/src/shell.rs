@@ -24,7 +24,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tandem_claude::Command;
 use tandem_core::sidebar::SidebarProject;
-use tandem_core::windows::{ChatWidth, OpenWindow, Selected, SidebarSide, ViewKind, WindowKind};
+use tandem_core::windows::{
+    ChatWidth, OpenWindow, Selected, SidebarSide, TerminalPaneWidth, ViewKind, WindowKind,
+};
 use tandem_core::{Project, Store};
 use tandem_terminal::TerminalView;
 
@@ -49,6 +51,12 @@ impl Global for SidebarSideGlobal {}
 pub(crate) struct ChatWidthGlobal(pub ChatWidth);
 
 impl Global for ChatWidthGlobal {}
+
+/// How wide the Agents view's terminal pane is in every window, as the user last dragged
+/// it.
+pub(crate) struct TerminalWidthGlobal(pub TerminalPaneWidth);
+
+impl Global for TerminalWidthGlobal {}
 
 /// The title of the command that switches the view, as the registry lists it.
 const SWITCH_VIEW: &str = "Switch Agents and Code";
@@ -138,6 +146,8 @@ impl Shell {
             cx.observe_global_in::<SidebarSideGlobal>(window, |_, _, cx| cx.notify()),
             // The Agents view's conversation takes the width chosen in Settings at once.
             cx.observe_global_in::<ChatWidthGlobal>(window, |_, _, cx| cx.notify()),
+            // The terminal pane takes the width dragged in another window at once.
+            cx.observe_global_in::<TerminalWidthGlobal>(window, |_, _, cx| cx.notify()),
             // With no window in front, shortcuts and menu commands go to the window that was
             // in front last, and an open Settings window shows its settings.
             cx.observe_window_activation(window, |this, window, cx| {
