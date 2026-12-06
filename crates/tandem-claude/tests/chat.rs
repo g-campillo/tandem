@@ -1299,6 +1299,9 @@ fn questions_are_answered_dismissed_and_cancelled() {
                 expect(json!({"type": "response", "id": "r2", "answers": {}, "dismissed": true})),
                 question_request("r3", layout_question()),
                 event(json!({"event": "question_cancelled", "id": "r3"})),
+                // Waits only once the cancel cleared r3: otherwise it is dismissed at once.
+                question_request("r4", layout_question()),
+                expect(json!({"type": "response", "id": "r4", "answers": {}, "dismissed": true})),
                 assistant("Done."),
                 turn_finished(3, "completed"),
             ],
@@ -1330,6 +1333,13 @@ fn questions_are_answered_dismissed_and_cancelled() {
     });
     harness.send(Command::DismissQuestion {
         request: "r2".into(),
+    });
+
+    harness.wait_for("the fourth question", |state| {
+        pending_request(state) == Some("r4")
+    });
+    harness.send(Command::DismissQuestion {
+        request: "r4".into(),
     });
 
     let state = finished_with(&harness, "Done.");
