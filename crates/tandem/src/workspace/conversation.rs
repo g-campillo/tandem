@@ -748,7 +748,7 @@ impl ConversationView {
         let Some(dialog) = self.question.clone() else {
             return;
         };
-        let on_screen = Rc::new(OnScreen);
+        let on_screen = Rc::new(dialog.read(cx).on_screen());
         self.question_open = Rc::downgrade(&on_screen);
         let width = dialog.read(cx).width();
         let first = Cell::new(true);
@@ -780,6 +780,11 @@ impl ConversationView {
     fn hide_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.question_open.strong_count() > 0 {
             self.question_open = Weak::new();
+            // A dialog may stay on screen for its closing transition, and GPUI does not
+            // draw the web view, so the preview goes first.
+            if let Some(dialog) = &self.question {
+                dialog.read(cx).hide_preview();
+            }
             // The newest dialog is the question dialog: Tandem's other dialogs (the command
             // center and Go to Line) close the open dialog in place of opening over it.
             window.close_dialog(cx);

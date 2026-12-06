@@ -1,6 +1,7 @@
 mod appearance;
 mod assets;
 mod conversations;
+mod native_web;
 mod native_window;
 mod routing;
 mod scrolling;

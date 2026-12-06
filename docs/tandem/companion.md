@@ -250,7 +250,7 @@ Claude always works in Claude Code's Code Mode, which has no setting: instead of
 
 When Claude asks you something with Claude Code's `AskUserQuestion` tool, a dialog opens over the window, in every Permissions mode. It shows Claude's questions one at a time. With several, a chip for each question at the top shows its header, with a check once it has an answer, and takes you to it. The options are cards: `Choose one.` or `Choose one or more.` says how many you may pick. The keys 1 to 4 choose an option. Enter moves to the next question, and on the last one submits. Escape dismisses the dialog. **Your own answer** under the options takes text of your own, up to 4,000 characters, which Claude reads after the options you chose. **Submit** sends the answers once every question has one. **Dismiss** answers `[No preference]` to every question, and Claude goes on without your answer.
 
-When an option has a preview, a column on the right shows it: the option under the pointer, else the first one you chose. Claude writes previews as HTML, and the column shows that HTML as text.
+When an option has a preview, a column on the right shows it: the option under the pointer, else the first one you chose. Claude writes previews as HTML. On macOS they show in a WebKit view that runs no JavaScript, loads nothing from outside (its Content-Security-Policy allows only inline styles and `data:` images), keeps no cookies or other data, and opens no link. Elsewhere the column shows the HTML as text.
 
 The conversation waits for you meanwhile. The Agents view shows its dot in the warning colour, and the task menu `waiting for you`. Stop dismisses the questions. When Claude Code withdraws them, as when the turn is interrupted, the dialog closes. Showing another conversation closes the dialog and forgets your choices; the questions wait, and the dialog opens again when their conversation shows.
 
@@ -422,6 +422,7 @@ The reference conversation in `crates/tandem-claude/helper/test/fixtures/contrac
 - Read-only shell commands are allowed without a card even when they read outside the project.
 - Permission cards have no "always allow"; Claude Code's sandbox option is not used.
 - Claude's questions come one call at a time: a call that comes while the dialog waits is dismissed. A question cannot be skipped while the others are answered.
+- A preview is a native WebKit view over the window, so a notification or menu that opens over the question dialog is drawn under it.
 - Keep and Undo cover takeovers only. Commands that Claude runs in other turns, its edits when Claude builds, and in Bypass its edits outside a takeover have no snapshot and cannot be undone in Tandem.
 - The project-folder rule covers Claude Code's edit tools. Shell commands are not checked this way and can write outside the project.
 - Tandem tells MCP tools that edit files apart by their name and input (see [What Claude may do](#what-claude-may-do)). An MCP tool that changes files under another name, or without a path in its input, is not refused where you build.

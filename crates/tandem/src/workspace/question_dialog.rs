@@ -7,12 +7,14 @@ use super::*;
 use crate::appearance::{
     compact_button, interface_text, navigation_button, palette, row_height, ui_fonts,
 };
+use crate::native_web::{PreviewLook, WebPreview};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex,
 };
+use std::rc::Rc;
 use tandem_claude::view::{
     Advance, Picks, PreviewShown, QuestionForm, QuestionKey, chip_label, has_previews,
     preview_shown, question_answers, question_key,
@@ -37,8 +39,18 @@ const BODY_HEIGHT: f32 = 520.;
 const KEYED_OPTIONS: usize = 4;
 
 /// Lives while the question dialog is on screen: the dialog layer keeps the builder that
-/// owns it (`ConversationView::open_question_dialog`).
-pub(super) struct OnScreen;
+/// owns it (`ConversationView::open_question_dialog`). The web view goes with it.
+pub(super) struct OnScreen {
+    web: Option<Rc<WebPreview>>,
+}
+
+impl Drop for OnScreen {
+    fn drop(&mut self) {
+        if let Some(web) = &self.web {
+            web.hide();
+        }
+    }
+}
 
 pub(super) struct QuestionDialog {
     questions: Vec<UserQuestion>,
@@ -47,6 +59,8 @@ pub(super) struct QuestionDialog {
     own: Vec<Entity<InputState>>,
     focus: FocusHandle,
     conversation: WeakEntity<ConversationView>,
+    /// The web view of the previews: none without previews, or where there is no web view.
+    web: Option<Rc<WebPreview>>,
     _own_events: Vec<Subscription>,
 }
 
@@ -88,7 +102,25 @@ impl QuestionDialog {
             own,
             focus: cx.focus_handle(),
             conversation,
+            web: has_previews(&pending.questions)
+                .then(|| WebPreview::new(window))
+                .flatten()
+                .map(Rc::new),
             _own_events: own_events,
+        }
+    }
+
+    /// The token of the dialog on screen.
+    pub(super) fn on_screen(&self) -> OnScreen {
+        OnScreen {
+            web: self.web.clone(),
+        }
+    }
+
+    /// Hides the web view. The next render shows it again when the preview is a page.
+    pub(super) fn hide_preview(&self) {
+        if let Some(web) = &self.web {
+            web.hide();
         }
     }
 
@@ -320,7 +352,7 @@ impl QuestionDialog {
     }
 
     /// The preview of the option under the pointer, else of the first chosen option. The
-    /// HTML shows as text.
+    /// HTML shows in the web view, or as text where there is none.
     fn preview_column(
         &self,
         question: &UserQuestion,
@@ -336,19 +368,33 @@ impl QuestionDialog {
             .border_l_1()
             .border_color(p.border);
         match preview_shown(question, picks, self.form.hovered) {
-            PreviewShown::Page(html) => column
-                .p_4()
-                .overflow_y_scroll()
-                .face(&ui_fonts(cx).chat_code)
-                .whitespace_normal()
-                .child(html.to_owned()),
-            PreviewShown::Note(note) => column
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .text_color(p.secondary_foreground)
-                .child(note),
+            PreviewShown::Page(html) => match &self.web {
+                Some(web) => {
+                    web.load(html, &preview_look(cx));
+                    let web = web.clone();
+                    // GPUI does not draw the web view: it goes over the column where the column
+                    // is painted.
+                    column.child(
+                        canvas(move |bounds, _, _| web.place(bounds), |_, _, _, _| {}).size_full(),
+                    )
+                }
+                None => column
+                    .p_4()
+                    .overflow_y_scroll()
+                    .face(&ui_fonts(cx).chat_code)
+                    .whitespace_normal()
+                    .child(html.to_owned()),
+            },
+            PreviewShown::Note(note) => {
+                self.hide_preview();
+                column
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .text_color(p.secondary_foreground)
+                    .child(note)
+            }
         }
     }
 
@@ -383,6 +429,17 @@ impl QuestionDialog {
             .border_color(p.border)
             .child(dismiss)
             .child(h_flex().gap_2().children(back).children(next).child(submit))
+    }
+}
+
+/// How preview pages look: the window's colours and interface font.
+fn preview_look(cx: &App) -> PreviewLook {
+    let p = palette(cx.theme().mode);
+    PreviewLook {
+        dark: cx.theme().mode.is_dark(),
+        background: p.content,
+        foreground: p.foreground,
+        font: ui_fonts(cx).interface.family.to_string(),
     }
 }
 

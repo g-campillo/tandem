@@ -1,7 +1,8 @@
 //! The two things Tandem asks macOS for that GPUI has no call for: the opacity of the
-//! window's content and the strength of the blur behind the window. All unsafe code and
-//! every foreign call of this crate is in this file; the functions are safe to call from the
-//! main thread, which is where GPUI runs views.
+//! window's content and the strength of the blur behind the window. Every foreign call of
+//! this crate is in this file and in `native_web.rs`, which shows question previews in a
+//! WebKit view; the functions are safe to call from the main thread, which is where GPUI
+//! runs views.
 //!
 //! Opacity is the alpha of GPUI's own view, the layer everything Tandem draws ends up in,
 //! so text, panels and popups fade together and the blur behind the window shows through
@@ -25,6 +26,11 @@ pub fn set_blur_radius(window: &Window, radius: i32) -> bool {
     imp::set_blur_radius(window, radius.max(0))
 }
 
+/// GPUI's view in a window: the NSView GPUI draws into. `native_web` puts the preview's
+/// web view above it.
+#[cfg(target_os = "macos")]
+pub(crate) use imp::view as gpui_view;
+
 #[cfg(target_os = "macos")]
 mod imp {
     use gpui_kit::Window;
@@ -35,7 +41,7 @@ mod imp {
     use std::ptr::NonNull;
 
     /// GPUI's view in the window: the `NSView` whose layer GPUI renders into.
-    fn view(window: &Window) -> Option<NonNull<AnyObject>> {
+    pub fn view(window: &Window) -> Option<NonNull<AnyObject>> {
         // `Window` also has a method of its own named `window_handle`.
         let handle = HasWindowHandle::window_handle(window).ok()?;
         match handle.as_raw() {
