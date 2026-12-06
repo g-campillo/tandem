@@ -145,6 +145,21 @@ function inputJson(input) {
   }
 }
 
+/** AskUserQuestion's input without its options' previews. */
+function withoutPreviews(input) {
+  const questions = Array.isArray(input.questions) ? input.questions : [];
+  return {
+    ...input,
+    questions: questions.map((question) => ({
+      ...question,
+      options: (Array.isArray(question?.options) ? question.options : []).map((option) => {
+        const { preview: _preview, ...rest } = option ?? {};
+        return rest;
+      }),
+    })),
+  };
+}
+
 /**
  * The input of a tool call in a shape per tool (`type` names the shape), for the
  * transcript; `null` for Tandem's own tools. Paths inside the project are relative.
@@ -214,6 +229,10 @@ export function toolDetail(tool, input, cwd) {
         description: c.string(args.description),
         subagent_type: c.optional(args.subagent_type),
       }));
+    case 'AskUserQuestion':
+      // The previews are whole HTML fragments: the question dialog shows them, the
+      // transcript does not.
+      return capped('other', (c) => ({ json: c.string(inputJson(withoutPreviews(args))) }));
     default:
       break;
   }

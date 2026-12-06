@@ -1050,6 +1050,7 @@ impl Controller {
                         text: CLOSING.into(),
                     },
                     HostRequest::Permission { .. } => ResponseBody::Permission { allow: false },
+                    HostRequest::Question { .. } => ResponseBody::dismissed_question(),
                 };
                 self.respond(&id, refusal);
             }
@@ -1076,6 +1077,10 @@ impl Controller {
                     detail,
                     command,
                 }),
+                // Tandem shows no questions yet: Claude Code's AskUserQuestion is switched off.
+                HostRequest::Question { .. } => {
+                    self.respond(&id, ResponseBody::dismissed_question())
+                }
             },
             // Claude's name for a task, or a job's output; any other reply has nobody waiting
             // for it any more.
@@ -1098,7 +1103,7 @@ impl Controller {
 
     fn event(&mut self, event: Event) {
         match event {
-            Event::TurnStarted { .. } | Event::Unknown => {}
+            Event::TurnStarted { .. } | Event::QuestionCancelled { .. } | Event::Unknown => {}
             Event::PermissionModeFallback { wanted, reason } => {
                 self.permission_mode_fallback(wanted, &reason);
             }

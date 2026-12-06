@@ -19,6 +19,12 @@ import {
   isMcpEdit,
   mayEdit,
 } from './policy.mjs';
+import {
+  QUESTION_TOOL,
+  UNANSWERED_CAPABILITY,
+  answeredInput,
+  questionRequest,
+} from './questions.mjs';
 import { TANDEM_TOOL_NAMES, createTandemServer } from './tools.mjs';
 import {
   autoCompactAt,
@@ -191,6 +197,8 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   let ready = false;
   let closed = false;
   let assistantError = null;
+  /** The capabilities Claude Code listed in its init message. */
+  let capabilities = new Set();
   const applied = {
     model: openFrame.model ?? 'default',
     effort: openFrame.effort ?? null,
@@ -315,8 +323,52 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
     }
   }
 
+  /**
+   * The host's response to `answer` (an `askHost` promise), or `null` once `signal` aborts
+   * first, after telling Tandem with the event `cancelEvent`.
+   */
+  function awaitHost(answer, signal, cancelEvent) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const cancel = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        emit({ event: cancelEvent, id: answer.requestId });
+        resolve(null);
+      };
+      if (signal?.aborted) {
+        cancel();
+        return;
+      }
+      signal?.addEventListener('abort', cancel, { once: true });
+      answer.then((response) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        signal?.removeEventListener('abort', cancel);
+        resolve(response);
+      });
+    });
+  }
+
   function canUseTool(toolName, input, options = {}) {
     const args = input ?? {};
+    if (toolName === QUESTION_TOOL) {
+      // Claude Code asks for AskUserQuestion in every permission mode: it needs the user.
+      const answer = askHost({ request: 'question', questions: questionRequest(args) });
+      return awaitHost(answer, options.signal, 'question_cancelled').then((response) =>
+        response === null
+          ? { ...DECLINED }
+          : {
+              behavior: 'allow',
+              updatedInput: answeredInput(args, response, capabilities.has(UNANSWERED_CAPABILITY)),
+              decisionClassification: 'user_temporary',
+            },
+      );
+    }
     const { policy, mode, outsideTurn } = rulesNow();
     if (isMcpEdit(toolName, args) && !mayEdit(policy, mode, outsideTurn)) {
       return Promise.resolve(deny(editRefusal(policy)));
@@ -352,35 +404,11 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
       command: toolName === 'Bash' ? String(args.command ?? '') : null,
       path: options.blockedPath ?? args.file_path ?? null,
     });
-    const { signal } = options;
-    return new Promise((resolve) => {
-      let settled = false;
-      const cancel = () => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        emit({ event: 'permission_cancelled', id: answer.requestId });
-        resolve({ ...DECLINED });
-      };
-      if (signal?.aborted) {
-        cancel();
-        return;
-      }
-      signal?.addEventListener('abort', cancel, { once: true });
-      answer.then((response) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        signal?.removeEventListener('abort', cancel);
-        resolve(
-          response?.allow === true
-            ? { behavior: 'allow', updatedInput: args, decisionClassification: 'user_temporary' }
-            : { ...DECLINED },
-        );
-      });
-    });
+    return awaitHost(answer, options.signal, 'permission_cancelled').then((response) =>
+      response?.allow === true
+        ? { behavior: 'allow', updatedInput: args, decisionClassification: 'user_temporary' }
+        : { ...DECLINED },
+    );
   }
 
   function buildOptions() {
@@ -403,6 +431,8 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
         'EnterWorktree',
         'ExitWorktree',
       ],
+      // Claude writes option previews as HTML fragments, which Tandem's question dialog shows.
+      toolConfig: { askUserQuestion: { previewFormat: 'html' } },
       systemPrompt: { type: 'preset', preset: 'claude_code', append: openFrame.system_append },
       settingSources: openFrame.use_my_setup ? ['user', 'project', 'local'] : [],
       ...(openFrame.use_my_setup ? { skills: 'all' } : { strictMcpConfig: true }),
@@ -453,6 +483,11 @@ export function createSession({ sdk, emit, askHost, open: openFrame, env }) {
   }
 
   function onInit(message) {
+    capabilities = new Set(
+      (Array.isArray(message.capabilities) ? message.capabilities : []).filter(
+        (name) => typeof name === 'string',
+      ),
+    );
     const verdict = checkInit(message);
     if (verdict.ok) {
       return;

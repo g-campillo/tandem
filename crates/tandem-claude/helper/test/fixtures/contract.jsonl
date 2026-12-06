@@ -109,6 +109,20 @@
 {"dir":"from_helper","frame":{"v":1,"type":"reply","id":18,"ok":false,"error":{"code":"no_turn","message":"Claude is not working on a turn that can take a message."}}}
 {"dir":"to_helper","frame":{"v":1,"type":"set_standing","id":19,"policy":"agent","permission_mode":"ask"}}
 {"dir":"from_helper","frame":{"v":1,"type":"reply","id":19,"ok":true,"data":{}}}
+{"dir":"to_helper","frame":{"v":1,"type":"turn","id":20,"text":"question","policy":"discuss","model":"default","effort":null,"permission_mode":"ask"}}
+{"dir":"from_helper","frame":{"v":1,"type":"reply","id":20,"ok":true,"data":{}}}
+{"dir":"from_helper","frame":{"v":1,"type":"event","event":"turn_started","turn":20}}
+{"dir":"from_helper","frame":{"v":1,"type":"request","id":"r3","request":"question","questions":[{"question":"Which layout should the page use?","header":"Layout","multi_select":false,"options":[{"label":"Sidebar","description":"Navigation on the left","preview":"<p><b>Sidebar</b> layout</p><script>document.body.textContent=1</script>"},{"label":"Top bar","description":"Navigation across the top","preview":"<p><b>Top bar</b> layout, <a href=https://example.com>a link</a></p>"}]},{"question":"Which checks should run?","header":"Checks","multi_select":true,"options":[{"label":"Tests","description":"cargo test","preview":null},{"label":"Lint","description":"cargo clippy","preview":null}]}]}}
+{"dir":"to_helper","frame":{"v":1,"type":"response","id":"r3","answers":{"Which layout should the page use?":"Sidebar","Which checks should run?":"Tests, Lint"},"previews":{"Which layout should the page use?":"<p><b>Sidebar</b> layout</p><script>document.body.textContent=1</script>"}}}
+{"dir":"from_helper","frame":{"v":1,"type":"event","event":"assistant_text","text":"answers: {\"Which layout should the page use?\":\"Sidebar\",\"Which checks should run?\":\"Tests, Lint\"}"}}
+{"dir":"from_helper","frame":{"v":1,"type":"event","event":"turn_finished","turn":20,"status":"completed","error":null}}
+{"dir":"to_helper","frame":{"v":1,"type":"turn","id":21,"text":"question_cancel","policy":"discuss","model":"default","effort":null,"permission_mode":"ask"}}
+{"dir":"from_helper","frame":{"v":1,"type":"reply","id":21,"ok":true,"data":{}}}
+{"dir":"from_helper","frame":{"v":1,"type":"event","event":"turn_started","turn":21}}
+{"dir":"from_helper","frame":{"v":1,"type":"request","id":"r4","request":"question","questions":[{"question":"Which layout should the page use?","header":"Layout","multi_select":false,"options":[{"label":"Sidebar","description":"Navigation on the left","preview":"<p><b>Sidebar</b> layout</p><script>document.body.textContent=1</script>"},{"label":"Top bar","description":"Navigation across the top","preview":"<p><b>Top bar</b> layout, <a href=https://example.com>a link</a></p>"}]},{"question":"Which checks should run?","header":"Checks","multi_select":true,"options":[{"label":"Tests","description":"cargo test","preview":null},{"label":"Lint","description":"cargo clippy","preview":null}]}]}}
+{"dir":"from_helper","frame":{"v":1,"type":"event","event":"question_cancelled","id":"r4"}}
+{"dir":"from_helper","frame":{"v":1,"type":"event","event":"assistant_text","text":"deny"}}
+{"dir":"from_helper","frame":{"v":1,"type":"event","event":"turn_finished","turn":21,"status":"completed","error":null}}
 {"dir":"to_helper","frame":{"v":1,"type":"refresh_usage","id":9}}
 {"dir":"from_helper","frame":{"v":1,"type":"reply","id":9,"ok":true,"data":{}}}
 {"dir":"to_helper","frame":{"v":1,"type":"close_session","id":10}}
