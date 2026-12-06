@@ -3,12 +3,13 @@
 mod support;
 
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use support::{
-    Harness, event, expect, hello, open_ok, permission_request, preamble, reply_error, reply_ok,
-    session_data, tool_request, turn_finished, turn_ok, turn_ok_with,
+    Harness, event, expect, hello, open_ok, permission_request, preamble, question_request,
+    reply_error, reply_ok, session_data, tool_request, turn_finished, turn_ok, turn_ok_with,
 };
 use tandem_claude::prompts::SYSTEM_APPEND;
 use tandem_claude::view::plan_actions_visible;
@@ -1250,6 +1251,157 @@ fn permission_cards_are_answered_cancelled_and_denied_by_stop() {
         .position(|frame| frame["type"] == "interrupt")
         .unwrap();
     assert!(deny < interrupt);
+    harness.finish();
+}
+
+/// One single-choice question: an option with a preview and one without.
+fn layout_question() -> Value {
+    json!([{
+        "question": "Which layout?",
+        "header": "Layout",
+        "multi_select": false,
+        "options": [
+            {"label": "Sidebar", "description": "Menu on the left", "preview": "<p>Sidebar</p>"},
+            {"label": "Top bar", "description": "Menu on top", "preview": null}
+        ]
+    }])
+}
+
+/// The answer that chooses Sidebar, with its preview.
+fn sidebar_answer(request: &str) -> Command {
+    Command::AnswerQuestion {
+        request: request.into(),
+        answers: BTreeMap::from([("Which layout?".to_owned(), "Sidebar".to_owned())]),
+        previews: BTreeMap::from([("Which layout?".to_owned(), "<p>Sidebar</p>".to_owned())]),
+    }
+}
+
+/// The request id of the pending question, if any.
+fn pending_request(state: &ChatState) -> Option<&str> {
+    state
+        .pending_question
+        .as_ref()
+        .map(|pending| pending.request.as_str())
+}
+
+#[test]
+fn questions_are_answered_dismissed_and_cancelled() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                question_request("r1", layout_question()),
+                expect(json!({"type": "response", "id": "r1",
+                    "answers": {"Which layout?": "Sidebar"},
+                    "previews": {"Which layout?": "<p>Sidebar</p>"}})),
+                question_request("r2", layout_question()),
+                expect(json!({"type": "response", "id": "r2", "answers": {}, "dismissed": true})),
+                question_request("r3", layout_question()),
+                event(json!({"event": "question_cancelled", "id": "r3"})),
+                assistant("Done."),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Build the page".into()));
+
+    let state = harness.wait_for("the first question", |state| {
+        pending_request(state) == Some("r1")
+    });
+    let questions = &state.pending_question.as_ref().unwrap().questions;
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].question, "Which layout?");
+    assert!(!questions[0].multi_select);
+    assert_eq!(
+        questions[0].options[0].preview.as_deref(),
+        Some("<p>Sidebar</p>")
+    );
+    assert_eq!(questions[0].options[1].preview, None);
+
+    // An answer to a question that no longer waits is dropped.
+    harness.send(sidebar_answer("r0"));
+    harness.send(sidebar_answer("r1"));
+
+    harness.wait_for("the second question", |state| {
+        pending_request(state) == Some("r2")
+    });
+    harness.send(Command::DismissQuestion {
+        request: "r2".into(),
+    });
+
+    let state = finished_with(&harness, "Done.");
+    assert_eq!(state.pending_question, None);
+    harness.finish();
+}
+
+#[test]
+fn stop_dismisses_a_pending_question_before_the_interrupt() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                question_request("r1", layout_question()),
+                expect(json!({"type": "response", "id": "r1", "dismissed": true})),
+                expect(json!({"type": "interrupt"})),
+                reply_ok(json!({})),
+                turn_finished(3, "interrupted"),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Build the page".into()));
+    harness.wait_for("the question", |state| state.pending_question.is_some());
+
+    harness.send(Command::Stop);
+    let state = harness.wait_for("the stopped turn", |state| state.turn.is_none());
+    assert_eq!(state.pending_question, None);
+    let sent = harness.sent();
+    let dismissal = sent
+        .iter()
+        .position(|frame| frame["type"] == "response" && frame["id"] == "r1")
+        .unwrap();
+    let interrupt = sent
+        .iter()
+        .position(|frame| frame["type"] == "interrupt")
+        .unwrap();
+    assert!(dismissal < interrupt);
+    harness.finish();
+}
+
+#[test]
+fn a_question_that_comes_while_another_waits_is_dismissed_at_once() {
+    let harness = Harness::started(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![
+                question_request("r1", layout_question()),
+                question_request("r2", layout_question()),
+                expect(json!({"type": "response", "id": "r2", "dismissed": true})),
+                expect(json!({"type": "response", "id": "r1",
+                    "answers": {"Which layout?": "Sidebar"}})),
+                assistant("Done."),
+                turn_finished(3, "completed"),
+            ],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Build the page".into()));
+    harness.wait_sent("the second question dismissed", |sent| {
+        sent.iter()
+            .any(|frame| frame["type"] == "response" && frame["id"] == "r2")
+    });
+
+    assert_eq!(pending_request(&harness.state()), Some("r1"));
+    harness.send(sidebar_answer("r1"));
+    let state = finished_with(&harness, "Done.");
+    assert_eq!(state.pending_question, None);
     harness.finish();
 }
 

@@ -62,7 +62,7 @@ pub(super) fn folder_missing(root: &str) -> bool {
 pub(super) enum Dot {
     /// Claude works: a spinner.
     Running,
-    /// A permission card waits for the user: a dot in the warning colour.
+    /// A permission card or Claude's questions wait for the user: a dot in the warning colour.
     Waiting,
 }
 

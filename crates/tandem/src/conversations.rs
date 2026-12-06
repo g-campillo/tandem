@@ -12,7 +12,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tandem_claude::view::{self, claude_works};
+use tandem_claude::view::{self, claude_works, waits_for_user};
 use tandem_claude::{
     ChatState, Command, Companion, CompanionConfig, CompanionLink, Connection, Signal, TurnGate,
     gate,
@@ -300,7 +300,7 @@ impl Conversations {
                 let state = live.companion.state();
                 ConversationActivity {
                     running: claude_works(&state),
-                    waiting: state.pending_permission.is_some(),
+                    waiting: waits_for_user(&state),
                 }
             })
     }
@@ -509,7 +509,7 @@ impl Live {
                 .filter(|viewer| viewer.strong_count() > 0)
                 .count(),
             running: claude_works(&state),
-            waiting: state.pending_permission.is_some(),
+            waiting: waits_for_user(&state),
             preparing: state.preparing_takeover,
             suspended: state.connection == Connection::Suspended,
         }

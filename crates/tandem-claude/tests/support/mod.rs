@@ -590,6 +590,11 @@ pub fn permission_request(id: &str, command: &str) -> Value {
         "command": command, "path": null}})
 }
 
+/// Claude's questions (AskUserQuestion) with the helper's request id `id`.
+pub fn question_request(id: &str, questions: Value) -> Value {
+    json!({"send": {"type": "request", "id": id, "request": "question", "questions": questions}})
+}
+
 /// Polls `gate` until it holds `count` claims, for up to `WAIT_LIMIT`.
 pub fn wait_for_claims(gate: &TurnGate, count: usize) {
     let deadline = Instant::now() + WAIT_LIMIT;

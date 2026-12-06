@@ -12,16 +12,16 @@ use crate::prompts::{self, cut};
 use crate::protocol::{
     Event, HelloData, HostRequest, Incoming, JobOutputData, NameData, OpenSession, Outgoing,
     PROTOCOL_VERSION, Policy, ResponseBody, SessionData, Steer, SubagentKind, Turn, TurnStatus,
-    WireError,
+    UserQuestion, WireError,
 };
 use crate::queue::{SendAction, send_action};
 use crate::state::{
     BufferText, CacheState, ChatState, Command, CompanionConfig, Connection, ContextUsage,
-    HostAnswer, HostAsk, HostQuestion, InstallInfo, JobOutput, LimitWindow, Progress,
-    QueuedMessage, Signal, SubagentEntry, TurnKind, UserMessage,
+    HostAnswer, HostAsk, HostQuestion, InstallInfo, JobOutput, LimitWindow, PendingQuestion,
+    Progress, QueuedMessage, Signal, SubagentEntry, TurnKind, UserMessage,
 };
 use crate::takeover;
-use crate::view::claude_works;
+use crate::view::{claude_works, waits_for_user};
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -588,6 +588,21 @@ impl Controller {
             Command::StopJob(job) => self.stop_job(job),
             Command::ReadJobOutput(job) => self.read_job_output(job),
             Command::Permission { allow } => self.answer_permission(allow),
+            Command::AnswerQuestion {
+                request,
+                answers,
+                previews,
+            } => self.answer_question(
+                &request,
+                ResponseBody::Question {
+                    answers,
+                    previews,
+                    dismissed: false,
+                },
+            ),
+            Command::DismissQuestion { request } => {
+                self.answer_question(&request, ResponseBody::dismissed_question())
+            }
             Command::SetModel(value) => self.set_model(value),
             Command::SetEffort(value) => self.set_effort(value),
             Command::SetUseMySetup(value) => self.set_use_my_setup(value),
@@ -827,11 +842,11 @@ impl Controller {
     }
 
     /// Closes the session and the helper of an idle conversation; `Reconnect` resumes it.
-    /// A conversation where Claude works (a turn, or work it started), waits for a permission
-    /// or prepares a takeover stays open.
+    /// A conversation where Claude works (a turn, or work it started), waits for the user (a
+    /// permission or Claude's questions) or prepares a takeover stays open.
     fn suspend(&mut self) {
         let state = self.snapshot();
-        if claude_works(&state) || state.pending_permission.is_some() || state.preparing_takeover {
+        if claude_works(&state) || waits_for_user(&state) || state.preparing_takeover {
             return;
         }
         if let Some(client) = &self.client {
@@ -1077,10 +1092,7 @@ impl Controller {
                     detail,
                     command,
                 }),
-                // Tandem shows no questions yet: Claude Code's AskUserQuestion is switched off.
-                HostRequest::Question { .. } => {
-                    self.respond(&id, ResponseBody::dismissed_question())
-                }
+                HostRequest::Question { questions } => self.question_requested(id, questions),
             },
             // Claude's name for a task, or a job's output; any other reply has nobody waiting
             // for it any more.
@@ -1103,7 +1115,8 @@ impl Controller {
 
     fn event(&mut self, event: Event) {
         match event {
-            Event::TurnStarted { .. } | Event::QuestionCancelled { .. } | Event::Unknown => {}
+            Event::TurnStarted { .. } | Event::Unknown => {}
+            Event::QuestionCancelled { id } => self.question_cancelled(&id),
             Event::PermissionModeFallback { wanted, reason } => {
                 self.permission_mode_fallback(wanted, &reason);
             }
@@ -1328,15 +1341,16 @@ impl Controller {
     }
 
     /// Ends the running turn: drops streaming text and progress, marks an unanswered
-    /// permission card denied and appends `notice` when given. Tool calls still waiting for
-    /// a result keep none. The gate claim goes, unless Claude Code works on beyond the turn
-    /// (`settle_claim`).
+    /// permission card denied, drops a pending question and appends `notice` when given.
+    /// Tool calls still waiting for a result keep none. The gate claim goes, unless Claude
+    /// Code works on beyond the turn (`settle_claim`).
     fn end_turn(&mut self, notice: Option<String>) {
         if !gate::works_beyond_turn(&self.snapshot()) {
             // Before the shown turn ends, so whoever sees it end finds the claim gone.
             self.claim = None;
         }
         self.deny_permissions(false);
+        self.dismiss_question(false);
         let item = notice.and_then(|text| self.store_item(ItemKind::Notice { text }));
         self.update(|state| {
             state.streaming = None;
@@ -1360,6 +1374,7 @@ impl Controller {
             return self.update(|state| state.unprompted_turn = None);
         }
         self.deny_permissions(false);
+        self.dismiss_question(false);
         let notice = if state.stopping {
             self.store_item(ItemKind::Notice {
                 text: STOPPED_NOTICE.into(),
@@ -1597,6 +1612,51 @@ impl Controller {
             }
             state.pending_permission = None;
         });
+    }
+
+    // ----- Questions -----
+
+    /// Shows Claude's questions. A call with none, or one that comes while other questions
+    /// wait, is dismissed at once: the dialog shows one call's questions at a time.
+    fn question_requested(&mut self, request: String, questions: Vec<UserQuestion>) {
+        if questions.is_empty() || self.snapshot().pending_question.is_some() {
+            return self.respond(&request, ResponseBody::dismissed_question());
+        }
+        self.update(|state| state.pending_question = Some(PendingQuestion { request, questions }));
+    }
+
+    /// Sends the user's answer to the pending question `request`. An answer to a question
+    /// that no longer waits is dropped.
+    fn answer_question(&mut self, request: &str, body: ResponseBody) {
+        if self.question_waits(request) {
+            self.respond(request, body);
+            self.update(|state| state.pending_question = None);
+        }
+    }
+
+    /// Claude Code withdrew question `request`, as when the turn was interrupted.
+    fn question_cancelled(&mut self, request: &str) {
+        if self.question_waits(request) {
+            self.update(|state| state.pending_question = None);
+        }
+    }
+
+    /// Clears the pending question, and dismisses it to the helper when `respond` is set.
+    fn dismiss_question(&mut self, respond: bool) {
+        let Some(pending) = self.snapshot().pending_question.clone() else {
+            return;
+        };
+        if respond {
+            self.respond(&pending.request, ResponseBody::dismissed_question());
+        }
+        self.update(|state| state.pending_question = None);
+    }
+
+    fn question_waits(&self, request: &str) -> bool {
+        self.snapshot()
+            .pending_question
+            .as_ref()
+            .is_some_and(|pending| pending.request == request)
     }
 
     // ----- Commands -----
@@ -1974,6 +2034,7 @@ impl Controller {
         }
         self.pause_queue();
         self.deny_permissions(true);
+        self.dismiss_question(true);
         self.update(|state| state.stopping = true);
         if let Err(error) = self.request(|id| Outgoing::Interrupt { id }, COMMAND_TIMEOUT)
             && !self.closed_queued()
@@ -2031,6 +2092,7 @@ impl Controller {
             state.tasks = tasks;
             state.streaming = None;
             state.pending_permission = None;
+            state.pending_question = None;
             state.banner = None;
             state.guidance = None;
             state.subagents.clear();
