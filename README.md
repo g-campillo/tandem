@@ -31,7 +31,7 @@ Tandem opens in the Agents view. Your projects are on the left, each with its co
 - **Open Folder…** (the folder icon above the projects, or ⌘O) opens a project and shows its conversation. The **+** that shows when you point at a project starts a new conversation in that project.
 - A new conversation asks who builds: **Claude builds** or **I build**. Your last choice is selected.
 - A project lists its newest eight conversations. **Show all** lists the others, and **Show fewer** hides them again.
-- A dot after a conversation shows that Claude works in it (accent colour) or waits for you, on a permission card or Claude's questions (warning colour).
+- A spinner after a conversation shows that Claude works in it; a dot in the warning colour shows that it waits for you, on a permission card or Claude's questions.
 - The **Agents | Code** switch in the title bar, or ⌘E, shows the Code view: the editor for the selected conversation's project, with the same conversation in the chat pane. ⌘E again shows the Agents view.
 - **Open file** on a step card switches to the Code view and opens the file.
 - A project whose folder is gone shows `Folder not found`. Its conversations still show, and its Code view says `Folder not found: <path>`.

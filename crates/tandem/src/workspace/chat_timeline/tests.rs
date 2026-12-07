@@ -95,6 +95,35 @@ fn tool_dots_follow_the_result_and_the_turn() {
 }
 
 #[test]
+fn dot_marks_differ_by_shape() {
+    assert_eq!(dot_mark(DotState::Plain), (DotMark::Filled, None));
+    assert_eq!(
+        dot_mark(DotState::Working),
+        (DotMark::Ring, Some("Running"))
+    );
+    assert_eq!(dot_mark(DotState::Done), (DotMark::Check, Some("Done")));
+    assert_eq!(dot_mark(DotState::Failed), (DotMark::Cross, Some("Failed")));
+    assert_eq!(
+        dot_mark(DotState::Stopped),
+        (DotMark::Square, Some("Stopped"))
+    );
+    let states = [
+        DotState::Plain,
+        DotState::Working,
+        DotState::Done,
+        DotState::Failed,
+        DotState::Stopped,
+    ];
+    let marks: Vec<DotMark> = states.into_iter().map(|state| dot_mark(state).0).collect();
+    for (index, mark) in marks.iter().enumerate() {
+        assert!(
+            !marks[index + 1..].contains(mark),
+            "{mark:?} marks two states"
+        );
+    }
+}
+
+#[test]
 fn old_history_tool_calls_get_a_plain_dot() {
     let old = ItemKind::activity(ActivityKind::Read, "src/cli.rs");
     assert_eq!(dot_state(&old, false), DotState::Plain);

@@ -39,6 +39,10 @@ const CONVERSATION_INDENT: f32 = 20.;
 /// The size of the dot beside a conversation that waits for the user.
 const DOT_SIZE: f32 = 6.;
 
+/// The size of the slot after a conversation's title that holds its spinner or its dot,
+/// so both sit in the same place and every title ends at the same point.
+const INDICATOR_SLOT: f32 = 14.;
+
 /// The hover group of a project's row, whose + shows only under the pointer.
 const PROJECT_ROW: &str = "sidebar-project";
 
@@ -563,22 +567,30 @@ impl Shell {
                 .accessibility_label(row_label(&task.title, activity))
                 .child(div().min_w_0().truncate().child(task.title.clone()))
                 .child(div().flex_1())
-                .children(dot(activity).map(|dot| {
-                    match dot {
-                        Dot::Running => div().flex_none().ml_2().child(
-                            Spinner::new()
-                                .icon(Icon::new(Lucide::LoaderCircle))
-                                .color(p.accent)
-                                .xsmall(),
-                        ),
-                        Dot::Waiting => div()
-                            .flex_none()
-                            .ml_2()
-                            .size(px(DOT_SIZE))
-                            .rounded_full()
-                            .bg(p.warning),
-                    }
-                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .ml_2()
+                        .size(px(INDICATOR_SLOT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(dot(activity).map(|dot| {
+                            match dot {
+                                Dot::Running => Spinner::new()
+                                    .icon(Icon::new(Lucide::LoaderCircle))
+                                    .color(p.accent)
+                                    .xsmall()
+                                    .ease(linear)
+                                    .into_any_element(),
+                                Dot::Waiting => div()
+                                    .size(px(DOT_SIZE))
+                                    .rounded_full()
+                                    .bg(p.warning)
+                                    .into_any_element(),
+                            }
+                        })),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_from_sidebar(root.clone(), id.clone(), window, cx)
                 }));
