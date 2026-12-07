@@ -4,7 +4,7 @@ use super::composer_attach::attachment_chip;
 use super::composer_logic::{add_attachments, merge_draft};
 use super::conversation::{ConversationRequest, ConversationView};
 use super::*;
-use crate::appearance::{RADIUS_CONTROL, interface_text, palette};
+use crate::appearance::{RADIUS_CONTROL, TextRole, interface_text, palette};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _};
 use tandem_claude::ChatState;
@@ -36,7 +36,7 @@ impl ConversationView {
             .gap_1()
             .min_w_0()
             .child(
-                interface_text(-1., cx)
+                interface_text(TextRole::Small, cx)
                     .min_w_0()
                     .truncate()
                     .text_color(p.secondary_foreground)

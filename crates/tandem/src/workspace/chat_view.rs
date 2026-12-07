@@ -19,8 +19,9 @@ use super::panels::code_note;
 use super::tool_icons::tool_icon;
 use super::*;
 use crate::appearance::{
-    Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, navigation_button,
-    palette, panel_error, path_button, row_height, solid_section, truncating_button, ui_fonts,
+    Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, compact_button, interface_text,
+    navigation_button, palette, panel_error, path_button, row_height, solid_section,
+    truncating_button, ui_fonts,
 };
 use crate::conversations::conversations;
 use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
@@ -138,7 +139,7 @@ fn copied_label(side: CopiedSide, p: Palette, cx: &App) -> Div {
     .flex()
     .items_center()
     .child(
-        interface_text(-1., cx)
+        interface_text(TextRole::Small, cx)
             .px_2()
             .py(px(2.))
             .rounded(px(RADIUS_CONTROL))
@@ -348,7 +349,7 @@ impl ConversationView {
                 cx,
             );
             let label = fence_label(block.lang().as_deref()).map(|label| {
-                interface_text(-2., cx)
+                interface_text(TextRole::Caption, cx)
                     .text_color(p.secondary_foreground)
                     .child(label)
             });

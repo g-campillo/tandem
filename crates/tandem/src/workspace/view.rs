@@ -5,9 +5,9 @@ use super::fonts::FaceStyle;
 use super::pane_logic::{pane_geometry, row_width, terminal_columns};
 use super::*;
 use crate::appearance::{
-    PANEL_CORNER_INSET, PANEL_INSET, RADIUS_PANEL_INNER, compact_button, compact_button_in,
-    glass_panel, interface_text, navigation_button, palette, path_button, path_button_in,
-    row_height, tree_button,
+    PANEL_CORNER_INSET, PANEL_INSET, RADIUS_PANEL_INNER, TextRole, compact_button,
+    compact_button_in, glass_panel, interface_text, navigation_button, palette, path_button,
+    path_button_in, row_height, tree_button,
 };
 use crate::scrolling::{VerticalOnly as _, side_scroll};
 use gpui_kit::assets::IconName as Lucide;
@@ -246,7 +246,7 @@ impl Workspace {
                     .icon(file_icon_image(file_icon(&path)))
                     .accessibility_label(tab_name(&path, dirty, tab.saving))
                     .tooltip(path.clone())
-                    .child(interface_text(0., cx).child(label.clone()))
+                    .child(interface_text(TextRole::Body, cx).child(label.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this
                             .tabs
@@ -435,7 +435,7 @@ impl Workspace {
             .min_h_0()
             .vertical_only()
             .child(
-                interface_text(0., cx)
+                interface_text(TextRole::Body, cx)
                     .v_flex()
                     .w_full()
                     .min_h(relative(1.0))
@@ -446,7 +446,7 @@ impl Workspace {
                     .p_6()
                     .text_color(p.secondary_foreground)
                     .child(
-                        interface_text(3., cx)
+                        interface_text(TextRole::Title, cx)
                             .font_semibold()
                             .text_color(p.foreground)
                             .child(if self.project.is_some() {
@@ -773,7 +773,7 @@ impl Render for Workspace {
                         .border_color(p.border)
                         .bg(p.surface)
                         .child(
-                            interface_text(3., cx)
+                            interface_text(TextRole::Title, cx)
                                 .font_semibold()
                                 .child("Recent projects"),
                         )

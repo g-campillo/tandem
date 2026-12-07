@@ -5,7 +5,9 @@
 //! while the window shows the rings: with the chat panel hidden, or the window hidden,
 //! nothing is drawn. Where the row is narrow, the rings show without captions.
 
-use crate::appearance::{Palette, RADIUS_CARD, RADIUS_CONTROL, interface_text, palette, ui_fonts};
+use crate::appearance::{
+    Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, interface_text, palette, ui_fonts,
+};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::progress::ProgressCircle;
@@ -133,7 +135,7 @@ impl UsageRings {
         let color = ring_color(ring.level, p);
         let key = ring.kind.key();
         let caption = self.captions_shown.then(|| {
-            interface_text(-2., cx)
+            interface_text(TextRole::Caption, cx)
                 .text_color(p.secondary_foreground)
                 .child(ring.caption.clone())
         });
@@ -373,7 +375,7 @@ fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
         .lines
         .iter()
         .any(|line| matches!(line, CardLine::Part(_)));
-    interface_text(0., cx)
+    interface_text(TextRole::Body, cx)
         .font_features(tabular_figures(&face.features))
         .id(SharedString::from(format!(
             "usage-card-{}",

@@ -51,11 +51,54 @@ impl WorkspaceGeometry {
     }
 }
 
-/// Text in the interface face, `delta` pixels larger than the interface size (smaller when
-/// negative).
-pub fn interface_text(delta: f32, cx: &App) -> Div {
+/// The smallest text Tandem draws, whatever the interface size.
+pub const MIN_TEXT_SIZE: f32 = 10.;
+
+/// The interface's text sizes, named by role and relative to the interface size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextRole {
+    /// Captions and counts under a control: 2 px smaller.
+    Caption,
+    /// Secondary lines and metadata: 1 px smaller.
+    Small,
+    /// Body text.
+    Body,
+    /// A prominent line, such as an empty state's sentence: 1 px larger.
+    Emphasis,
+    /// A view's heading: 3 px larger.
+    Title,
+}
+
+impl TextRole {
+    /// How many pixels larger than the interface size this role's text is (smaller when
+    /// negative).
+    pub fn delta(self) -> f32 {
+        match self {
+            TextRole::Caption => -2.,
+            TextRole::Small => -1.,
+            TextRole::Body => 0.,
+            TextRole::Emphasis => 1.,
+            TextRole::Title => 3.,
+        }
+    }
+}
+
+/// Pure: the pixel size of `role` text for an interface size of `size`, never under
+/// `MIN_TEXT_SIZE`.
+pub fn role_size(role: TextRole, size: f32) -> f32 {
+    (size + role.delta()).max(MIN_TEXT_SIZE)
+}
+
+/// Pure: the height of a file tree or outline row for text of `size` pixels: 1.7 lines,
+/// and never under 24 px.
+pub fn tree_row_height(size: f32) -> f32 {
+    (size * 1.7).round().max(24.)
+}
+
+/// Text in the interface face at `role`'s size.
+pub fn interface_text(role: TextRole, cx: &App) -> Div {
     let face = &ui_fonts(cx).interface;
-    div().face_sized(face, face.size + delta)
+    div().face_sized(face, role_size(role, face.size))
 }
 
 /// The height of a row that is `base` pixels high with the default 13 px text and grows
@@ -140,7 +183,7 @@ pub fn tree_button(
     let label = label.into();
     button
         .small()
-        .h(px((face.size * 1.7).round().max(22.)))
+        .h(px(tree_row_height(face.size)))
         .w_full()
         .min_w_0()
         .justify_start()
@@ -171,7 +214,12 @@ pub fn truncating_button(button: Button, label: impl Into<SharedString>, cx: &Ap
         .py_1()
         .rounded(px(RADIUS_CONTROL))
         .accessibility_label(label.clone())
-        .child(interface_text(0., cx).min_w_0().truncate().child(label))
+        .child(
+            interface_text(TextRole::Body, cx)
+                .min_w_0()
+                .truncate()
+                .child(label),
+        )
 }
 
 /// Shared utility-panel typography and spacing: prose one pixel larger than the
@@ -179,7 +227,7 @@ pub fn truncating_button(button: Button, label: impl Into<SharedString>, cx: &Ap
 pub fn panel_body(cx: &App) -> Div {
     let p = palette(Theme::global(cx).mode);
     let size = ui_fonts(cx).interface.size + 1.;
-    interface_text(1., cx)
+    interface_text(TextRole::Emphasis, cx)
         .flex()
         .flex_col()
         .w_full()
@@ -193,7 +241,7 @@ pub fn panel_body(cx: &App) -> Div {
 
 /// A panel's heading: three pixels larger than the interface's text.
 pub fn panel_heading(content: impl IntoElement, cx: &App) -> Div {
-    interface_text(3., cx)
+    interface_text(TextRole::Title, cx)
         .min_w_0()
         .font_weight(FontWeight::SEMIBOLD)
         .child(content)
@@ -201,7 +249,7 @@ pub fn panel_heading(content: impl IntoElement, cx: &App) -> Div {
 
 /// Secondary text of a panel: one pixel smaller than the interface's.
 pub fn panel_metadata(content: impl IntoElement, cx: &App) -> Div {
-    interface_text(-1., cx)
+    interface_text(TextRole::Small, cx)
         .min_w_0()
         .text_color(palette(Theme::global(cx).mode).secondary_foreground)
         .child(content)

@@ -1,7 +1,7 @@
 use super::{
-    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, card_line_height,
+    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, TextRole, WorkspaceGeometry, card_line_height,
     command_center_size, palette, popup_code_size, project, project_fonts, recolor, rem_size,
-    row_height,
+    role_size, row_height, tree_row_height,
 };
 use crate::workspace::fonts::{Face, Fonts, features};
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors, ThemeStyle};
@@ -253,6 +253,26 @@ fn appearance_rows_keep_their_height_at_13_px_and_grow_pixel_for_pixel_with_larg
     assert_eq!(row_height(24., 10.), 24., "smaller text keeps the row");
     assert_eq!(row_height(24., 20.), 31.);
     assert_eq!(row_height(22., 30.), 39.);
+}
+
+#[test]
+fn appearance_text_roles_keep_a_10px_floor() {
+    assert_eq!(role_size(TextRole::Caption, 13.), 11.);
+    assert_eq!(role_size(TextRole::Title, 13.), 16.);
+    assert_eq!(
+        role_size(TextRole::Caption, 10.),
+        10.,
+        "captions stop at the floor"
+    );
+    assert_eq!(role_size(TextRole::Small, 10.), 10.);
+    assert_eq!(role_size(TextRole::Body, 30.), 30.);
+}
+
+#[test]
+fn appearance_tree_rows_are_at_least_24px() {
+    assert_eq!(tree_row_height(10.), 24.);
+    assert_eq!(tree_row_height(13.), 24.);
+    assert_eq!(tree_row_height(20.), 34.);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use super::agents_terminal::TerminalResize;
 use super::terminal_pane::{Panel, pane_width, panel_order};
 use super::{Shell, SidebarSideGlobal, TerminalWidthGlobal, view_switch};
 use crate::appearance::{
-    PANEL_INSET, compact_button, glass_panel, interface_text, navigation_button, palette,
+    PANEL_INSET, TextRole, compact_button, glass_panel, interface_text, navigation_button, palette,
     panel_metadata, path_button, row_height, ui_fonts,
 };
 use crate::conversations::{ConversationActivity, ConversationEvent, Conversations, conversations};
@@ -318,7 +318,7 @@ impl Shell {
             .gap_3()
             .p_4()
             .vertical_only()
-            .child(interface_text(1., cx).child(NO_CONVERSATION))
+            .child(interface_text(TextRole::Emphasis, cx).child(NO_CONVERSATION))
             .child(
                 compact_button(Button::new("agents-open-folder"), "Open Folder…", cx)
                     .icon(Lucide::FolderOpen)
@@ -354,7 +354,7 @@ impl Shell {
             .pl_3()
             .pr_1()
             .child(
-                interface_text(0., cx)
+                interface_text(TextRole::Body, cx)
                     .flex_1()
                     .min_w_0()
                     .font_semibold()
@@ -653,7 +653,7 @@ impl Shell {
                     .justify_center()
                     .p_4()
                     .child(
-                        interface_text(1., cx)
+                        interface_text(TextRole::Emphasis, cx)
                             .min_w_0()
                             .text_color(p.secondary_foreground)
                             .child(format!("Folder not found: {root}")),

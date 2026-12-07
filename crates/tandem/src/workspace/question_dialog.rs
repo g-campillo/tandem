@@ -5,7 +5,7 @@ use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::*;
 use crate::appearance::{
-    compact_button, interface_text, navigation_button, palette, row_height, ui_fonts,
+    TextRole, compact_button, interface_text, navigation_button, palette, row_height, ui_fonts,
 };
 use crate::native_web::{PreviewLook, WebPreview};
 use gpui_kit::assets::IconName as Lucide;
@@ -341,7 +341,7 @@ impl QuestionDialog {
         };
         column
             .child(
-                interface_text(1., cx)
+                interface_text(TextRole::Emphasis, cx)
                     .font_semibold()
                     .whitespace_normal()
                     .child(question.question.clone()),

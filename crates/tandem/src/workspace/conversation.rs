@@ -11,7 +11,9 @@ use super::fonts::FaceStyle as _;
 use super::question_dialog::{OnScreen, QuestionDialog};
 use super::usage_rings::UsageRings;
 use super::*;
-use crate::appearance::{interface_text, navigation_button, palette, solid_section, ui_fonts};
+use crate::appearance::{
+    TextRole, interface_text, navigation_button, palette, solid_section, ui_fonts,
+};
 use crate::conversations::{
     ConversationActivity, ConversationEvent, ConversationLink, conversations,
 };
@@ -469,7 +471,11 @@ impl ConversationView {
             .min_w_0()
             .p_3()
             .border_1()
-            .child(interface_text(1., cx).font_semibold().child("Who builds?"))
+            .child(
+                interface_text(TextRole::Emphasis, cx)
+                    .font_semibold()
+                    .child("Who builds?"),
+            )
             .child(
                 div()
                     .h_flex()

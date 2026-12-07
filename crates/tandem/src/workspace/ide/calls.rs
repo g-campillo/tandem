@@ -3,7 +3,9 @@
 //! whose branches the language server fills in as they are expanded.
 use super::icons::symbol_icon;
 use super::*;
-use crate::appearance::{compact_button, interface_text, palette, panel_heading, panel_metadata};
+use crate::appearance::{
+    TextRole, compact_button, interface_text, palette, panel_heading, panel_metadata,
+};
 use crate::workspace::panels::note;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -587,7 +589,7 @@ impl Workspace {
                         .justify_start()
                         .accessibility_label(format!("{}, {place}", row.name))
                         .child(
-                            interface_text(0., cx)
+                            interface_text(TextRole::Body, cx)
                                 .h_flex()
                                 .items_center()
                                 .gap_1()
