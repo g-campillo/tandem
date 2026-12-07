@@ -528,6 +528,7 @@ impl Workspace {
             |id: &'static str, label: &'static str, direction| {
                 compact_button(Button::new(id), label, cx)
                     .selected(tree.direction == direction)
+                    .toggled(tree.direction == direction)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.reroot_calls(direction, window, cx)
                     }))

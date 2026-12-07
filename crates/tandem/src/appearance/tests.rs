@@ -1,12 +1,12 @@
 use super::{
     PANEL_CORNER_INSET, RADIUS_PANEL_INNER, TextRole, WorkspaceGeometry, card_line_height,
     command_center_size, palette, popup_code_size, project, project_fonts, recolor, rem_size,
-    role_size, row_height, tree_row_height,
+    role_size, row_height, selected_text, tree_row_height,
 };
 use crate::workspace::fonts::{Face, Fonts, features};
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors, ThemeStyle};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
-use gpui_kit::{FontStyle, HighlightStyle, Hsla, Rgba, WindowAppearance, px, rgb};
+use gpui_kit::{FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, WindowAppearance, px, rgb};
 use std::rc::Rc;
 
 #[test]
@@ -446,6 +446,28 @@ fn appearance_text_and_focus_contrast() {
             assert_contrast(p.secondary_foreground, chrome, 4.5, "chrome secondary text");
             assert_contrast(p.focus.alpha(0.5), chrome, 3., "chrome toolkit focus band");
         }
+    }
+}
+
+#[test]
+fn appearance_selected_text_differs_by_more_than_colour() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let p = palette(mode);
+        let (selected, selected_weight) = selected_text(true, &p);
+        let (other, other_weight) = selected_text(false, &p);
+        assert_eq!(
+            selected_weight,
+            FontWeight::SEMIBOLD,
+            "{mode:?} selected weight"
+        );
+        assert_eq!(other_weight, FontWeight::NORMAL, "{mode:?} other weight");
+        assert_contrast(
+            selected,
+            p.selection,
+            4.5,
+            &format!("{mode:?} selected text"),
+        );
+        assert_contrast(other, p.content, 4.5, &format!("{mode:?} other text"));
     }
 }
 

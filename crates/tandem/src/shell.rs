@@ -890,6 +890,7 @@ pub(crate) fn view_switch(view: ViewKind) -> impl IntoElement {
             .icon(icon)
             .xsmall()
             .selected(view == shows)
+            .toggled(view == shows)
             .tooltip(hint.clone())
             .on_click(move |_, window, cx| {
                 let action: Box<dyn Action> = match shows {

@@ -168,6 +168,7 @@ impl Shell {
             .ghost()
             .xsmall()
             .selected(self.terminal_open)
+            .toggled(self.terminal_open)
             .disabled(unavailable.is_some())
             .accessibility_label(TOGGLE_TERMINAL)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal_pane(window, cx)));

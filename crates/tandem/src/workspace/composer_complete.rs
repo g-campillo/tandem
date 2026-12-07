@@ -11,7 +11,8 @@ use super::fonts::FaceStyle as _;
 use super::ide::{move_selection, scrolled_top, visible_top};
 use super::*;
 use crate::appearance::{
-    Palette, RADIUS_CONTROL, RADIUS_SMALL, palette, popup_surface, row_height, ui_fonts,
+    Palette, RADIUS_CONTROL, RADIUS_SMALL, palette, popup_surface, row_height, selected_text,
+    ui_fonts,
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp};
@@ -500,14 +501,17 @@ fn list_row(
     p: &Palette,
     cx: &Context<ConversationView>,
 ) -> AnyElement {
-    let (text, muted) = if selected {
-        (p.selected_foreground, p.selected_foreground.opacity(0.75))
+    let (text, weight) = selected_text(selected, p);
+    let muted = if selected {
+        p.selected_foreground.opacity(0.75)
     } else {
-        (p.foreground, p.secondary_foreground)
+        p.secondary_foreground
     };
     let icon = |name: Lucide| Icon::new(name).with_size(px(14.)).text_color(muted);
     let row = div()
         .id(("composer-list-row", index))
+        .role(Role::ListBoxOption)
+        .aria_selected(selected)
         .h(px(height))
         .flex_shrink_0()
         .flex()
@@ -545,6 +549,7 @@ fn list_row(
                     .flex_shrink_0()
                     .max_w(px(LIST_WIDTH * 0.5))
                     .truncate()
+                    .font_weight(weight)
                     .child(label),
             )
             .when(!command.hint.is_empty(), |row| {
@@ -575,7 +580,7 @@ fn list_row(
                 (Lucide::File, entry.name.clone())
             };
             row.child(icon(kind))
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().min_w_0().truncate().font_weight(weight).child(name))
         }
         ListRows::Files { rows, .. } => {
             let file = &rows[index];
@@ -585,6 +590,7 @@ fn list_row(
                         .flex_shrink_0()
                         .max_w(px(LIST_WIDTH * 0.5))
                         .truncate()
+                        .font_weight(weight)
                         .child(file.label.clone()),
                 )
                 .child(

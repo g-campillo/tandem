@@ -6,7 +6,6 @@ use gpui_kit::component::{
     Icon, Selectable, Sizable, StyledExt, TITLE_BAR_HEIGHT, Theme, ThemeMode, ThemeStyled,
     ThemeTokens,
 };
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, BoxShadow, Div, Global, Hsla, IntoElement, ParentElement, SharedString, Subscription,
     Window, div, point, rgb,
@@ -697,30 +696,36 @@ fn recolor(style: &mut Option<ThemeStyle>, hex: u32) {
     }
 }
 
-/// Style an existing navigation action without changing its label or handler.
-// Consumed by the following workspace/panel presentation tasks.
-#[allow(dead_code)]
+/// The second cue of a selected row or tab, beside its fill: the text colour and weight.
+/// Selected text is the selected foreground in semibold; other rows are secondary.
+pub fn selected_text(selected: bool, p: &Palette) -> (Hsla, FontWeight) {
+    if selected {
+        (p.selected_foreground, FontWeight::SEMIBOLD)
+    } else {
+        (p.secondary_foreground, FontWeight::NORMAL)
+    }
+}
+
+/// Style an existing navigation action without changing its label or handler. A selected
+/// one has the stronger `selection` fill and the text of `selected_text`.
 pub fn navigation_button(button: Button, selected: bool, cx: &App) -> Button {
     let p = palette(Theme::global(cx).mode);
+    let (foreground, weight) = selected_text(selected, &p);
     button
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(if selected {
-                    p.selected
+                    p.selection
                 } else {
                     Hsla::transparent_black()
                 })
-                .foreground(if selected {
-                    p.selected_foreground
-                } else {
-                    p.foreground
-                })
-                .hover(if selected { p.selected } else { p.hover() })
-                .active(if selected { p.selected } else { p.pressed() }),
+                .foreground(foreground)
+                .hover(if selected { p.selection } else { p.hover() })
+                .active(if selected { p.selection } else { p.pressed() }),
         )
         .selected(selected)
         .rounded(px(RADIUS_CONTROL))
-        .when(selected, |button| button.font_weight(FontWeight::SEMIBOLD))
+        .font_weight(weight)
 }
 
 /// Give an existing section a solid, readable surface.

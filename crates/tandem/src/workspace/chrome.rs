@@ -5,7 +5,9 @@ use super::commands::shortcut;
 use super::fonts::FaceStyle as _;
 use super::pane_logic::ACTIVITY_BAR;
 use super::*;
-use crate::appearance::{RADIUS_CONTROL, RADIUS_SMALL, command_center_size, palette, row_height};
+use crate::appearance::{
+    RADIUS_CONTROL, RADIUS_SMALL, command_center_size, palette, row_height, selected_text,
+};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
@@ -76,6 +78,14 @@ impl Workspace {
             PaneSide::Left => (IconName::PanelLeft, IconName::PanelRight),
             PaneSide::Right => (IconName::PanelRight, IconName::PanelLeft),
         };
+        // Beside the toolkit's selected fill, the icon's colour says whether the switch is on.
+        let switch_icon =
+            |icon: IconName, on: bool| Icon::new(icon).text_color(selected_text(on, &p).0);
+        let (explorer, panel, chat) = (
+            self.commands.explorer_visible,
+            self.bottom.is_some(),
+            self.chat.visible,
+        );
         let switches = div()
             .h_flex()
             .items_center()
@@ -83,10 +93,11 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 Button::new("title-toggle-explorer")
-                    .icon(files_icon)
+                    .icon(switch_icon(files_icon, explorer))
                     .ghost()
                     .xsmall()
-                    .selected(self.commands.explorer_visible)
+                    .selected(explorer)
+                    .toggled(explorer)
                     .accessibility_label("Toggle File Explorer")
                     .tooltip(tooltip(
                         "Toggle File Explorer",
@@ -96,10 +107,11 @@ impl Workspace {
             )
             .child(
                 Button::new("title-toggle-panel")
-                    .icon(IconName::PanelBottom)
+                    .icon(switch_icon(IconName::PanelBottom, panel))
                     .ghost()
                     .xsmall()
-                    .selected(self.bottom.is_some())
+                    .selected(panel)
+                    .toggled(panel)
                     .accessibility_label("Toggle Panel")
                     .tooltip(tooltip("Toggle Panel", shortcut("Toggle Panel")))
                     .on_click(
@@ -108,10 +120,11 @@ impl Workspace {
             )
             .child(
                 Button::new("title-toggle-chat")
-                    .icon(chat_icon)
+                    .icon(switch_icon(chat_icon, chat))
                     .ghost()
                     .xsmall()
-                    .selected(self.chat.visible)
+                    .selected(chat)
+                    .toggled(chat)
                     .accessibility_label("Toggle Chat")
                     .tooltip(tooltip("Toggle Chat", shortcut("Toggle Chat")))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -202,6 +215,7 @@ impl Workspace {
     /// The activity bar: Explorer, Search, Chat, Problems and Terminal at the top and
     /// Settings at the bottom, each drawn as active while what it opens is on screen.
     pub(super) fn activity_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx.theme().mode);
         let shown = self.shown(cx);
         let mut button = |activity: Activity| {
             let (id, icon) = match activity {
@@ -212,10 +226,13 @@ impl Workspace {
                 Activity::Terminal => ("activity-terminal", Icon::new(IconName::SquareTerminal)),
                 Activity::Settings => ("activity-settings", Icon::new(IconName::Settings)),
             };
+            let selected = activity_selected(activity, shown);
             Button::new(id)
-                .icon(icon.size_5())
+                // Beside the toolkit's selected fill, the icon's colour says what is shown.
+                .icon(icon.size_5().text_color(selected_text(selected, &p).0))
                 .ghost()
-                .selected(activity_selected(activity, shown))
+                .selected(selected)
+                .toggled(selected)
                 .accessibility_label(activity.label())
                 .tooltip(tooltip(activity.label(), shortcut(activity.command())))
                 .on_click(

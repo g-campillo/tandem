@@ -7,7 +7,7 @@ use super::*;
 use crate::appearance::{
     PANEL_CORNER_INSET, PANEL_INSET, RADIUS_CONTROL, RADIUS_PANEL_INNER, TextRole, compact_button,
     compact_button_in, glass_panel, interface_text, navigation_button, palette, path_button,
-    path_button_in, row_height, tree_button,
+    path_button_in, row_height, selected_text, tree_button,
 };
 use crate::scrolling::{VerticalOnly as _, side_scroll, vertical_scroll};
 use gpui_kit::assets::IconName as Lucide;
@@ -231,18 +231,17 @@ impl Workspace {
                 let path = tab.document.path.clone();
                 let label = labels[index].clone();
                 let selected_path = path.clone();
+                let (foreground, weight) = selected_text(active, &p);
                 let button = Button::new(SharedString::from(format!("tab:{path}")))
                     .custom(
                         ButtonCustomVariant::new(cx)
                             .color(Hsla::transparent_black())
-                            .foreground(if active {
-                                p.selected_foreground
-                            } else {
-                                p.foreground
-                            })
+                            .foreground(foreground)
                             .hover(Hsla::transparent_black())
                             .active(Hsla::transparent_black()),
                     )
+                    .selected(active)
+                    .font_weight(weight)
                     .small()
                     .h(px(row_height(24., size)))
                     .icon(file_icon_image(file_icon(&path)))
@@ -354,6 +353,7 @@ impl Workspace {
                     .xsmall()
                     .disabled(!open)
                     .selected(comparing)
+                    .toggled(comparing)
                     .accessibility_label(compare_label)
                     .tooltip(tooltip(compare_label, shortcut("Compare with Disk")))
                     .on_click(cx.listener(|this, _, window, cx| this.show_diff(window, cx))),

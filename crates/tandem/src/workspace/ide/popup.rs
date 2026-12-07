@@ -5,7 +5,7 @@ use super::complete::{CompletionState, ROW_HEIGHT, VISIBLE_ROWS};
 use super::icons::completion_icon;
 use crate::appearance::{
     RADIUS_CONTROL, RADIUS_SMALL, card_line_height, palette, popup_code_size, popup_surface,
-    row_height, ui_fonts,
+    row_height, selected_text, ui_fonts,
 };
 use crate::scrolling::VerticalOnly as _;
 use crate::workspace::fonts::{Face, FaceStyle as _};
@@ -50,10 +50,11 @@ pub(super) fn completion_list(
         .map(|(index, row)| {
             let candidate = &list.candidates[row.candidate];
             let selected = index == list.selected;
-            let (text, muted) = if selected {
-                (p.selected_foreground, p.selected_foreground.opacity(0.75))
+            let (text, weight) = selected_text(selected, &p);
+            let muted = if selected {
+                p.selected_foreground.opacity(0.75)
             } else {
-                (p.foreground, p.secondary_foreground)
+                p.secondary_foreground
             };
             let matched = HighlightStyle {
                 color: Some(p.accent),
@@ -64,6 +65,8 @@ pub(super) fn completion_list(
                 .with_highlights(row.matches.iter().map(|range| (range.clone(), matched)));
             div()
                 .id(("completion-row", index))
+                .role(Role::ListBoxOption)
+                .aria_selected(selected)
                 .h(px(height))
                 .flex_shrink_0()
                 .flex()
@@ -88,6 +91,7 @@ pub(super) fn completion_list(
                         .max_w(px(LIST_WIDTH * 0.6))
                         .truncate()
                         .face(face)
+                        .font_weight(weight)
                         .when(candidate.deprecated, |label| label.line_through())
                         .child(label),
                 )
