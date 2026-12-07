@@ -127,6 +127,12 @@ pub fn card_line_height(size: f32) -> f32 {
     (size * 19. / 13.).round()
 }
 
+/// Pure: `rems` at a rem of `rem` pixels, in pixels, for a toolkit setting that takes
+/// pixels but should grow with the interface: 13.75 rem is 220 px at the default 16 px rem.
+pub fn rem_px(rems: f32, rem: f32) -> f32 {
+    rems * rem
+}
+
 /// Toolkit buttons retain their keyboard/accessibility behavior; a child label
 /// in the interface face keeps chrome type independent of the toolkit's spacing basis.
 pub fn compact_button(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {

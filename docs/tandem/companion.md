@@ -183,7 +183,7 @@ Tandem runs every Claude turn under one of five policies. Discussing and plannin
 
 ### Permissions
 
-The **Permissions** button next to Model and Effort, and the same control in Settings (⌘,) → **Claude**, chooses how often Claude asks before it acts:
+The **Permissions** button next to Model and Effort, and the **Permissions** choices in Settings (⌘,) → **Claude**, choose how often Claude asks before it acts:
 
 - **Ask** (the default). Tandem asks you, with an Allow/Deny card, before a command it does not allow by itself.
 - **Auto.** Claude Code's auto mode: its safety check lets routine actions run and asks only about risky ones, with the same card. Tandem's own rules add no cards.

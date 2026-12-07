@@ -1,7 +1,7 @@
 use super::{
     PANEL_CORNER_INSET, RADIUS_PANEL_INNER, TextRole, WorkspaceGeometry, card_line_height,
-    command_center_size, palette, popup_code_size, project, project_fonts, recolor, rem_size,
-    role_size, row_height, selected_text, tree_row_height,
+    command_center_size, palette, popup_code_size, project, project_fonts, recolor, rem_px,
+    rem_size, role_size, row_height, selected_text, tree_row_height,
 };
 use crate::workspace::fonts::{Face, Fonts, features};
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors, ThemeStyle};
@@ -226,6 +226,12 @@ fn appearance_rem_scales_with_the_interface_size() {
     assert_eq!(rem_size(26.), 32.);
     assert!(rem_size(10.) < rem_size(13.));
     assert!(rem_size(14.) > 16.);
+}
+
+#[test]
+fn appearance_rem_lanes() {
+    assert_eq!(rem_px(13.75, 16.), 220.);
+    assert_eq!(rem_px(13.75, 20.), 275.);
 }
 
 #[test]

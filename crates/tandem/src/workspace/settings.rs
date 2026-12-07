@@ -7,13 +7,14 @@ use super::chat_timeline::CopyKey;
 use super::chat_view::{CopiedSide, copy_control};
 use super::panels::{code_note, note};
 use super::*;
-use crate::appearance::{palette, panel_error, panel_warning};
+use crate::appearance::{palette, panel_error, panel_warning, rem_px};
 use crate::scrolling::side_scroll;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::setting::{
     RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
@@ -233,14 +234,12 @@ pub(super) fn settings_page(title: &'static str, icon: Lucide) -> SettingPage {
     )
 }
 
-/// One entry of a settings menu.
+/// One entry of a settings menu or a set of radio buttons.
 pub(super) struct Choice<T> {
     value: T,
     label: SharedString,
-    /// What the menu's button shows while this entry is chosen, when not the label.
-    short: Option<SharedString>,
     enabled: bool,
-    /// Whether the button is drawn as a warning while this entry is chosen.
+    /// Whether choosing this entry is risky, which its radio button's label says.
     warning: bool,
 }
 
@@ -249,15 +248,9 @@ impl<T> Choice<T> {
         Self {
             value,
             label: label.into(),
-            short: None,
             enabled: true,
             warning: false,
         }
-    }
-
-    pub fn short(mut self, short: impl Into<SharedString>) -> Self {
-        self.short = Some(short.into());
-        self
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -285,22 +278,16 @@ fn menu_button<T: Clone + PartialEq + 'static>(
     options: &RenderOptions,
     pick: &Pick<T>,
 ) -> impl IntoElement + use<T> {
-    let chosen = choices.iter().find(|choice| choice.value == *current);
-    let shown = chosen
-        .map(|choice| choice.short.clone().unwrap_or_else(|| choice.label.clone()))
+    let shown = choices
+        .iter()
+        .find(|choice| choice.value == *current)
+        .map(|choice| choice.label.clone())
         .unwrap_or_default();
-    let warning = chosen.is_some_and(|choice| choice.warning);
     let (choices, current, pick) = (choices.clone(), current.clone(), pick.clone());
     Button::new(id)
         .label(shown.clone())
         .dropdown_caret(true)
-        .map(|button| {
-            if warning {
-                button.warning()
-            } else {
-                button.outline()
-            }
-        })
+        .outline()
         .with_size(options.size())
         .disabled(options.is_disabled())
         .when(options.layout().is_vertical(), |button| button.w_full())
@@ -333,6 +320,61 @@ pub(super) fn menu_field<T: Clone + PartialEq + 'static>(
     let pick: Pick<T> = Rc::new(pick);
     SettingField::render(move |options, _, _| {
         menu_button("menu".into(), &name, &choices, &current, options, &pick)
+    })
+}
+
+/// Pure: the index of `current` among `choices`.
+pub(super) fn choice_index<T: PartialEq>(choices: &[Choice<T>], current: &T) -> Option<usize> {
+    choices.iter().position(|choice| choice.value == *current)
+}
+
+/// Pure: what a choice's radio button says: its label, and that it is risky when it is.
+fn radio_label<T>(choice: &Choice<T>) -> SharedString {
+    if choice.warning {
+        format!("{} (risky)", choice.label).into()
+    } else {
+        choice.label.clone()
+    }
+}
+
+/// A setting with two to four choices, all in view: radio buttons whose labels carry
+/// the explanation, stacked when `vertical`. A choice that is not enabled is drawn off.
+/// Picking one calls `pick` with its value; each button's accessible name starts with
+/// `name`, the setting's name.
+pub(super) fn choice_field<T: Clone + PartialEq + 'static>(
+    name: impl Into<SharedString>,
+    choices: Vec<Choice<T>>,
+    current: T,
+    vertical: bool,
+    pick: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let name = name.into();
+    let choices = Rc::new(choices);
+    let pick: Pick<T> = Rc::new(pick);
+    SettingField::render(move |options, _, _| {
+        let group = if vertical {
+            RadioGroup::vertical("choices")
+        } else {
+            RadioGroup::horizontal("choices")
+        };
+        let radios = choices.iter().enumerate().map(|(index, choice)| {
+            let label = radio_label(choice);
+            Radio::new(("choice", index))
+                .label(label.clone())
+                .accessibility_label(format!("{name}: {label}"))
+                .with_size(options.size())
+                .disabled(!choice.enabled)
+        });
+        let (picked, pick) = (choices.clone(), pick.clone());
+        group
+            .selected_index(choice_index(&choices, &current))
+            .disabled(options.is_disabled())
+            .children(radios)
+            .on_click(move |index, window, cx| {
+                if let Some(choice) = picked.get(*index) {
+                    pick(choice.value.clone(), window, cx);
+                }
+            })
     })
 }
 
@@ -731,10 +773,12 @@ impl Workspace {
     /// It is built again each time the window is drawn, so it always shows the settings
     /// as they are.
     pub(super) fn settings_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        // The interface's rem (`project_fonts`): the sidebar's lanes grow with the interface.
+        let rem = f32::from(cx.theme().font_size);
         Settings::new("settings")
             .with_group_variant(GroupBoxVariant::Outline)
-            .sidebar_width(px(220.))
-            .sidebar_size_range(px(170.)..px(320.))
+            .sidebar_width(px(rem_px(13.75, rem)))
+            .sidebar_size_range(px(rem_px(10.625, rem))..px(rem_px(20., rem)))
             .pages([
                 self.claude_page(cx),
                 self.appearance_page(cx),
@@ -793,7 +837,6 @@ impl Workspace {
             .iter()
             .map(|choice| {
                 Choice::new(choice.mode, choice.label)
-                    .short(choice.mode.label())
                     .enabled(choice.enabled)
                     .warning(choice.mode == PermissionMode::Bypass)
             })
@@ -804,9 +847,8 @@ impl Workspace {
             Choice::new(
                 WhileWorking::Steer,
                 "Steer: Claude reads it at its next step",
-            )
-            .short("Steer"),
-            Choice::new(WhileWorking::Queue, "Queue: send it when Claude finishes").short("Queue"),
+            ),
+            Choice::new(WhileWorking::Queue, "Queue: send it when Claude finishes"),
         ];
         let behaviour = behaviour.items([
             SettingItem::new(
@@ -826,10 +868,11 @@ impl Workspace {
             .keywords(USE_MY_SETUP_KEYWORDS.iter().copied()),
             SettingItem::new(
                 PERMISSIONS,
-                menu_field(
+                choice_field(
                     PERMISSIONS,
                     permissions,
                     state.prefs.permission_mode,
+                    true,
                     move |mode, _, cx| {
                         let _ = permissions_weak.update(cx, |view, cx| {
                             view.chat_command(Command::SetPermissionMode(mode), cx)
@@ -838,13 +881,15 @@ impl Workspace {
                 ),
             )
             .description(PERMISSIONS_NOTE)
+            .layout(Axis::Vertical)
             .keywords(PERMISSIONS_KEYWORDS.iter().copied()),
             SettingItem::new(
                 WHILE_WORKING,
-                menu_field(
+                choice_field(
                     WHILE_WORKING,
                     while_working,
                     state.prefs.while_working,
+                    true,
                     move |choice, _, cx| {
                         let _ = while_working_weak.update(cx, |view, cx| {
                             view.chat_command(Command::SetWhileWorking(choice), cx)
@@ -853,6 +898,7 @@ impl Workspace {
                 ),
             )
             .description(WHILE_WORKING_NOTE)
+            .layout(Axis::Vertical)
             .keywords(WHILE_WORKING_KEYWORDS.iter().copied()),
         ]);
 
@@ -1004,9 +1050,10 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        RUNTIME_KEYWORDS, SetupLines, busy_note, code_row, connection_status, line_row,
-        no_conversation_note, no_folder_behaviour_row, no_folder_help_level_row, notice_row,
-        release_line, saved_prefs_lines, setup_lines, sign_in_row, text_row, wide_item,
+        Choice, RUNTIME_KEYWORDS, SetupLines, busy_note, choice_index, code_row, connection_status,
+        line_row, no_conversation_note, no_folder_behaviour_row, no_folder_help_level_row,
+        notice_row, radio_label, release_line, saved_prefs_lines, setup_lines, sign_in_row,
+        text_row, wide_item,
     };
     use anyhow::anyhow;
     use gpui_kit::IntoElement;
@@ -1099,6 +1146,24 @@ mod tests {
         for query in ["help level", "expert", "open a folder"] {
             assert!(found(&help, query), "{query}");
         }
+    }
+
+    #[test]
+    fn choice_index_finds_the_current_choice() {
+        let choices = vec![Choice::new(1, "a"), Choice::new(2, "b")];
+        assert_eq!(choice_index(&choices, &2), Some(1));
+        assert_eq!(choice_index(&choices, &3), None);
+    }
+
+    #[test]
+    fn a_risky_choice_says_so_in_its_radio_label() {
+        let safe = Choice::new(1, "Ask · you approve commands");
+        assert_eq!(radio_label(&safe), "Ask · you approve commands");
+        let risky = Choice::new(2, "Bypass · never asks, may edit files").warning(true);
+        assert_eq!(
+            radio_label(&risky),
+            "Bypass · never asks, may edit files (risky)"
+        );
     }
 
     #[test]

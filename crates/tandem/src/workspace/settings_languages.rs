@@ -335,7 +335,7 @@ impl Workspace {
                                     .with_size(options.size())
                                     .map(|input| {
                                         if horizontal {
-                                            input.w(px(220.))
+                                            input.w(rems(13.75))
                                         } else {
                                             input.w_full()
                                         }

@@ -9,7 +9,9 @@ use super::look::{
     area_ligature_choices, area_size_choices, blur_label, default_entry, default_size_choices,
     opacity_label,
 };
-use super::settings::{Choice, menu_field, notice_row, settings_page, switch_field, wide_item};
+use super::settings::{
+    Choice, choice_field, menu_field, notice_row, settings_page, switch_field, wide_item,
+};
 use super::*;
 use crate::appearance::palette;
 use crate::shell::{ChatWidthGlobal, SidebarSideGlobal};
@@ -21,7 +23,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue}
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_core::appearance::{
-    AppearancePrefs, FontPrefs, family_of_label, font_choices, font_label,
+    AppearancePrefs, BLUR_MAX, FontPrefs, family_of_label, font_choices, font_label,
 };
 use tandem_core::windows::{ChatWidth, SidebarSide};
 
@@ -30,7 +32,7 @@ const LIGATURES_NOTE: &str = "Draws pairs such as -> and != as one sign in fonts
 const OPACITY_NOTE: &str =
     "Fades the whole window, text included, so you can see what is behind it. It stops at 30%.";
 const BLUR_NOTE: &str = "Softens what shows through the window. 0 turns it off.";
-const BLUR_FALLBACK_NOTE: &str = "This Mac does not let Tandem set the blur strength, so Tandem uses the standard macOS blur: any strength above 0 turns it on.";
+const BLUR_SWITCH_NOTE: &str = "This Mac turns the macOS blur on or off; it can’t set a strength.";
 const SIDEBAR_NOTE: &str = "The side of the Agents view's list of projects and conversations.";
 const CHAT_WIDTH_NOTE: &str = "How wide the Agents view's conversation is. Narrow, Medium and Wide stop at 640, 760 and 1000 points; Full uses the whole middle of the window.";
 const LAYOUT_NOTE: &str = "View → Swap File Tree and Chat does the same. Drag a divider to resize a pane, and double-click it for the default width.";
@@ -346,17 +348,42 @@ impl LookControls {
 }
 
 impl Workspace {
-    /// Settings → Appearance: the window's opacity and background blur, which side the file
-    /// tree and the chat are on, and which side the Agents view's sidebar is on and how wide
-    /// its conversation is.
+    /// Settings → Appearance: the window's opacity and background blur (a switch where this
+    /// Mac cannot set its strength), which side the Agents view's sidebar is on and how wide
+    /// its conversation is, and which side the Code view's file tree and chat are on.
     pub(super) fn appearance_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let controls = &self.look_controls;
         let (opacity, opacity_value) = (
             controls.opacity.clone(),
             opacity_label(self.look.prefs.opacity),
         );
-        let (blur, blur_value) = (controls.blur.clone(), blur_label(self.look.prefs.blur));
-        let mut window_items = vec![
+        const BLUR: &str = "Background blur";
+        const BLUR_KEYWORDS: [&str; 4] = ["vibrancy", "glass", "frosted", "transparency"];
+        let weak = cx.entity().downgrade();
+        let blur = if self.look.blur == BlurBackend::BuiltIn {
+            // The system blur has one strength, so the setting is on or off.
+            let blur_weak = weak.clone();
+            SettingItem::new(
+                BLUR,
+                switch_field(BLUR, self.look.prefs.blur > 0, move |on, window, cx| {
+                    let strength = if on { f32::from(BLUR_MAX) } else { 0. };
+                    let _ = blur_weak.update(cx, |view, cx| view.set_blur(strength, window, cx));
+                }),
+            )
+            .description(BLUR_SWITCH_NOTE)
+            .keywords(BLUR_KEYWORDS)
+        } else {
+            let (blur, blur_value) = (controls.blur.clone(), blur_label(self.look.prefs.blur));
+            wide_item(
+                BLUR,
+                Some(BLUR_NOTE),
+                &BLUR_KEYWORDS,
+                move |options, _, cx| {
+                    slider_control("Background blur strength", &blur, &blur_value, options, cx)
+                },
+            )
+        };
+        let window_items = [
             wide_item(
                 "Opacity",
                 Some(OPACITY_NOTE),
@@ -365,23 +392,8 @@ impl Workspace {
                     slider_control("Window opacity", &opacity, &opacity_value, options, cx)
                 },
             ),
-            wide_item(
-                "Background blur",
-                Some(BLUR_NOTE),
-                &["vibrancy", "glass", "frosted", "transparency"],
-                move |options, _, cx| {
-                    slider_control("Background blur strength", &blur, &blur_value, options, cx)
-                },
-            ),
+            blur,
         ];
-        if self.look.blur == BlurBackend::BuiltIn {
-            window_items.push(notice_row(
-                BLUR_FALLBACK_NOTE,
-                false,
-                &["blur", "vibrancy", "glass"],
-            ));
-        }
-        let weak = cx.entity().downgrade();
         let sidebar_weak = weak.clone();
         let width_weak = weak.clone();
         let layout = SettingItem::new(
@@ -402,13 +414,14 @@ impl Workspace {
         .keywords(["swap", "panes", "side", "file tree", "chat", "layout"]);
         let sidebar = SettingItem::new(
             "Agents sidebar",
-            menu_field(
+            choice_field(
                 "Agents sidebar",
                 vec![
                     Choice::new(SidebarSide::Left, "Left"),
                     Choice::new(SidebarSide::Right, "Right"),
                 ],
                 cx.global::<SidebarSideGlobal>().0,
+                false,
                 move |side, _, cx| {
                     let _ = sidebar_weak.update(cx, |view, cx| view.set_sidebar_side(side, cx));
                 },
@@ -427,13 +440,14 @@ impl Workspace {
         ]);
         let chat_width = SettingItem::new(
             "Chat width",
-            menu_field(
+            choice_field(
                 "Chat width",
                 ChatWidth::ALL
                     .into_iter()
                     .map(|width| Choice::new(width, width.label()))
                     .collect(),
                 cx.global::<ChatWidthGlobal>().0,
+                false,
                 move |width, _, cx| {
                     let _ = width_weak.update(cx, |view, cx| view.set_chat_width(width, cx));
                 },
@@ -457,10 +471,10 @@ impl Workspace {
                 .description("Applies to every project.")
                 .items(window_items),
             SettingGroup::new()
-                .title("Layout")
-                .item(layout)
+                .title("Agents view")
                 .item(sidebar)
                 .item(chat_width),
+            SettingGroup::new().title("Code view").item(layout),
         ])
     }
 
@@ -483,7 +497,8 @@ impl Workspace {
                 cx,
             );
         }
-        // The Settings window draws this Workspace's settings, so its menu shows the new side.
+        // The Settings window draws this Workspace's settings, so its radio buttons show the
+        // new side.
         cx.notify();
     }
 
@@ -506,7 +521,8 @@ impl Workspace {
                 cx,
             );
         }
-        // The Settings window draws this Workspace's settings, so its menu shows the new width.
+        // The Settings window draws this Workspace's settings, so its radio buttons show the
+        // new width.
         cx.notify();
     }
 
