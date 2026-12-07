@@ -1,13 +1,14 @@
 use super::chrome::file_icon_image;
-use super::chrome_logic::{file_icon, tab_labels, tab_name, tooltip};
+use super::chrome_logic::{file_icon, tab_labels, tab_name, tooltip, tree_footer};
 use super::commands::shortcut;
 use super::fonts::FaceStyle;
 use super::pane_logic::{pane_geometry, row_width, terminal_columns};
+use super::panels::note;
 use super::*;
 use crate::appearance::{
     PANEL_CORNER_INSET, PANEL_INSET, RADIUS_CONTROL, RADIUS_PANEL_INNER, TextRole, compact_button,
-    compact_button_in, glass_panel, interface_text, navigation_button, palette, path_button,
-    path_button_in, row_height, selected_text, tree_button,
+    compact_button_in, glass_panel, interface_text, navigation_button, palette, panel_metadata,
+    path_button, path_button_in, row_height, selected_text, tree_button,
 };
 use crate::confirm::{Confirm, open_confirm};
 use crate::scrolling::{side_scroll, vertical_scroll};
@@ -22,8 +23,16 @@ impl Workspace {
     fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let face = self.look.fonts.explorer.clone();
-        let rows = self.navigation(cx);
-        let files = rows
+        let tree = self.navigation(cx);
+        // Under the rows: how many the cap hides, or that the query matches nothing.
+        let footer = tree_footer(
+            tree.rows.len(),
+            tree.total,
+            &self.query.read(cx).text().to_string(),
+        )
+        .map(|text| panel_metadata(note(text), cx).px_2().py_1());
+        let files = tree
+            .rows
             .into_iter()
             .map(|(path, label, depth, directory)| {
                 let expanded = self.expanded.contains(&path);
@@ -192,7 +201,9 @@ impl Workspace {
                     .min_w_0()
                     .min_h_0()
                     .p_1()
-                    .when(self.sidebar == Sidebar::Files, |d| d.children(files))
+                    .when(self.sidebar == Sidebar::Files, |d| {
+                        d.children(files).children(footer)
+                    })
                     .when(self.sidebar == Sidebar::Search, |d| d.children(hits)),
             )
             .children(self.outline_section(cx))

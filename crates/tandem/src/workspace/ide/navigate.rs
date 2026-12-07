@@ -34,6 +34,7 @@ fn navigation_rows(locations: &[(PathBuf, LspRange)], root: &Path, title: &str) 
                 label: format!("{path}:{line}  {title}"),
                 path,
                 line,
+                severity: None,
             })
         })
         .take(MAX_RESULTS)

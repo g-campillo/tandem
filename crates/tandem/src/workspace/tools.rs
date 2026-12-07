@@ -13,6 +13,8 @@ pub struct Navigation {
     pub path: String,
     pub line: usize,
     pub label: String,
+    /// The severity of a problem; `None` for a navigation result.
+    pub severity: Option<lsp_types::DiagnosticSeverity>,
 }
 pub struct Development {
     pub settings: ProjectTools,
@@ -31,8 +33,11 @@ pub struct Development {
     pub diagnostic_key: String,
     pub diagnostic_stamp: Option<LanguageStamp>,
     pub problems: Vec<Navigation>,
-    /// The errors and warnings in the open file, for the status bar.
-    pub problem_counts: ProblemCounts,
+    /// How many problems the last check found, `problems` holding at most 200 of them.
+    pub problems_total: usize,
+    /// The open file's errors and warnings from its last check, with the file's path. An
+    /// edit keeps them until the next check; turning tools off clears them.
+    pub checked: Option<(String, ProblemCounts)>,
     pub navigation: Vec<Navigation>,
     pub navigation_stamp: Option<LanguageStamp>,
     /// The symbols of the open file, for the Outline section.
@@ -82,7 +87,8 @@ impl Development {
             diagnostic_key: String::new(),
             diagnostic_stamp: None,
             problems: vec![],
-            problem_counts: ProblemCounts::default(),
+            problems_total: 0,
+            checked: None,
             navigation: vec![],
             navigation_stamp: None,
             outline: vec![],
@@ -363,7 +369,8 @@ impl Workspace {
         self.dev.python_health = "Python tools off".into();
         self.dev.health = "Language tools off".into();
         self.dev.problems.clear();
-        self.dev.problem_counts = ProblemCounts::default();
+        self.dev.problems_total = 0;
+        self.dev.checked = None;
         self.dev.navigation.clear();
         self.dev.diagnostic_stamp = None;
         self.dev.navigation_stamp = None;
@@ -552,7 +559,7 @@ impl Workspace {
         self.dev.diagnostic_stamp = None;
         self.dev.navigation_stamp = None;
         self.dev.problems.clear();
-        self.dev.problem_counts = ProblemCounts::default();
+        self.dev.problems_total = 0;
         self.dev.navigation.clear();
         for (_, manager) in self.dev.managers() {
             manager.invalidate();
@@ -785,8 +792,9 @@ impl Workspace {
             let applied=(||->Result<()>{match method.as_str(){
                 "textDocument/diagnostic"=>{
                     let items=tandem_lsp::diagnostic_items(reply.value)?;
-                    view.dev.problems=items.iter().take(200).map(|d|Navigation{path:relative.clone(),line:d.range.start.line as usize+1,label:format!("{}:{}  {}",relative,d.range.start.line+1,d.message)}).collect();
-                    view.dev.problem_counts=problem_counts(items.iter().map(|d|d.severity));
+                    view.dev.problems=items.iter().take(200).map(|d|Navigation{path:relative.clone(),line:d.range.start.line as usize+1,label:format!("{}:{}  {}",relative,d.range.start.line+1,d.message),severity:d.severity}).collect();
+                    view.dev.problems_total=items.len();
+                    view.dev.checked=Some((relative.clone(),problem_counts(items.iter().map(|d|d.severity))));
                     view.dev.diagnostic_stamp=Some(reply.stamp);
                     if let Some(tab)=view.tabs.iter().find(|t|t.document.path==relative){tab.editor.update(cx,|editor,cx|{if let Some(set)=editor.diagnostics_mut(){set.clear();set.extend(items.into_iter().map(gpui_kit::component::highlighter::Diagnostic::from));}cx.notify();});}
                 },
@@ -885,6 +893,7 @@ fn navigation_results(value: &Value, relative: &str, root: &std::path::Path) -> 
                 label: format!("{path}:{line}  {name}"),
                 path,
                 line,
+                severity: None,
             });
         }
         if let Some(children) = value.get("children") {

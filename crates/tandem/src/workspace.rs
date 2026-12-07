@@ -1333,41 +1333,10 @@ impl Workspace {
         let change = look::zoom_change(&self.look.prefs.fonts, delta);
         self.change_font(change, window, cx);
     }
-    fn navigation(&self, cx: &App) -> Vec<(String, String, usize, bool)> {
-        let query = self.query.read(cx).text().to_string().to_lowercase();
-        if !query.is_empty() {
-            return self
-                .index
-                .files
-                .iter()
-                .filter(|path| path.to_lowercase().contains(&query))
-                .take(250)
-                .map(|path| (path.clone(), path.clone(), 0, false))
-                .collect();
-        }
-        let mut seen = HashSet::new();
-        let mut rows = Vec::new();
-        for path in &self.index.files {
-            let parts: Vec<_> = path.split('/').collect();
-            let mut prefix = String::new();
-            for (depth, part) in parts.iter().enumerate() {
-                if depth > 0 {
-                    prefix.push('/');
-                }
-                prefix.push_str(part);
-                let directory = depth + 1 < parts.len();
-                if seen.insert(prefix.clone()) {
-                    rows.push((prefix.clone(), part.to_string(), depth, directory));
-                }
-                if directory && !self.expanded.contains(&prefix) {
-                    break;
-                }
-            }
-            if rows.len() >= 250 {
-                break;
-            }
-        }
-        rows
+    /// The file tree's rows for the quick-open query, at most 250 of them.
+    fn navigation(&self, cx: &App) -> chrome_logic::TreeRows {
+        let query = self.query.read(cx).text().to_string();
+        chrome_logic::tree_rows(&self.index.files, &self.expanded, &query, 250)
     }
 }
 

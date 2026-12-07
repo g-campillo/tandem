@@ -1,6 +1,8 @@
 //! The window's chrome around the panes: the title bar with its command center, the
 //! activity bar on the window's edge beside the file tree and the status bar.
-use super::chrome_logic::{Activity, FileIcon, Shown, activity_selected, problems_label, tooltip};
+use super::chrome_logic::{
+    Activity, FileIcon, Shown, activity_selected, count_text, problems_label, shown_counts, tooltip,
+};
 use super::commands::shortcut;
 use super::fonts::FaceStyle as _;
 use super::pane_logic::ACTIVITY_BAR;
@@ -264,7 +266,13 @@ impl Workspace {
         let p = palette(cx.theme().mode);
         let face = self.look.fonts.interface.clone();
         let small = face.size - 1.;
-        let counts = self.dev.problem_counts;
+        let active_path = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|tab| tab.document.path.as_str());
+        let tools = self.language_manager().is_some();
+        // Counts left by a tool that no longer runs for the file are not shown.
+        let counts = shown_counts(self.dev.checked.as_ref(), active_path).filter(|_| tools);
         let problems = self.project.is_some().then(|| {
             Button::new("status-problems")
                 .ghost()
@@ -272,7 +280,7 @@ impl Workspace {
                 .h(px(row_height(20., face.size)))
                 .px_1()
                 .rounded(px(RADIUS_SMALL))
-                .accessibility_label(problems_label(counts))
+                .accessibility_label(problems_label(counts, tools))
                 .tooltip(tooltip("Problems", shortcut("Show Problems")))
                 .child(
                     div()
@@ -281,9 +289,9 @@ impl Workspace {
                         .gap_1()
                         .face_sized(&face, small)
                         .child(Icon::new(IconName::CircleX).xsmall())
-                        .child(counts.errors.to_string())
+                        .child(count_text(counts.map(|c| c.errors)))
                         .child(Icon::new(IconName::TriangleAlert).xsmall())
-                        .child(counts.warnings.to_string()),
+                        .child(count_text(counts.map(|c| c.warnings))),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.bottom = Some(BottomTab::Problems);
