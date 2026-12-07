@@ -26,11 +26,7 @@ impl Workspace {
     /// Hides the bottom panel, or shows it again on the tab it was hidden on (⌘J). Showing
     /// the terminal this way focuses it; hiding the focused terminal returns the focus to the
     /// editor.
-    pub(in crate::workspace) fn toggle_bottom_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn toggle_bottom_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.bottom {
             self.commands.last_bottom = tab;
             self.bottom = None;

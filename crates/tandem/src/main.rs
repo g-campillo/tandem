@@ -1,6 +1,7 @@
 mod appearance;
 mod assets;
 mod conversations;
+mod native_web;
 mod native_window;
 mod routing;
 mod scrolling;
@@ -93,6 +94,9 @@ fn main() -> Result<()> {
                 ));
                 cx.set_global(shell::ChatWidthGlobal(
                     store.chat_width().unwrap_or_default(),
+                ));
+                cx.set_global(shell::TerminalWidthGlobal(
+                    store.terminal_pane_width().unwrap_or_default(),
                 ));
             }
             cx.set_global(EditorPrefsVersion(0));

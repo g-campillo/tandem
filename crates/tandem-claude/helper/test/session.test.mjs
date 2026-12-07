@@ -8,8 +8,9 @@ import { createHelper } from '../src/host.mjs';
 import { commandList, consumedUuids, turnContinues, unreadNotice } from '../src/session.mjs';
 import { CHECK_EDIT_MESSAGE, ME_BUILDS_EDIT_MESSAGE, OUTSIDE_PROJECT_MESSAGE, editRefusal } from '../src/policy.mjs';
 import { cutSubagentText } from '../src/session.mjs';
+import { answeredInput, questionRequest } from '../src/questions.mjs';
 
-const { queries, TOOLS_MODEL } = mockSdk;
+const { queries, QUESTION_INPUT, TOOLS_MODEL } = mockSdk;
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const RATE_LIMIT_TEXT = "Your Claude plan's usage limit was reached. Try again later.";
 const WAIT_MS = 2000;
@@ -175,7 +176,6 @@ test('the session options follow the open_session frame', async () => {
     'mcp__tandem__read_editor_buffer',
   ]);
   assert.deepEqual(options.disallowedTools, [
-    'AskUserQuestion',
     'EnterPlanMode',
     'ExitPlanMode',
     'EnterWorktree',
@@ -499,6 +499,92 @@ test('an aborted permission request is cancelled and denied', async () => {
   });
 });
 
+// --- questions -------------------------------------------------------------------------
+
+const LAYOUT = 'Which layout should the page use?';
+const CHECKS = 'Which checks should run?';
+
+/** Calls canUseTool for AskUserQuestion and resolves with its result and the question request. */
+async function ask(h, query, askSignal = signal()) {
+  const pending = query.options.canUseTool('AskUserQuestion', QUESTION_INPUT, {
+    signal: askSignal,
+  });
+  const request = await h.waitFor(isRequest('question'));
+  return { pending, request };
+}
+
+test('AskUserQuestion becomes a question request in every mode and is allowed with the answers', async () => {
+  const answers = { [LAYOUT]: 'Top bar', [CHECKS]: 'Lint' };
+  const previews = { [LAYOUT]: QUESTION_INPUT.questions[0].options[1].preview };
+  for (const mode of ['ask', 'auto', 'bypass']) {
+    const h = start();
+    const { query } = await h.open({ permission_mode: mode });
+    const { pending, request } = await ask(h, query);
+    assert.deepEqual(request.questions, questionRequest(QUESTION_INPUT), mode);
+    h.send({ type: 'response', id: request.id, answers, previews });
+    assert.deepEqual(
+      await pending,
+      {
+        behavior: 'allow',
+        updatedInput: answeredInput(QUESTION_INPUT, { answers, previews }, false),
+        decisionClassification: 'user_temporary',
+      },
+      mode,
+    );
+    assert.ok(!h.frames.some(isRequest('permission')), mode);
+  }
+});
+
+test('an aborted question is cancelled and denied', async () => {
+  const h = start();
+  const { query } = await h.open();
+  const controller = new AbortController();
+  const { pending, request } = await ask(h, query, controller.signal);
+  controller.abort();
+  const cancelled = await h.waitFor(isEvent('question_cancelled'));
+  assert.deepEqual(cancelled, { type: 'event', event: 'question_cancelled', id: request.id });
+  assert.deepEqual(await pending, {
+    behavior: 'deny',
+    message: 'The user declined this in Tandem.',
+    decisionClassification: 'user_reject',
+  });
+  assert.ok(!h.frames.some(isEvent('permission_cancelled')));
+});
+
+test('a dismissal says dismissed when Claude Code lists the capability', async () => {
+  const dismiss = async (env) => {
+    const h = start(env);
+    const { query } = await h.open();
+    const id = h.turn('hello');
+    await h.waitFor(isEvent('turn_finished', { turn: id }));
+    const { pending, request } = await ask(h, query);
+    h.send({ type: 'response', id: request.id, answers: {}, dismissed: true });
+    return (await pending).updatedInput;
+  };
+
+  const listed = await dismiss({ MOCK_CAPABILITIES: 'ask_user_question_unanswered_v1' });
+  assert.deepEqual(listed.answers, { [LAYOUT]: '[No preference]', [CHECKS]: '[No preference]' });
+  assert.deepEqual(listed.annotations, {
+    [LAYOUT]: { unanswered: 'dismissed' },
+    [CHECKS]: { unanswered: 'dismissed' },
+  });
+
+  const unlisted = await dismiss({});
+  assert.deepEqual(unlisted.answers, listed.answers);
+  assert.ok(!('annotations' in unlisted));
+});
+
+test('every session asks for HTML previews', async () => {
+  for (const mode of ['ask', 'auto', 'bypass']) {
+    const { query } = await start().open({ permission_mode: mode });
+    assert.deepEqual(
+      query.options.toolConfig,
+      { askUserQuestion: { previewFormat: 'html' } },
+      mode,
+    );
+  }
+});
+
 // --- turn settings ---------------------------------------------------------------------
 
 function settingCalls(query) {
@@ -571,7 +657,6 @@ test('a setting that cannot be applied becomes a notice and the turn still runs'
 
 const POLICY_ORDER = ['discuss', 'guided', 'check', 'takeover', 'agent'];
 const DISALLOWED_TOOLS = [
-  'AskUserQuestion',
   'EnterPlanMode',
   'ExitPlanMode',
   'EnterWorktree',
@@ -618,10 +703,11 @@ test('a session opened in bypass may switch to bypassPermissions', async () => {
   assert.equal(query.options.permissionMode, 'default');
 });
 
-test('every mode keeps AskUserQuestion, plan mode and worktree tools switched off', async () => {
+test('every mode keeps plan mode and worktree tools switched off and lets AskUserQuestion through', async () => {
   for (const mode of ['ask', 'auto', 'bypass']) {
     const { query } = await start().open({ permission_mode: mode });
     assert.deepEqual(query.options.disallowedTools, DISALLOWED_TOOLS);
+    assert.ok(!query.options.disallowedTools.includes('AskUserQuestion'));
   }
 });
 

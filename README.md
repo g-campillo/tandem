@@ -31,11 +31,12 @@ Tandem opens in the Agents view. Your projects are on the left, each with its co
 - **Open Folder…** (the folder icon above the projects, or ⌘O) opens a project and shows its conversation. The **+** that shows when you point at a project starts a new conversation in that project.
 - A new conversation asks who builds: **Claude builds** or **I build**. Your last choice is selected.
 - A project lists its newest eight conversations. **Show all** lists the others, and **Show fewer** hides them again.
-- A dot after a conversation shows that Claude works in it (accent colour) or waits for you, for example on a permission card (warning colour).
+- A dot after a conversation shows that Claude works in it (accent colour) or waits for you, on a permission card or Claude's questions (warning colour).
 - The **Agents | Code** switch in the title bar, or ⌘E, shows the Code view: the editor for the selected conversation's project, with the same conversation in the chat pane. ⌘E again shows the Agents view.
 - **Open file** on a step card switches to the Code view and opens the file.
 - A project whose folder is gone shows `Folder not found`. Its conversations still show, and its Code view says `Folder not found: <path>`.
 - The sidebar is on the left. Settings → **Appearance** → **Layout** → **Agents sidebar** puts it on the right.
+- **Terminal.** The terminal icon at the right of the title bar, ⌃` or ⌘J shows a shell in the selected project's folder beside the conversation. Each project has its own shell, separate from the Code view's terminal. It keeps running while the pane is hidden, in the Code view and while another project shows. It ends with the pane's bin (**Stop Terminal**), when its project moves to a window of its own, or when the window closes. Drag the pane's left edge to resize it, from 320 points to half the window; a double click returns it to 480. Every window and the next launch keep the width; the pane itself starts hidden.
 - The conversation is a column in the middle of the window, at most 760 points wide. Settings → **Appearance** → **Layout** → **Chat width** makes it **Narrow** (640), **Medium** (760), **Wide** (1000) or **Full**, which uses the whole middle of the window and grows with it. The wheel scrolls the conversation anywhere in the middle, beside the column too.
 
 The main window shows every project. A project can also have a window of its own, which shows only that project:

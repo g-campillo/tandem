@@ -2,6 +2,8 @@
 //! object per line, every frame carrying `"v":1` and a `"type"`. The helper's end lives in
 //! `helper/src/frames.mjs` and `helper/src/host.mjs`; change both ends together.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -138,8 +140,33 @@ pub enum Outgoing {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ResponseBody {
-    Tool { ok: bool, text: String },
-    Permission { allow: bool },
+    Tool {
+        ok: bool,
+        text: String,
+    },
+    Permission {
+        allow: bool,
+    },
+    /// The answer to a `question` request: the answers by question text, and the preview of
+    /// each chosen option that has one. A dismissal has no answers and `dismissed: true`.
+    Question {
+        answers: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        previews: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dismissed: bool,
+    },
+}
+
+impl ResponseBody {
+    /// The answer to a `question` request that the user closed without answering.
+    pub fn dismissed_question() -> Self {
+        ResponseBody::Question {
+            answers: BTreeMap::new(),
+            previews: BTreeMap::new(),
+            dismissed: true,
+        }
+    }
 }
 
 /// Frames the helper writes to Tandem.
@@ -409,6 +436,10 @@ pub enum Event {
     PermissionCancelled {
         id: String,
     },
+    /// Claude Code withdrew a question request, as when the turn was interrupted.
+    QuestionCancelled {
+        id: String,
+    },
     TurnFinished {
         turn: u64,
         status: TurnStatus,
@@ -535,6 +566,33 @@ pub enum HostRequest {
         command: Option<String>,
         path: Option<String>,
     },
+    /// Claude asks the user (AskUserQuestion).
+    Question {
+        questions: Vec<UserQuestion>,
+    },
+}
+
+/// One of Claude's questions (AskUserQuestion), as the question dialog shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UserQuestion {
+    pub question: String,
+    /// A short label for the question, such as "Layout"; may be empty.
+    #[serde(default)]
+    pub header: String,
+    /// Whether the user may choose several options.
+    #[serde(default)]
+    pub multi_select: bool,
+    pub options: Vec<QuestionOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    /// An HTML fragment that shows what the option means.
+    #[serde(default)]
+    pub preview: Option<String>,
 }
 
 /// Reply data for `hello`.
@@ -770,6 +828,106 @@ mod tests {
         };
         assert_eq!((id.as_str(), name.as_str()), ("r1", "show_step"));
         assert_eq!(input["step"], 2);
+    }
+
+    #[test]
+    fn a_question_request_decodes_its_questions_and_previews() {
+        let frame = decode(
+            br#"{"v":1,"type":"request","id":"r3","request":"question","questions":[{"question":"Which layout?","header":"Layout","multi_select":false,"options":[{"label":"Sidebar","description":"On the left","preview":"<p>Sidebar</p>"},{"label":"Top bar","description":"On top"}]},{"question":"Which checks?","header":"Checks","multi_select":true,"options":[{"label":"Tests","description":"cargo test","preview":null}]}]}"#,
+        )
+        .unwrap();
+        let Incoming::Request {
+            id,
+            request: HostRequest::Question { questions },
+        } = frame
+        else {
+            panic!("not a question request: {frame:?}");
+        };
+        assert_eq!(id, "r3");
+        assert_eq!(
+            questions,
+            [
+                UserQuestion {
+                    question: "Which layout?".into(),
+                    header: "Layout".into(),
+                    multi_select: false,
+                    options: vec![
+                        QuestionOption {
+                            label: "Sidebar".into(),
+                            description: "On the left".into(),
+                            preview: Some("<p>Sidebar</p>".into()),
+                        },
+                        QuestionOption {
+                            label: "Top bar".into(),
+                            description: "On top".into(),
+                            preview: None,
+                        },
+                    ],
+                },
+                UserQuestion {
+                    question: "Which checks?".into(),
+                    header: "Checks".into(),
+                    multi_select: true,
+                    options: vec![QuestionOption {
+                        label: "Tests".into(),
+                        description: "cargo test".into(),
+                        preview: None,
+                    }],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_question_answer_carries_answers_and_previews_and_no_dismissed_key() {
+        let frame = Outgoing::Response {
+            id: "r3".into(),
+            body: ResponseBody::Question {
+                answers: BTreeMap::from([
+                    ("Which layout?".to_owned(), "Sidebar".to_owned()),
+                    ("Which checks?".to_owned(), "Tests, Lint".to_owned()),
+                ]),
+                previews: BTreeMap::from([(
+                    "Which layout?".to_owned(),
+                    "<p>Sidebar</p>".to_owned(),
+                )]),
+                dismissed: false,
+            },
+        };
+        let line: Value = serde_json::from_slice(&encode(&frame).unwrap()).unwrap();
+        assert_eq!(
+            line,
+            json!({
+                "v": 1,
+                "type": "response",
+                "id": "r3",
+                "answers": {"Which layout?": "Sidebar", "Which checks?": "Tests, Lint"},
+                "previews": {"Which layout?": "<p>Sidebar</p>"},
+            })
+        );
+        assert_eq!(serde_json::from_value::<Outgoing>(line).unwrap(), frame);
+    }
+
+    #[test]
+    fn a_dismissed_question_carries_dismissed_and_no_previews() {
+        let frame = Outgoing::Response {
+            id: "r9".into(),
+            body: ResponseBody::dismissed_question(),
+        };
+        let line: Value = serde_json::from_slice(&encode(&frame).unwrap()).unwrap();
+        assert_eq!(
+            line,
+            json!({"v": 1, "type": "response", "id": "r9", "answers": {}, "dismissed": true})
+        );
+        assert_eq!(serde_json::from_value::<Outgoing>(line).unwrap(), frame);
+    }
+
+    #[test]
+    fn question_cancelled_decodes() {
+        assert_eq!(
+            event(r#"{"v":1,"type":"event","event":"question_cancelled","id":"r4"}"#),
+            Event::QuestionCancelled { id: "r4".into() }
+        );
     }
 
     #[test]

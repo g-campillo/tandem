@@ -22,6 +22,8 @@ pub use composer::*;
 pub use rings::*;
 mod jobs;
 pub use jobs::*;
+mod questions;
+pub use questions::*;
 mod subagents;
 pub use subagents::*;
 

@@ -92,7 +92,7 @@ pub(crate) fn apply_look_to_window(
 
 /// The terminal area of `fonts` as the terminal view takes it: its family, size and
 /// ligature features.
-fn terminal_font(fonts: &Fonts) -> tandem_terminal::TerminalFont {
+pub(crate) fn terminal_font(fonts: &Fonts) -> tandem_terminal::TerminalFont {
     let face = &fonts.terminal;
     tandem_terminal::TerminalFont {
         family: face.family.clone(),

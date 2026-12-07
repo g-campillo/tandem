@@ -1,7 +1,9 @@
 use rusqlite::{Connection, params};
 use std::path::Path;
 use std::time::Duration;
-use tandem_core::windows::{ChatWidth, OpenWindow, Selected, SidebarSide, ViewKind, WindowKind};
+use tandem_core::windows::{
+    ChatWidth, OpenWindow, Selected, SidebarSide, TerminalPaneWidth, ViewKind, WindowKind,
+};
 use tandem_core::{Store, WorkspaceState, now_ms};
 
 /// Lets `now_ms()` move on so update-time ordering is observable.
@@ -107,6 +109,43 @@ fn a_damaged_chat_width_is_an_error() {
     assert_eq!(
         store.chat_width().unwrap_err().to_string(),
         "The saved chat width is damaged"
+    );
+}
+
+#[test]
+fn the_terminal_pane_width_defaults_to_480_and_survives_a_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(directory.path()).unwrap();
+        assert_eq!(
+            store.terminal_pane_width().unwrap(),
+            TerminalPaneWidth(480.)
+        );
+    }
+    Store::open(directory.path())
+        .unwrap()
+        .save_terminal_pane_width(TerminalPaneWidth(612.))
+        .unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    assert_eq!(
+        store.terminal_pane_width().unwrap(),
+        TerminalPaneWidth(612.)
+    );
+}
+
+#[test]
+fn a_damaged_terminal_pane_width_is_an_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    connection(directory.path())
+        .execute(
+            "INSERT INTO settings(key,value) VALUES('terminal_pane_width','\"wide\"')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        store.terminal_pane_width().unwrap_err().to_string(),
+        "The saved terminal width is damaged"
     );
 }
 

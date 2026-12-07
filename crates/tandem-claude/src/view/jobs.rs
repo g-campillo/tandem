@@ -17,6 +17,11 @@ pub fn claude_works(state: &ChatState) -> bool {
     turn_runs(state) || !state.jobs.is_empty()
 }
 
+/// Whether the conversation waits for the user: a permission card or Claude's questions.
+pub fn waits_for_user(state: &ChatState) -> bool {
+    state.pending_permission.is_some() || state.pending_question.is_some()
+}
+
 /// Whether a turn runs: Tandem's, or one Claude Code started on its own. While one runs the
 /// composer shows Stop and the transcript its Working row; work beside the conversation
 /// alone shows neither.
@@ -270,8 +275,8 @@ fn shell_command(state: &ChatState, job: &Job) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{WorkflowAgent, WorkflowProgress};
-    use crate::state::{JobOutput, TurnKind};
+    use crate::protocol::{QuestionOption, UserQuestion, WorkflowAgent, WorkflowProgress};
+    use crate::state::{JobOutput, PendingQuestion, TurnKind};
     use tandem_core::chat::{ActivityKind, ChatItem};
 
     fn shell(id: &str) -> Job {
@@ -309,6 +314,31 @@ mod tests {
             }
             assert_eq!(claude_works(&state), works, "{what}");
         }
+    }
+
+    #[test]
+    fn a_permission_card_or_pending_questions_wait_for_the_user() {
+        let mut state = ChatState::starting();
+        assert!(!waits_for_user(&state), "nothing waits");
+
+        state.pending_permission = Some(1);
+        assert!(waits_for_user(&state), "a permission card");
+
+        let mut state = ChatState::starting();
+        state.pending_question = Some(PendingQuestion {
+            request: "r1".into(),
+            questions: vec![UserQuestion {
+                question: "Which layout?".into(),
+                header: "Layout".into(),
+                multi_select: false,
+                options: vec![QuestionOption {
+                    label: "Sidebar".into(),
+                    description: "Menu on the left".into(),
+                    preview: None,
+                }],
+            }],
+        });
+        assert!(waits_for_user(&state), "Claude's questions");
     }
 
     /// The clock of these tests: 100 s after the jobs' clock starts.

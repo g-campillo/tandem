@@ -641,7 +641,6 @@ pub fn install(cx: &mut App) {
     routing::on_workspace::<TransformToLowercase>(cx, |v, w, c| v.transform_case(false, w, c));
     routing::on_workspace::<ToggleExplorer>(cx, |v, w, c| v.toggle_explorer(w, c));
     routing::on_workspace::<ShowExplorer>(cx, |v, w, c| v.show_explorer(w, c));
-    routing::on_workspace::<ToggleBottomPanel>(cx, |v, w, c| v.toggle_bottom_panel(w, c));
     routing::on_workspace::<ToggleWordWrap>(cx, |v, w, c| v.toggle_word_wrap(w, c));
     routing::on_workspace::<ToggleFullScreen>(cx, |_, w, _| w.toggle_fullscreen());
     routing::on_workspace::<Unfold>(cx, |v, w, c| v.unfold(w, c));

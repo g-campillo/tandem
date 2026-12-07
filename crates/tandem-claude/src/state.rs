@@ -2,7 +2,9 @@
 
 use crate::gate::TurnGate;
 use crate::install::Launch;
-use crate::protocol::{Job, ModelChoice, ProgressState, SlashCommand, SubagentKind, WireLimit};
+use crate::protocol::{
+    Job, ModelChoice, ProgressState, SlashCommand, SubagentKind, UserQuestion, WireLimit,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
@@ -312,6 +314,8 @@ pub struct ChatState {
     pub stopping: bool,
     /// The id of the Permission item awaiting an answer.
     pub pending_permission: Option<i64>,
+    /// Claude's questions waiting for an answer; the question dialog shows them.
+    pub pending_question: Option<PendingQuestion>,
     /// The latest problem, shown above the composer.
     pub banner: Option<String>,
     /// Guidance for the active step at the current help level, if any.
@@ -360,6 +364,7 @@ impl ChatState {
             turn: None,
             stopping: false,
             pending_permission: None,
+            pending_question: None,
             banner: None,
             guidance: None,
             change_sets: Vec::new(),
@@ -375,6 +380,14 @@ impl ChatState {
             queue_paused: false,
         }
     }
+}
+
+/// Claude's questions from one AskUserQuestion call, waiting for the user's answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingQuestion {
+    /// The helper's request id, which the answer carries.
+    pub request: String,
+    pub questions: Vec<UserQuestion>,
 }
 
 /// A message the user sends to Claude: its text and the files attached to it.
@@ -431,6 +444,17 @@ pub enum Command {
     ReadJobOutput(String),
     Permission {
         allow: bool,
+    },
+    /// The user's answers to the pending question `request`: by question text, with the
+    /// preview of each chosen option that has one.
+    AnswerQuestion {
+        request: String,
+        answers: BTreeMap<String, String>,
+        previews: BTreeMap<String, String>,
+    },
+    /// The user closed the question dialog of `request` without answering.
+    DismissQuestion {
+        request: String,
     },
     SetModel(String),
     SetEffort(Option<String>),

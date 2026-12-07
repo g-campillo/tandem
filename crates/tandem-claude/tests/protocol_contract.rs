@@ -411,6 +411,35 @@ fn a_turn_claude_code_starts_on_its_own_has_a_start_and_an_end() {
 }
 
 #[test]
+fn the_question_frames_decode() {
+    let questions = frames("from_helper")
+        .iter()
+        .find_map(
+            |frame| match protocol::decode(&serde_json::to_vec(frame).unwrap()).unwrap() {
+                Incoming::Request {
+                    id,
+                    request: protocol::HostRequest::Question { questions },
+                } if id == "r3" => Some(questions),
+                _ => None,
+            },
+        )
+        .expect("the fixture asks question r3");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0].header, "Layout");
+    assert!(!questions[0].multi_select);
+    assert_eq!(
+        questions[0].options[0].preview.as_deref(),
+        Some("<p><b>Sidebar</b> layout</p><script>document.body.textContent=1</script>")
+    );
+    assert!(questions[1].multi_select);
+    assert_eq!(questions[1].options[0].preview, None);
+    assert!(
+        helper_events().contains(&Event::QuestionCancelled { id: "r4".into() }),
+        "the fixture cancels question r4"
+    );
+}
+
+#[test]
 fn encode_adds_the_version_and_a_newline() {
     let bytes = protocol::encode(&Outgoing::Hello { id: 1 }).unwrap();
     assert_eq!(bytes.last(), Some(&b'\n'));

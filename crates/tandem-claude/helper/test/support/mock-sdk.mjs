@@ -94,6 +94,41 @@ function consuming(item, prompt) {
  */
 export const TITLE_REPLY = '"Add a JSON output flag."';
 
+/**
+ * The input of the `question` scenarios: a single choice with HTML previews, then a multiple
+ * choice.
+ */
+export const QUESTION_INPUT = {
+  questions: [
+    {
+      question: 'Which layout should the page use?',
+      header: 'Layout',
+      multiSelect: false,
+      options: [
+        {
+          label: 'Sidebar',
+          description: 'Navigation on the left',
+          preview: '<p><b>Sidebar</b> layout</p><script>document.body.textContent=1</script>',
+        },
+        {
+          label: 'Top bar',
+          description: 'Navigation across the top',
+          preview: '<p><b>Top bar</b> layout, <a href=https://example.com>a link</a></p>',
+        },
+      ],
+    },
+    {
+      question: 'Which checks should run?',
+      header: 'Checks',
+      multiSelect: true,
+      options: [
+        { label: 'Tests', description: 'cargo test' },
+        { label: 'Lint', description: 'cargo clippy' },
+      ],
+    },
+  ],
+};
+
 /** The model the `tools` scenario's responses come from. */
 export const TOOLS_MODEL = 'claude-opus-5-5';
 
@@ -925,6 +960,31 @@ export function query({ prompt, options }) {
           yield SUCCESS;
           break;
         }
+        case 'question': {
+          const result = await options.canUseTool('AskUserQuestion', QUESTION_INPUT, {
+            signal: new AbortController().signal,
+          });
+          yield assistantText(
+            result.behavior === 'allow'
+              ? `answers: ${JSON.stringify(result.updatedInput.answers)}`
+              : 'denied',
+          );
+          yield SUCCESS;
+          break;
+        }
+        case 'question_cancel': {
+          // Calling canUseTool writes the request at once, so the abort cancels a request
+          // that Tandem has seen.
+          const controller = new AbortController();
+          const pending = options.canUseTool('AskUserQuestion', QUESTION_INPUT, {
+            signal: controller.signal,
+          });
+          controller.abort();
+          const result = await pending;
+          yield assistantText(result.behavior);
+          yield SUCCESS;
+          break;
+        }
         case 'unprompted':
           // The turn ends. A background subagent goes on working, which is no turn. When it
           // finishes, Claude Code starts a turn of its own, which runs until it is interrupted.
@@ -1043,6 +1103,9 @@ export function query({ prompt, options }) {
         apiKeySource: options.env?.MOCK_INIT_KEY ?? 'none',
         session_id: 's',
         ...(message.message.content === 'tools' ? { model: TOOLS_MODEL } : {}),
+        ...(options.env?.MOCK_CAPABILITIES
+          ? { capabilities: options.env.MOCK_CAPABILITIES.split(',') }
+          : {}),
       };
       // Only the naming query sets persistSession to false.
       if (options.persistSession === false) {

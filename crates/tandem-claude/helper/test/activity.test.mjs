@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { activityFor, toolDetail, toolOutput } from '../src/activity.mjs';
+import { QUESTION_INPUT } from './support/mock-sdk.mjs';
 
 const cwd = '/work/project';
 
@@ -273,6 +274,36 @@ test('any other tool shows its input as JSON', () => {
     json: '{"query":"x","k":3}',
   });
   assert.deepEqual(toolDetail('NotebookEdit', undefined, cwd), { type: 'other', json: '{}' });
+});
+
+test("AskUserQuestion's detail leaves out the previews", () => {
+  const detail = toolDetail('AskUserQuestion', QUESTION_INPUT, cwd);
+  assert.equal(detail.type, 'other');
+  assert.deepEqual(JSON.parse(detail.json), {
+    questions: [
+      {
+        question: 'Which layout should the page use?',
+        header: 'Layout',
+        multiSelect: false,
+        options: [
+          { label: 'Sidebar', description: 'Navigation on the left' },
+          { label: 'Top bar', description: 'Navigation across the top' },
+        ],
+      },
+      {
+        question: 'Which checks should run?',
+        header: 'Checks',
+        multiSelect: true,
+        options: [
+          { label: 'Tests', description: 'cargo test' },
+          { label: 'Lint', description: 'cargo clippy' },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(JSON.parse(toolDetail('AskUserQuestion', undefined, cwd).json), {
+    questions: [],
+  });
 });
 
 test('Tandem tools have no detail', () => {
