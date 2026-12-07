@@ -30,7 +30,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use tandem_claude::gate::HANDOVER_RUNNING;
 use tandem_claude::queue::SendAction;
-use tandem_claude::view::{self, DialogStep, OpenTarget};
+use tandem_claude::view::{self, BlockKind, DialogStep, OpenTarget};
 use tandem_claude::{ChatState, TakeoverRequest, UserMessage};
 use tandem_core::chat::{Attachment, Builder, Mode, Phase};
 
@@ -87,6 +87,9 @@ pub(crate) struct ConversationView {
     pub(super) tab_memory: TabMemory,
     /// The explained part of the step card's code under the pointer.
     pub(super) hover: Option<CodeHover>,
+    /// The step card's blocks, by step index and kind, whose parts are listed under them
+    /// (Explain the parts).
+    pub(super) explained: HashSet<(usize, BlockKind)>,
     /// Where the Step tab's card is scrolled (the step card's guidance, the final check card
     /// or the Task complete card), kept while the Step tab is hidden.
     pub(super) step_scroll: ScrollHandle,
@@ -214,6 +217,7 @@ impl ConversationView {
             shown_task: None,
             tab_memory: TabMemory::default(),
             hover: None,
+            explained: HashSet::new(),
             step_scroll: ScrollHandle::default(),
             step_scroll_for: None,
             expanded: HashSet::new(),
@@ -270,6 +274,7 @@ impl ConversationView {
         self.shown_task = None;
         self.tab_memory = TabMemory::default();
         self.hover = None;
+        self.explained.clear();
         self.step_scroll = ScrollHandle::default();
         self.step_scroll_for = None;
         self.expanded.clear();

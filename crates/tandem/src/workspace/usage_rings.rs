@@ -1,5 +1,6 @@
 //! The usage rings under the composer: the session's context, the plan limits and the
-//! prompt cache, each a small ring with a card of details on hover. The rings are their
+//! prompt cache, each a small ring that opens a card of details when clicked, or pressed
+//! with Space. The rings are their
 //! own view with their own timer, which redraws them just after every whole second while
 //! any ring shows. Each redraw draws the window again, the workspace included, but only
 //! while the window shows the rings: with the chat panel hidden, or the window hidden,
@@ -10,7 +11,8 @@ use crate::appearance::{
     role_size, ui_fonts,
 };
 use gpui_kit::component::ThemeMode;
-use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,7 +24,7 @@ use tandem_claude::view::{PartLine, PartTone, StackBar};
 use tandem_claude::{ChatState, UsageState};
 use tandem_core::now_ms;
 
-/// The hover card's narrowest and widest: it fits its longest line in between.
+/// The card's narrowest and widest: it fits its longest line in between.
 const CARD_MIN_WIDTH: f32 = 200.;
 const CARD_MAX_WIDTH: f32 = 340.;
 /// The narrowest a card with the context breakdown is; it grows with the interface font.
@@ -140,28 +142,32 @@ impl UsageRings {
                 .text_color(p.secondary_foreground)
                 .child(ring.caption.clone())
         });
-        let trigger = div()
-            .id(SharedString::from(format!("usage-ring-trigger-{key}")))
-            .h_flex()
-            .items_center()
-            .gap(px(4.))
+        // The button carries the ring's name, so the circle has none of its own and is not
+        // read twice.
+        let trigger = Button::new(SharedString::from(format!("usage-ring-trigger-{key}")))
+            .ghost()
             .h(px((face.size + 15.).max(28.)))
             .px(px(5.))
             .rounded(px(RADIUS_CONTROL))
-            .hover(|style| style.bg(p.hover()))
+            .accessibility_label(ring.label.clone())
             .child(
-                ProgressCircle::new(SharedString::from(format!("usage-ring-{key}")))
-                    .value(ring.fill)
-                    .color(color)
-                    .size(px(face.size + 1.))
-                    .accessibility_label(ring.label.clone()),
-            )
-            .children(caption);
-        HoverCard::new(SharedString::from(format!("usage-ring-card-{key}")))
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        ProgressCircle::new(SharedString::from(format!("usage-ring-{key}")))
+                            .value(ring.fill)
+                            .color(color)
+                            .size(px(face.size + 1.)),
+                    )
+                    .children(caption),
+            );
+        // A click, or Space with the ring focused, opens the card; Escape or a click outside
+        // closes it.
+        Popover::new(SharedString::from(format!("usage-ring-card-{key}")))
             .anchor(Anchor::BottomCenter)
             .appearance(false)
-            .open_delay(Duration::from_millis(250))
-            .close_delay(Duration::from_millis(150))
             .trigger(trigger)
             .content(move |_, _, cx| ring_card(&ring, cx))
             .into_any_element()
@@ -348,7 +354,8 @@ fn note_line(text: String, size: f32, p: Palette) -> Div {
         .child(text)
 }
 
-/// The card shown over a ring: its title, then its lines in the interface face.
+/// The card shown over a ring once it is clicked, or pressed with Space: its title, then
+/// its lines in the interface face.
 fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
     let mode = cx.theme().mode;
     let p = palette(mode);

@@ -79,7 +79,7 @@ While a step is open, two tabs sit under the chat header: **Chat** and **`Step <
 - `Where:`, the place of the change: at the beginner level the line it goes next to (for example ``Insert after `pub name: String,` ``), at the other levels a description in words (for example ``in `src/cli.rs`, inside `struct Args`, after the `name` field``);
 - the code (with **Copy**) at the beginner level, or pseudocode at the intermediate level;
 - for a command step, the exact command with **Copy** and **Open Terminal** (opens the terminal at the bottom of the window);
-- explanations of the parts of the code or command: point at a part and a card shows what it does, and every place the part occurs is highlighted. Above the beginner level the explained parts are underlined. An explanation whose part is not in the code (possible with pseudocode, and in guidance saved by earlier versions) is listed under `More explanations`.
+- explanations of the parts of the code or command: point at a part and a card shows what it does, and every place the part occurs is highlighted. **Explain the parts** under the block lists every part with its explanation. Above the beginner level the explained parts are underlined. An explanation whose part is not in the code (possible with pseudocode, and in guidance saved by earlier versions) is listed under `More explanations`.
 
 ```
 [ Print results as JSON when --json is set ▾ ]  ⚙

@@ -4,7 +4,9 @@ use super::chat_layout::{
     FooterFit, FooterParts, GROUPS_GAP, PickerText, PickerWidths, footer_fit, picker_texts,
     wheel_offset,
 };
-use super::chat_logic::{ChatTab, check_title, finding_label, task_menu_label, task_menu_name};
+use super::chat_logic::{
+    ChatTab, check_title, finding_label, listed_parts, task_menu_label, task_menu_name,
+};
 use super::chat_timeline::{
     BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Merged, Row, block_max_height, dot_state,
     fence_label, in_running_turn, timeline,
@@ -1538,35 +1540,21 @@ impl ConversationView {
     }
 
     /// The step's guidance: summary, why, then code, pseudocode or the command, whose parts
-    /// are explained when the user points at them, and the explanations of the parts that
-    /// are in none of them.
+    /// are explained when the user points at them or lists them with Explain the parts, and
+    /// the explanations of the parts that are in none of them.
     fn guidance_view(&self, card: &StepCard, guidance: &Guidance, cx: &mut Context<Self>) -> Div {
         let index = card.index;
         let blocks = view::step_blocks(guidance, &card.language);
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
-        let code = &ui_fonts(cx).chat_code;
         let unmatched = (!blocks.unmatched.is_empty()).then(|| {
-            // The part's name on its own line, its explanation under it.
-            let rows = blocks.unmatched.iter().map(|item| {
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .min_w_0()
-                    .child(
-                        div().h_flex().min_w_0().child(
-                            div()
-                                .max_w_full()
-                                .truncate()
-                                .px_1()
-                                .rounded(px(RADIUS_SMALL))
-                                .bg(p.content)
-                                .face(code)
-                                .child(item.part.clone()),
-                        ),
-                    )
-                    .child(div().min_w_0().child(item.explanation.clone()))
-            });
+            let rows = self.part_rows(
+                blocks
+                    .unmatched
+                    .iter()
+                    .map(|item| (item.part.as_str(), item.explanation.as_str())),
+                cx,
+            );
             div()
                 .v_flex()
                 .min_w_0()
@@ -1610,9 +1598,36 @@ impl ConversationView {
             .children(unmatched)
     }
 
+    /// One row per part: the part's name on its own line, its explanation under it.
+    fn part_rows<'a>(&self, items: impl Iterator<Item = (&'a str, &'a str)>, cx: &App) -> Vec<Div> {
+        let p = palette(cx.theme().mode);
+        let code = &ui_fonts(cx).chat_code;
+        items
+            .map(|(part, explanation)| {
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .child(
+                        div().h_flex().min_w_0().child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .px_1()
+                                .rounded(px(RADIUS_SMALL))
+                                .bg(p.content)
+                                .face(code)
+                                .child(part.to_owned()),
+                        ),
+                    )
+                    .child(div().min_w_0().child(explanation.to_owned()))
+            })
+            .collect()
+    }
+
     /// One code block of the step's guidance with what goes with it: the Pseudocode label,
-    /// how to read the explanations of its parts, or the row of buttons under code and
-    /// commands.
+    /// how to read the explanations of its parts, Explain the parts with the parts it lists,
+    /// or the row of buttons under code and commands.
     fn step_block(&self, index: usize, block: &StepBlock, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
@@ -1621,21 +1636,25 @@ impl ConversationView {
             div()
                 .text_size(small)
                 .text_color(p.secondary_foreground)
-                .child("Point at a part to see what it does.")
+                .child("Point at a part to see what it does, or select Explain the parts.")
         });
+        let explain = (!block.parts.is_empty()).then(|| self.explain_parts(index, block, cx));
         let column = div().v_flex().min_w_0().gap_2();
         match block.kind {
-            BlockKind::Code => column
-                .child(code)
-                .children(hint)
-                .child(div().h_flex().child(self.copy_button(
-                    ("chat-step-copy-code", index),
-                    CopyKey::Step(index),
-                    block.copy.clone(),
-                    ControlSize::Small,
-                    CopiedSide::Right,
-                    cx,
-                ))),
+            BlockKind::Code => {
+                column
+                    .child(code)
+                    .children(hint)
+                    .children(explain)
+                    .child(div().h_flex().child(self.copy_button(
+                        ("chat-step-copy-code", index),
+                        CopyKey::Step(index),
+                        block.copy.clone(),
+                        ControlSize::Small,
+                        CopiedSide::Right,
+                        cx,
+                    )))
+            }
             BlockKind::Pseudocode => column
                 .child(
                     div()
@@ -1645,8 +1664,9 @@ impl ConversationView {
                         .child("Pseudocode"),
                 )
                 .child(code)
-                .children(hint),
-            BlockKind::Command => column.child(code).children(hint).child(
+                .children(hint)
+                .children(explain),
+            BlockKind::Command => column.child(code).children(hint).children(explain).child(
                 div()
                     .h_flex()
                     .flex_wrap()
@@ -1673,6 +1693,42 @@ impl ConversationView {
             ),
         }
         .into_any_element()
+    }
+
+    /// Explain the parts under a block that has explained parts: it lists each part once,
+    /// with its explanation, under the button, and Hide explanations takes the list away.
+    fn explain_parts(&self, index: usize, block: &StepBlock, cx: &mut Context<Self>) -> Div {
+        let (_, small, _) = self.chat_sizes(cx);
+        let key = (index, block.kind);
+        let listed = self.explained.contains(&key);
+        let label = if listed {
+            "Hide explanations"
+        } else {
+            "Explain the parts"
+        };
+        let toggle = Button::new(("chat-explain-parts", index * 4 + block.kind as usize))
+            .ghost()
+            .xsmall()
+            .child(div().text_size(small).child(label))
+            .accessibility_label(label)
+            .toggled(listed)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.explained.remove(&key) {
+                    this.explained.insert(key);
+                }
+                cx.notify();
+            }));
+        let rows = if listed {
+            self.part_rows(listed_parts(&block.parts).into_iter(), cx)
+        } else {
+            Vec::new()
+        };
+        div()
+            .v_flex()
+            .min_w_0()
+            .gap_2()
+            .child(div().h_flex().child(toggle))
+            .children(rows)
     }
 
     /// The step before its guidance arrives: the plan's summary, and either a note that

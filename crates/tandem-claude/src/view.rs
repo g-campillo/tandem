@@ -575,7 +575,7 @@ pub const FENCE_ALIASES: [(&str, &str); 20] = [
     ("javascriptreact", "javascript"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockKind {
     Code,
     Pseudocode,

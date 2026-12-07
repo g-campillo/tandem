@@ -17,7 +17,7 @@ use gpui_kit::component::{
 use std::rc::Rc;
 use tandem_claude::view::{
     Advance, Picks, PreviewShown, QuestionForm, QuestionKey, chip_label, has_previews,
-    preview_shown, question_answers, question_key,
+    preview_shown, previewed_option, question_answers, question_key,
 };
 use tandem_claude::{PendingQuestion, UserQuestion};
 
@@ -57,6 +57,9 @@ pub(super) struct QuestionDialog {
     form: QuestionForm,
     /// The "Your own answer" input of each question.
     own: Vec<Entity<InputState>>,
+    /// The focus of each option card by option index, shared by the questions: as many as
+    /// the most options a question has. The preview follows the focused option.
+    option_focus: Vec<FocusHandle>,
     focus: FocusHandle,
     conversation: WeakEntity<ConversationView>,
     /// The web view of the previews: none without previews, or where there is no web view.
@@ -96,10 +99,18 @@ impl QuestionDialog {
                 )
             })
             .collect();
+        let most_options = pending
+            .questions
+            .iter()
+            .map(|question| question.options.len())
+            .max()
+            .unwrap_or(0);
+        let option_focus = (0..most_options).map(|_| cx.focus_handle()).collect();
         Self {
             questions: pending.questions.clone(),
             form: QuestionForm::new(&pending.request, pending.questions.len()),
             own,
+            option_focus,
             focus: cx.focus_handle(),
             conversation,
             web: has_previews(&pending.questions)
@@ -279,6 +290,7 @@ impl QuestionDialog {
                     .child((index + 1).to_string())
             });
             let card = navigation_button(Button::new(("question-option", index)), chosen, cx)
+                .track_focus(&self.option_focus[index])
                 .h_auto()
                 .w_full()
                 .p_3()
@@ -351,12 +363,14 @@ impl QuestionDialog {
             .child(own)
     }
 
-    /// The preview of the option under the pointer, else of the first chosen option. The
-    /// HTML shows in the web view, or as text where there is none.
+    /// The preview of the option under the pointer, else of the option with the keyboard
+    /// focus, else of the first chosen option. The HTML shows in the web view, or as text
+    /// where there is none.
     fn preview_column(
         &self,
         question: &UserQuestion,
         picks: &Picks,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = palette(cx.theme().mode);
@@ -367,7 +381,12 @@ impl QuestionDialog {
             .h_full()
             .border_l_1()
             .border_color(p.border);
-        match preview_shown(question, picks, self.form.hovered) {
+        let focused = self
+            .option_focus
+            .iter()
+            .position(|focus| focus.is_focused(window));
+        let shown = previewed_option(self.form.hovered, focused);
+        match preview_shown(question, picks, shown) {
             PreviewShown::Page(html) => match &self.web {
                 Some(web) => {
                     web.load(html, &preview_look(cx));
@@ -450,7 +469,7 @@ impl Focusable for QuestionDialog {
 }
 
 impl Render for QuestionDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(question) = self.questions.get(self.form.current) else {
             return div().into_any_element();
         };
@@ -463,7 +482,7 @@ impl Render for QuestionDialog {
         let wide = has_previews(&self.questions);
         let chips = (self.questions.len() > 1).then(|| self.chips(cx));
         let column = self.question_column(question, &picks, wide, cx);
-        let preview = wide.then(|| self.preview_column(question, &picks, cx));
+        let preview = wide.then(|| self.preview_column(question, &picks, window, cx));
         let footer = self.footer(cx);
         div()
             .id("question-dialog")

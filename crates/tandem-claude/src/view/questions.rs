@@ -10,7 +10,7 @@ pub const OWN_ANSWER_MAX: usize = 4000;
 /// The answer Claude reads as "no answer". The helper uses the same text.
 pub const NO_PREFERENCE: &str = "[No preference]";
 pub const NO_PREVIEWS: &str = "This question has no previews.";
-pub const POINT_AT_OPTION: &str = "Point at an option to see its preview.";
+pub const POINT_AT_OPTION: &str = "Point at an option, or move to it with Tab, to see its preview.";
 pub const NO_PREVIEW: &str = "This option has no preview.";
 
 /// What the user chose for one question.
@@ -233,6 +233,12 @@ pub enum PreviewShown<'a> {
     Page(&'a str),
     /// A note in place of a page.
     Note(&'static str),
+}
+
+/// The option whose preview shows: the one under the pointer, else the one with the
+/// keyboard focus.
+pub fn previewed_option(hovered: Option<usize>, focused: Option<usize>) -> Option<usize> {
+    hovered.or(focused)
 }
 
 /// The preview of the option under the pointer, else of the first chosen option.
@@ -604,6 +610,13 @@ mod tests {
             preview_shown(&single(), &Picks::default(), Some(1)),
             PreviewShown::Note(NO_PREVIEW)
         );
+    }
+
+    #[test]
+    fn previewed_option_prefers_the_pointer() {
+        assert_eq!(previewed_option(Some(2), Some(0)), Some(2));
+        assert_eq!(previewed_option(None, Some(1)), Some(1));
+        assert_eq!(previewed_option(None, None), None);
     }
 
     #[test]

@@ -2,9 +2,10 @@
 //! are tested directly.
 
 use crate::conversations::ConversationActivity;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
-use tandem_claude::view::{BlockKind, ChatTabFacts, OpenJump};
+use tandem_claude::view::{BlockKind, BlockPart, ChatTabFacts, OpenJump};
 use tandem_core::chat::{
     CheckResult, EditAction, Finding, HELP_LANGUAGES, Phase, Placement, locate,
 };
@@ -266,6 +267,16 @@ pub fn hover_after(
         None if same_block => Some(None),
         None => None,
     }
+}
+
+/// The parts to list under a block, once each, in the block's order.
+pub fn listed_parts(parts: &[BlockPart]) -> Vec<(&str, &str)> {
+    let mut seen = HashSet::new();
+    parts
+        .iter()
+        .filter(|part| seen.insert(part.part.as_str()))
+        .map(|part| (part.part.as_str(), part.explanation.as_str()))
+        .collect()
 }
 
 /// The 1-based number of the first line of `text` that contains `anchor` (trimmed), so
@@ -1376,6 +1387,17 @@ mod tests {
             Some("main")
         ));
         assert!(!host_branch_replaces(None, None, shop, Some("main")));
+    }
+
+    #[test]
+    fn listed_parts_drop_repeats() {
+        let part = |part: &str, explanation: &str| BlockPart {
+            part: part.to_owned(),
+            explanation: explanation.to_owned(),
+            spans: Vec::new(),
+        };
+        let parts = [part("let", "a"), part("x", "b"), part("let", "a")];
+        assert_eq!(listed_parts(&parts), [("let", "a"), ("x", "b")]);
     }
 
     #[test]
