@@ -201,12 +201,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let side = cx.global::<SidebarSideGlobal>().0;
+        let sidebar = agents_view::sidebar_width(f32::from(window.rem_size()));
         let wanted = dragged_width(
             f32::from(event.event.position.x),
             f32::from(event.bounds.right()),
             side,
+            sidebar,
         );
-        let width = pane_width(wanted, f32::from(window.viewport_size().width));
+        let width = pane_width(wanted, f32::from(window.viewport_size().width), sidebar);
         if width != cx.global::<TerminalWidthGlobal>().0.0 {
             cx.set_global(TerminalWidthGlobal(TerminalPaneWidth(width)));
             cx.notify();
