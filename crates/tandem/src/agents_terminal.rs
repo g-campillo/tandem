@@ -4,6 +4,7 @@
 use super::terminal_pane::{TOGGLE_TERMINAL, dragged_width, pane_width, terminal_unavailable};
 use super::{Shell, SidebarSideGlobal, TerminalWidthGlobal, agents_view};
 use crate::appearance::{glass_panel, palette, ui_fonts};
+use crate::confirm::{Confirm, open_confirm};
 use crate::workspace::commands::shortcut;
 use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::{terminal_font, tooltip};
@@ -22,7 +23,7 @@ use tandem_terminal::{Terminal, TerminalView};
 /// The pane's name in its header.
 const TERMINAL: &str = "Terminal";
 /// The header button that ends the shell.
-const STOP_TERMINAL: &str = "Stop Terminal";
+const STOP_TERMINAL: &str = "Stop terminal";
 /// The header button that hides the pane.
 const HIDE_TERMINAL: &str = "Hide Terminal";
 
@@ -127,12 +128,44 @@ impl Shell {
         }
     }
 
-    /// Stop: ends the selected project's shell and hides the pane.
+    /// Stop: ends the selected project's shell and hides the pane. While the shell runs a
+    /// command, it asks first.
     fn stop_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(selected) = &self.selected {
-            self.terminals.remove(&selected.project);
+        let Some(project) = self
+            .selected
+            .as_ref()
+            .map(|selected| selected.project.clone())
+        else {
+            return self.hide_terminal_pane(window, cx);
+        };
+        let busy = self
+            .terminals
+            .get(&project)
+            .is_some_and(|terminal| terminal.read(cx).is_busy());
+        if !busy {
+            return self.end_terminal(&project, window, cx);
         }
-        self.hide_terminal_pane(window, cx);
+        let shell = cx.entity().downgrade();
+        open_confirm(
+            Confirm::stop_terminal(),
+            move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.end_terminal(&project, window, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Ends the shell of `project`, and hides the pane when it shows that project.
+    fn end_terminal(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminals.remove(project);
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.project == project)
+        {
+            self.hide_terminal_pane(window, cx);
+        }
     }
 
     /// After a conversation is selected, an open pane shows that project's shell, started

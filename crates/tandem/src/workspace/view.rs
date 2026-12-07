@@ -9,6 +9,7 @@ use crate::appearance::{
     compact_button_in, glass_panel, interface_text, navigation_button, palette, path_button,
     path_button_in, row_height, selected_text, tree_button,
 };
+use crate::confirm::{Confirm, open_confirm};
 use crate::scrolling::{side_scroll, vertical_scroll};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
@@ -625,6 +626,39 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Stop terminal: ends the terminal and hides the Terminal tab. While the terminal runs
+    /// a command, it asks first.
+    fn stop_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminal.as_ref().map(Entity::entity_id) else {
+            return;
+        };
+        if !self.terminal_busy(cx) {
+            return self.end_terminal(terminal, cx);
+        }
+        let workspace = cx.entity().downgrade();
+        open_confirm(
+            Confirm::stop_terminal(),
+            move |_, cx| {
+                let _ = workspace.update(cx, |workspace, cx| workspace.end_terminal(terminal, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Ends the terminal `terminal` when it is still the Code view's terminal, and hides
+    /// the Terminal tab.
+    fn end_terminal(&mut self, terminal: EntityId, cx: &mut Context<Self>) {
+        if self.terminal.as_ref().map(Entity::entity_id) != Some(terminal) {
+            return;
+        }
+        self.terminal = None;
+        if self.bottom == Some(BottomTab::Terminal) {
+            self.bottom = None;
+        }
+        cx.notify();
+    }
+
     /// The Terminal and Problems tabs below the editor, while one of them is shown.
     fn bottom_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let bottom = self.bottom?;
@@ -668,15 +702,11 @@ impl Workspace {
                         .icon(Lucide::Trash)
                         .ghost()
                         .xsmall()
-                        .tooltip("Stop Terminal")
-                        .accessibility_label("Stop Terminal")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.terminal = None;
-                            if this.bottom == Some(BottomTab::Terminal) {
-                                this.bottom = None;
-                            }
-                            cx.notify();
-                        })),
+                        .tooltip("Stop terminal")
+                        .accessibility_label("Stop terminal")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.stop_terminal(window, cx)),
+                        ),
                 )
             })
             .child(

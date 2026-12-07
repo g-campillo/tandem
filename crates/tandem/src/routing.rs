@@ -6,7 +6,7 @@
 //! The main window shows every project that has no window of its own. A project window
 //! shows one project. A project is in one window at a time.
 
-use crate::shell::Shell;
+use crate::shell::{Shell, detach_question, project_name};
 use crate::workspace::Workspace;
 use anyhow::Result;
 use gpui_kit::component::WindowExt as _;
@@ -266,8 +266,15 @@ pub(crate) fn open_main(cx: &mut App) -> Result<AnyWindowHandle> {
 /// the project's initial conversation. A project that has its own window already comes to
 /// the front there. The main window lets the project go first: it saves and closes the
 /// project's editor, and when the editor cannot close now the project stays where it is.
-/// Its conversations keep running, because they belong to the app.
+/// Its conversations keep running, because they belong to the app. Its terminals end, so
+/// while one runs a command the main window asks first.
 pub(crate) fn open_project_window(root: String, task: Option<String>, cx: &mut App) {
+    open_project_window_after(root, task, false, cx);
+}
+
+/// `open_project_window`, once the user has `confirmed` that the command running in a
+/// terminal of the project may stop, or before they were asked.
+fn open_project_window_after(root: String, task: Option<String>, confirmed: bool, cx: &mut App) {
     // The window that asked has finished its update by then.
     cx.defer(move |cx| {
         if let Placement::Focus(handle) = project_placement(&root, &window_kinds(cx)) {
@@ -275,6 +282,13 @@ pub(crate) fn open_project_window(root: String, task: Option<String>, cx: &mut A
             return;
         }
         if let Some((handle, main)) = main_window(cx) {
+            let busy = main
+                .upgrade()
+                .is_some_and(|main| main.read(cx).busy_terminal_for(&root, cx));
+            if busy && !confirmed {
+                ask_to_detach(handle, root, task, cx);
+                return;
+            }
             let detached = handle.update(cx, |_, window, cx| {
                 main.update(cx, |shell, cx| shell.detach_project(&root, window, cx))
             });
@@ -295,6 +309,26 @@ pub(crate) fn open_project_window(root: String, task: Option<String>, cx: &mut A
             report(format!("Could not open a new window: {error:#}"), cx);
         }
     });
+}
+
+/// Asks in the main window `handle`, brought to the front, whether the command running in
+/// a terminal of the project at `root` may stop; "Stop and Open" opens the project in a
+/// window of its own, on conversation `task`.
+fn ask_to_detach(handle: AnyWindowHandle, root: String, task: Option<String>, cx: &mut App) {
+    let (question, answers) = detach_question(&project_name(&root));
+    let answer = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        window.prompt(PromptLevel::Warning, &question, None, &answers, cx)
+    });
+    let Ok(answer) = answer else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        if matches!(answer.await, Ok(1)) {
+            cx.update(|cx| open_project_window_after(root, task, true, cx));
+        }
+    })
+    .detach();
 }
 
 /// Shows conversation `task` of the project `project` (its key), or the project's initial
@@ -502,6 +536,15 @@ pub(crate) fn close_settings(cx: &mut App) {
         set_settings_window(None, cx);
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
+}
+
+/// The number of terminals in every window that run a command.
+pub(crate) fn busy_terminals(cx: &App) -> usize {
+    shells(cx)
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .map(|shell| shell.read(cx).busy_terminals_here(cx))
+        .sum()
 }
 
 /// The Shell of every registered window, in the order the windows opened.

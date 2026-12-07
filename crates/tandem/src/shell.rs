@@ -278,6 +278,18 @@ impl Shell {
         true
     }
 
+    /// Whether a terminal of the project at `root` (its key) runs a command: its shell in
+    /// the Agents view or its terminal in the Code view.
+    pub(crate) fn busy_terminal_for(&self, root: &str, cx: &App) -> bool {
+        self.terminals
+            .get(root)
+            .is_some_and(|terminal| terminal.read(cx).is_busy())
+            || self
+                .workspaces
+                .get(root)
+                .is_some_and(|workspace| workspace.read(cx).terminal_busy(cx))
+    }
+
     /// Shows no conversation: the Agents view offers to open a folder, and the Code view
     /// shows the welcome view.
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -631,20 +643,22 @@ impl Shell {
     }
 
     /// Whether the window closes now. While Claude works in a conversation of the window's
-    /// projects, the window stays open and asks first: "Stop and Close" stops those
-    /// conversations, saves the window and closes it. Else the window saves and closes, as
-    /// `flush_for_close` allows.
+    /// projects, or a terminal of the window runs a command, the window stays open and asks
+    /// first, with Cancel as the default: "Stop and Close" stops those conversations, saves
+    /// the window and closes it, which ends its terminals. Else the window saves and closes,
+    /// as `flush_for_close` allows.
     pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing_prompt {
             return false;
         }
-        let Some((question, answers)) = stop_question(self.running_here(cx), false) else {
+        let question = close_question(self.running_here(cx), self.busy_terminals_here(cx), false);
+        let Some((question, answers)) = question else {
             return self.flush_for_close(cx);
         };
         self.closing_prompt = true;
         let answer = window.prompt(PromptLevel::Warning, &question, None, &answers, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let stop = matches!(answer.await, Ok(0));
+            let stop = matches!(answer.await, Ok(1));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.closing_prompt = false;
                 if stop {
@@ -665,6 +679,22 @@ impl Shell {
         conversations(cx)
             .read(cx)
             .running_where(|project| shows_project(&self.kind, project, &own_windows))
+    }
+
+    /// The number of the window's terminals that run a command: the Agents view's shells
+    /// and the Code view's terminals.
+    pub(crate) fn busy_terminals_here(&self, cx: &App) -> usize {
+        let shells = self
+            .terminals
+            .values()
+            .filter(|terminal| terminal.read(cx).is_busy())
+            .count();
+        let code = self
+            .all_workspaces()
+            .iter()
+            .filter(|workspace| workspace.read(cx).terminal_busy(cx))
+            .count();
+        shells + code
     }
 
     /// Stops every conversation of the window's projects that runs a turn.
@@ -937,14 +967,37 @@ fn initial_window(
     }
 }
 
-/// The question before Claude stops, and its answers, with the one that stops first: before
-/// Quit when `quitting`, else before a window closes. `running` counts the conversations
-/// that run a turn; with none there is no question.
-pub(crate) fn stop_question(running: usize, quitting: bool) -> Option<(String, [&'static str; 2])> {
-    let (conversations, them) = match running {
-        0 => return None,
-        1 => ("1 conversation".to_owned(), "it"),
-        _ => (format!("{running} conversations"), "them"),
+/// The question before a window closes (or, when `quitting`, before Quit), and its answers
+/// with the safe one first: Return chooses it. `conversations` counts the conversations
+/// that run a turn, `terminals` the terminals that run a command. With neither there is
+/// no question. The second answer stops them.
+pub(crate) fn close_question(
+    conversations: usize,
+    terminals: usize,
+    quitting: bool,
+) -> Option<(String, [&'static str; 2])> {
+    let working = match conversations {
+        0 => None,
+        1 => Some("Claude is working in 1 conversation".to_owned()),
+        _ => Some(format!(
+            "Claude is working in {conversations} conversations"
+        )),
+    };
+    let running = match terminals {
+        0 => None,
+        1 => Some("a command is running in 1 terminal".to_owned()),
+        _ => Some(format!("commands are running in {terminals} terminals")),
+    };
+    let what = match (working, running) {
+        (None, None) => return None,
+        (Some(working), None) => working,
+        (None, Some(running)) => sentence_start(&running),
+        (Some(working), Some(running)) => format!("{working} and {running}"),
+    };
+    let them = if conversations + terminals == 1 {
+        "it"
+    } else {
+        "them"
     };
     let (action, stop) = if quitting {
         ("quit", "Stop and Quit")
@@ -952,9 +1005,28 @@ pub(crate) fn stop_question(running: usize, quitting: bool) -> Option<(String, [
         ("close this window", "Stop and Close")
     };
     Some((
-        format!("Claude is working in {conversations}. Stop {them} and {action}?"),
-        [stop, "Cancel"],
+        format!("{what}. Stop {them} and {action}?"),
+        ["Cancel", stop],
     ))
+}
+
+/// The question before a project with a running command moves to its own window, and
+/// its answers, the safe one first.
+pub(crate) fn detach_question(name: &str) -> (String, [&'static str; 2]) {
+    (
+        format!(
+            "A command is running in {name}’s terminal. Stop it and open {name} in a new window?"
+        ),
+        ["Cancel", "Stop and Open"],
+    )
+}
+
+/// `text` with its first letter in upper case, to start a sentence.
+fn sentence_start(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// Whether a window of `kind` shows the project `project`: a project window shows only its
@@ -975,7 +1047,7 @@ fn toggled(view: ViewKind) -> ViewKind {
 }
 
 /// The name of the project at `root`: its folder's name, or the root itself.
-fn project_name(root: &str) -> String {
+pub(crate) fn project_name(root: &str) -> String {
     Path::new(root).file_name().map_or_else(
         || root.to_owned(),
         |name| name.to_string_lossy().into_owned(),
@@ -992,7 +1064,9 @@ fn window_title(project: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window, shows_project, stop_question, toggled, window_title};
+    use super::{
+        close_question, detach_question, initial_window, shows_project, toggled, window_title,
+    };
     use std::collections::HashSet;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
 
@@ -1112,44 +1186,57 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_asked_while_claude_works_in_no_conversation() {
-        assert_eq!(stop_question(0, true), None);
-        assert_eq!(stop_question(0, false), None);
+    fn close_question_counts_conversations_and_terminals() {
+        assert_eq!(close_question(0, 0, false), None);
+        assert_eq!(close_question(0, 0, true), None);
+        let closing = |question: &str| Some((question.to_owned(), ["Cancel", "Stop and Close"]));
+        assert_eq!(
+            close_question(1, 0, false),
+            closing("Claude is working in 1 conversation. Stop it and close this window?")
+        );
+        assert_eq!(
+            close_question(3, 0, false),
+            closing("Claude is working in 3 conversations. Stop them and close this window?")
+        );
+        assert_eq!(
+            close_question(0, 1, false),
+            closing("A command is running in 1 terminal. Stop it and close this window?")
+        );
+        assert_eq!(
+            close_question(0, 2, false),
+            closing("Commands are running in 2 terminals. Stop them and close this window?")
+        );
+        assert_eq!(
+            close_question(1, 1, false),
+            closing(
+                "Claude is working in 1 conversation and a command is running in 1 terminal. \
+                 Stop them and close this window?"
+            )
+        );
     }
 
     #[test]
-    fn quit_asks_to_stop_the_conversations_where_claude_works() {
+    fn close_question_before_quit() {
+        let quitting = |question: &str| Some((question.to_owned(), ["Cancel", "Stop and Quit"]));
         assert_eq!(
-            stop_question(1, true),
-            Some((
-                "Claude is working in 1 conversation. Stop it and quit?".to_owned(),
-                ["Stop and Quit", "Cancel"]
-            ))
+            close_question(1, 0, true),
+            quitting("Claude is working in 1 conversation. Stop it and quit?")
         );
         assert_eq!(
-            stop_question(3, true),
-            Some((
-                "Claude is working in 3 conversations. Stop them and quit?".to_owned(),
-                ["Stop and Quit", "Cancel"]
-            ))
+            close_question(0, 2, true),
+            quitting("Commands are running in 2 terminals. Stop them and quit?")
         );
     }
 
     #[test]
-    fn closing_a_window_asks_to_stop_the_conversations_where_claude_works() {
+    fn detach_question_names_the_project() {
         assert_eq!(
-            stop_question(1, false),
-            Some((
-                "Claude is working in 1 conversation. Stop it and close this window?".to_owned(),
-                ["Stop and Close", "Cancel"]
-            ))
-        );
-        assert_eq!(
-            stop_question(3, false),
-            Some((
-                "Claude is working in 3 conversations. Stop them and close this window?".to_owned(),
-                ["Stop and Close", "Cancel"]
-            ))
+            detach_question("tandem"),
+            (
+                "A command is running in tandem’s terminal. Stop it and open tandem in a new window?"
+                    .to_owned(),
+                ["Cancel", "Stop and Open"]
+            )
         );
     }
 

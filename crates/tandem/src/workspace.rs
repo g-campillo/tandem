@@ -533,6 +533,13 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether the Code view's terminal runs a command.
+    pub(crate) fn terminal_busy(&self, cx: &App) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.read(cx).is_busy())
+    }
+
     /// Opens the project at `path`, once, when the Workspace is created: the Shell shows
     /// another project in a Workspace of its own.
     fn open_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -544,11 +551,7 @@ impl Workspace {
             );
             return;
         }
-        if self
-            .terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal.read(cx).is_busy())
-        {
+        if self.terminal_busy(cx) {
             self.message(
                 "A terminal command is running. Interrupt it before switching projects.",
                 true,
