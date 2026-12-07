@@ -744,7 +744,7 @@ impl Workspace {
                 self.close_completion(cx);
                 return true;
             }
-            IdeKey::ShiftTab => return false,
+            IdeKey::ShiftTab | IdeKey::AltUp | IdeKey::AltDown => return false,
         };
         list.selected = selected;
         list.top = visible_top(selected, list.top, len, VISIBLE_ROWS);

@@ -8,6 +8,7 @@ actions!(
     [
         InsertSnippet,
         TriggerParameterHints,
+        ShowHover,
         RenameSymbol,
         OrganizeImports,
         ShowOutline,
@@ -56,6 +57,7 @@ pub(super) fn code_specs() -> Vec<CommandSpec> {
             &["cmd-shift-space"],
             Editor,
         ),
+        spec::<ShowHover>("Show Hover", Code, "⌘K ⌘I", &["cmd-k cmd-i"], Editor),
         spec::<RenameSymbol>("Rename Symbol", Code, "F2", &["f2"], Editor),
         // The toolkit editor handles this action: it opens its code-action menu, which
         // asks the tab's code-action source.
@@ -68,6 +70,7 @@ pub(super) fn code_specs() -> Vec<CommandSpec> {
 pub(super) fn install(cx: &mut App) {
     routing::on_workspace::<InsertSnippet>(cx, |v, w, c| v.insert_snippet(w, c));
     routing::on_workspace::<TriggerParameterHints>(cx, |v, w, c| v.trigger_signature_help(w, c));
+    routing::on_workspace::<ShowHover>(cx, |v, w, c| v.show_hover(w, c));
     routing::on_workspace::<RenameSymbol>(cx, |v, w, c| v.rename_symbol(w, c));
     routing::on_workspace::<OrganizeImports>(cx, |v, w, c| v.organize_imports(w, c));
     routing::on_workspace::<ShowOutline>(cx, |v, w, c| v.show_outline(w, c));
@@ -180,6 +183,16 @@ mod tests {
         assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "");
         assert!(spec.keys.is_empty());
+        assert_eq!(spec.scope, KeyScope::Editor);
+    }
+
+    #[test]
+    fn show_hover_is_command_k_command_i_in_the_editor() {
+        let spec = command("Show Hover");
+        assert_eq!(spec.menu, MenuId::Code);
+        assert!(spec.in_menu);
+        assert_eq!(spec.shortcut, "⌘K ⌘I");
+        assert_eq!(spec.keys, ["cmd-k cmd-i"]);
         assert_eq!(spec.scope, KeyScope::Editor);
     }
 

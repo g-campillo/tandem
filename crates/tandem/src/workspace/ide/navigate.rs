@@ -1,7 +1,9 @@
 //! Go to Type Definition and Go to Implementation (⌘F12): the language server of the active
 //! file finds the places of the symbol at the cursor. One place opens its file at its line;
-//! several are listed in the navigation results of the Problems panel.
+//! several are listed in the navigation results of the Problems panel. Show Hover (⌘K ⌘I)
+//! opens the editor's tooltip for the symbol at the cursor.
 use super::*;
+use crate::workspace::hover::HoverSource;
 use crate::workspace::tools::Navigation;
 use lsp_types::Range as LspRange;
 use tandem_lsp::LanguageStamp;
@@ -58,6 +60,22 @@ fn lookup_manager(
         return Err(format!(
             "This file's language server does not find {title}s."
         ));
+    }
+    Ok(manager.clone())
+}
+
+/// The language server of the target's file when it is ready and describes symbols on
+/// hover; otherwise what the notification says instead.
+fn hover_manager(target: &IdeTarget) -> Result<LanguageManager, &'static str> {
+    let manager = target
+        .manager
+        .as_ref()
+        .ok_or("Turn on language tools for this file's language in Settings → Language tools.")?;
+    if manager.health().state != "ready" {
+        return Err("Hover information needs a running language server for this file.");
+    }
+    if !manager.capabilities().has("hoverProvider") {
+        return Err("This file's language server does not offer hover information.");
     }
     Ok(manager.clone())
 }
@@ -129,6 +147,51 @@ impl Workspace {
             })
             .ok();
         }));
+    }
+
+    /// Show Hover (⌘K ⌘I): opens the editor's tooltip for the symbol at the cursor of the
+    /// active file, as resting the pointer on it would. It says so when there is no symbol
+    /// there or the language server has nothing to show for it.
+    pub(in crate::workspace) fn show_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.ide_target() else {
+            self.message("Open a file to use this command.", false, cx);
+            return;
+        };
+        let manager = match hover_manager(&target) {
+            Ok(manager) => manager,
+            Err(refusal) => {
+                self.message(refusal, false, cx);
+                return;
+            }
+        };
+        self.sync_language(cx);
+        let (text, cursor) = {
+            let state = target.editor.read(cx);
+            (Arc::<str>::from(state.text().to_string()), state.cursor())
+        };
+        let source = HoverSource {
+            manager,
+            file: target.file,
+            instance: target.instance,
+            language: target.language,
+            editor: target.editor.downgrade(),
+            tip: self.hover.downgrade(),
+        };
+        let shown = source.show_at_caret(text, cursor, window, cx);
+        cx.spawn(async move |view, cx| {
+            let shown = shown.await;
+            view.update(cx, |view, cx| match shown {
+                Ok(true) => {}
+                Ok(false) => view.message("No information for this symbol.", false, cx),
+                Err(error) => view.message(
+                    format!("Could not get information for this symbol: {error:#}"),
+                    true,
+                    cx,
+                ),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens the one place the server found, lists several in the Problems panel or says

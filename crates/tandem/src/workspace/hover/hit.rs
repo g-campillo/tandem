@@ -29,6 +29,15 @@ pub fn adjacent_chars(text: &str, offset: usize) -> [Option<Range<usize>>; 2] {
     [after, before]
 }
 
+/// The character a keyboard hover asks about: the one after the caret at `offset` when it
+/// can be hovered, else the one before it, on the same line.
+pub fn char_at_caret(text: &str, offset: usize) -> Option<Range<usize>> {
+    adjacent_chars(text, offset)
+        .into_iter()
+        .flatten()
+        .find(|hit| is_hoverable(text, hit))
+}
+
 /// The character the pointer is on. `None` past the end of a line, left of its first
 /// character, on an empty line, and wherever `bounds_of` has no layout.
 pub fn char_under_pointer(
@@ -259,6 +268,16 @@ mod tests {
         // Past the end of the last line, which has no line break.
         assert_eq!(hit(text, 15, at(2, 20.)), None);
         assert_eq!(hit(text, 15, at(2, 3.5)), Some(14..15));
+    }
+
+    #[test]
+    fn char_at_caret_prefers_the_character_after() {
+        assert_eq!(char_at_caret("let foo = 1;", 4), Some(4..5));
+        // A space after the caret, `o` before it.
+        assert_eq!(char_at_caret("let foo = 1;", 7), Some(6..7));
+        // An empty line has nothing to ask about.
+        assert_eq!(char_at_caret("a\n\nb", 2), None);
+        assert_eq!(char_at_caret("", 0), None);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! The editor's tooltip. The toolkit asks [`HoverSource`] for a hover at the caret offset
 //! nearest the pointer, on any part of a line; the source answers only when the pointer
 //! is on a character of a symbol, and shows the reply in Tandem's own [`HoverTip`]
-//! instead of the toolkit's popover. [`claim_diagnostic`] does the same for diagnostics.
+//! instead of the toolkit's popover. Show Hover asks the source about the character at the
+//! caret instead ([`HoverSource::show_at_caret`]). [`claim_diagnostic`] does the same for
+//! diagnostics.
 mod content;
 mod hit;
 mod tip;
@@ -51,36 +53,90 @@ impl HoverSource {
         (hit::is_hoverable(text, &hit) && !shown).then_some(hit)
     }
 
-    /// Opens the tooltip for a reply, if it is about the character under the pointer and
-    /// the pointer is still there.
+    /// The server's hover for the character at `hit` in `text`, or `None` when it has
+    /// nothing to say. A failed request, or a reply about older text, is an error.
+    fn request(&self, text: Arc<str>, hit: &Range<usize>, cx: &App) -> Task<Result<Option<Hover>>> {
+        let (manager, file, instance) = (
+            self.manager.clone(),
+            self.file.clone(),
+            self.instance.clone(),
+        );
+        let at = hit::request_offset(&text, hit);
+        cx.background_executor().spawn(async move {
+            let reply = manager
+                .request(
+                    "textDocument/hover",
+                    &file,
+                    &instance,
+                    &text,
+                    position_params(&text, at)?,
+                )
+                .await?;
+            anyhow::ensure!(manager.is_current(&reply.stamp), "Stale hover");
+            Ok(serde_json::from_value(reply.value)?)
+        })
+    }
+
+    /// Opens the tooltip for a reply about the character at `hit`, if the reply is about
+    /// that character, and says whether it opened. With a `pointer` the pointer must still
+    /// be on the character; without one (Show Hover) the card opens wherever the pointer
+    /// is.
     fn present(
         &self,
         text: &str,
         hit: Range<usize>,
         hover: Hover,
-        pointer: Point<Pixels>,
+        pointer: Option<Point<Pixels>>,
         cx: &mut App,
-    ) {
+    ) -> bool {
         let (Some(editor), Some(tip)) = (self.editor.upgrade(), self.tip.upgrade()) else {
-            return;
+            return false;
         };
         let server = hover
             .range
             .and_then(|range| hit::server_range(text, &range));
         let Some(range) = hit::accepted_range(text, &hit, server) else {
-            return;
+            return false;
         };
         let content = content::parse(&hover.contents, self.language);
-        let on_hit = editor
-            .read(cx)
-            .range_to_bounds(&hit)
-            .is_some_and(|bounds| bounds.contains(&pointer));
-        if content.is_empty() || !on_hit {
-            return;
-        }
-        tip.update(cx, |tip, cx| {
-            tip.show(self.editor.clone(), range, hit, content, cx)
+        let on_hit = pointer.is_none_or(|pointer| {
+            editor
+                .read(cx)
+                .range_to_bounds(&hit)
+                .is_some_and(|bounds| bounds.contains(&pointer))
         });
+        if content.is_empty() || !on_hit {
+            return false;
+        }
+        let by_keyboard = pointer.is_none();
+        tip.update(cx, |tip, cx| {
+            tip.show(self.editor.clone(), range, hit, content, by_keyboard, cx)
+        });
+        true
+    }
+
+    /// Show Hover: asks the server about the character at the caret `offset` in `text`
+    /// (see [`hit::char_at_caret`]) and opens the tooltip there. Resolves to whether it
+    /// opened: `false` when there is no character to ask about, or the server has nothing
+    /// to say about it.
+    pub fn show_at_caret(
+        &self,
+        text: Arc<str>,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<bool>> {
+        let Some(hit) = hit::char_at_caret(&text, offset) else {
+            return Task::ready(Ok(false));
+        };
+        let request = self.request(text.clone(), &hit, cx);
+        let source = self.clone();
+        window.spawn(cx, async move |cx| {
+            let Some(hover) = request.await? else {
+                return Ok(false);
+            };
+            cx.update(|_, cx| source.present(&text, hit, hover, None, cx))
+        })
     }
 }
 
@@ -98,37 +154,18 @@ impl HoverProvider for HoverSource {
         window.spawn(cx, async move |cx| {
             // The toolkit calls `hover` while it is updating the editor, so the editor's
             // layout can only be read from here, after that update has ended.
-            let hit =
-                cx.update(|window, cx| source.target(&text, offset, window.mouse_position(), cx))?;
-            let Some(hit) = hit else {
+            let asked = cx.update(|window, cx| {
+                source
+                    .target(&text, offset, window.mouse_position(), cx)
+                    .map(|hit| (source.request(text.clone(), &hit, cx), hit))
+            })?;
+            let Some((request, hit)) = asked else {
                 return Ok(None);
             };
-            let request = cx.background_executor().spawn({
-                let (manager, file, instance) = (
-                    source.manager.clone(),
-                    source.file.clone(),
-                    source.instance.clone(),
-                );
-                let text = text.clone();
-                let at = hit::request_offset(&text, &hit);
-                async move {
-                    let reply = manager
-                        .request(
-                            "textDocument/hover",
-                            &file,
-                            &instance,
-                            &text,
-                            position_params(&text, at)?,
-                        )
-                        .await?;
-                    anyhow::ensure!(manager.is_current(&reply.stamp), "Stale hover");
-                    Ok::<Option<Hover>, anyhow::Error>(serde_json::from_value(reply.value)?)
-                }
-            });
             // A failed or outdated request shows nothing.
             if let Ok(Some(hover)) = request.await {
                 cx.update(|window, cx| {
-                    source.present(&text, hit, hover, window.mouse_position(), cx)
+                    source.present(&text, hit, hover, Some(window.mouse_position()), cx)
                 })?;
             }
             Ok(None)
