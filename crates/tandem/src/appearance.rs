@@ -1,6 +1,7 @@
 //! Application-owned semantic colors and fonts, reapplied after the toolkit loads a mode.
 use crate::workspace::fonts::{Face, FaceStyle, Fonts};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::highlighter::ThemeStyle;
 use gpui_kit::component::{
     Icon, Selectable, Sizable, StyledExt, TITLE_BAR_HEIGHT, Theme, ThemeMode, ThemeTokens,
 };
@@ -583,12 +584,58 @@ fn project(theme: &mut Theme) {
     highlight.style.editor_line_number = Some(p.secondary_foreground);
     highlight.style.editor_active_line_number = Some(p.foreground);
     highlight.style.editor_active_line = Some(p.hover());
+    // The toolkit's default themes draw these tokens below 4.5:1 on the content, the
+    // surface, a selection or the active line.
+    let s = &mut highlight.style.syntax;
+    match theme.mode {
+        ThemeMode::Light => {
+            recolor(&mut s.attribute, 0x6D5824);
+            for t in [&mut s.boolean, &mut s.constant, &mut s.variable_special] {
+                recolor(t, 0xB9060A);
+            }
+            for t in [&mut s.comment, &mut s.comment_doc] {
+                recolor(t, 0x0059B2);
+            }
+            recolor(&mut s.link_uri, 0x545A74);
+            for t in [&mut s.string_special, &mut s.string_special_symbol] {
+                recolor(t, 0xB41B06);
+            }
+            for t in [&mut s.text_literal, &mut s.text_code_span, &mut s.type_] {
+                recolor(t, 0x6C40BC);
+            }
+        }
+        ThemeMode::Dark => {
+            for t in [&mut s.boolean, &mut s.constant, &mut s.number, &mut s.title] {
+                recolor(t, 0xCEA20A);
+            }
+            for t in [&mut s.comment, &mut s.comment_doc] {
+                recolor(t, 0xA8A8A8);
+            }
+            for t in [&mut s.link_text, &mut s.tag, &mut s.variable_special] {
+                recolor(t, 0x5FACFF);
+            }
+        }
+    }
     theme.switch = p.control_edge;
     theme.scrollbar_thumb = p.control_edge;
     theme.scrollbar_thumb_hover = p.secondary_foreground;
     // Application colors are solid. Set the tokens as well so a same-valued
     // color cannot accidentally retain a gradient from a toolkit reload.
     theme.tokens = ThemeTokens::from(theme.colors);
+}
+
+/// Recolours one syntax token, keeping its font style and weight. The fields of
+/// `ThemeStyle` are private, so the style goes through its serde form.
+fn recolor(style: &mut Option<ThemeStyle>, hex: u32) {
+    let mut value = style
+        .as_ref()
+        .and_then(|style| serde_json::to_value(style).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    value["color"] = serde_json::json!(format!("#{hex:06X}"));
+    if let Ok(recolored) = serde_json::from_value(value) {
+        *style = Some(recolored);
+    }
 }
 
 /// Style an existing navigation action without changing its label or handler.

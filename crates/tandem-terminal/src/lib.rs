@@ -549,11 +549,11 @@ const fn hex(value: u32) -> Rgb {
 }
 
 /// The 16 ANSI colours in Tandem's dark look: black, red, green, yellow, blue, magenta, cyan
-/// and white, then their bright variants. Each has a contrast of at least 3:1 against the
-/// dark terminal panel (#1E1E1E), and red to white at least 4.5:1. Black is a visible grey
-/// because zsh-syntax-highlighting draws comments in black.
+/// and white, then their bright variants. Each has a contrast of at least 4.5:1 on the panel
+/// and on the glass behind it. Black is a visible grey because zsh-syntax-highlighting draws
+/// comments in black.
 const ANSI_DARK: [Rgb; 16] = [
-    hex(0x707070),
+    hex(0x8B8B8B),
     hex(0xFF7B72),
     hex(0x3FB950),
     hex(0xD29922),
@@ -561,7 +561,7 @@ const ANSI_DARK: [Rgb; 16] = [
     hex(0xBC8CFF),
     hex(0x39C5CF),
     hex(0xC8C8C8),
-    hex(0x8C8C8C),
+    hex(0xA0A0A0),
     hex(0xFFA198),
     hex(0x56D364),
     hex(0xE3B341),
@@ -572,26 +572,25 @@ const ANSI_DARK: [Rgb; 16] = [
 ];
 
 /// The 16 ANSI colours in Tandem's light look, in the order of `ANSI_DARK`. Each has a
-/// contrast of at least 3:1 against the light terminal panel (#F2F2F2), and red to white at
-/// least 4.5:1. White is a mid grey, for the same reason black is a grey in the dark look:
-/// programs draw text in it.
+/// contrast of at least 4.5:1 on the panel and on the glass behind it. White is a mid grey,
+/// for the same reason black is a grey in the dark look: programs draw text in it.
 const ANSI_LIGHT: [Rgb; 16] = [
     hex(0x1F1F1F),
-    hex(0xCF222E),
+    hex(0xCE222E),
     hex(0x116329),
     hex(0x4D2D00),
-    hex(0x0969DA),
+    hex(0x0966D5),
     hex(0x7C4AD9),
-    hex(0x17767D),
-    hex(0x6B6B6B),
-    hex(0x595959),
+    hex(0x17757C),
+    hex(0x5E5E5E),
+    hex(0x474747),
     hex(0xA40E26),
-    hex(0x1A7F37),
+    hex(0x197A35),
     hex(0x633C01),
-    hex(0x1A7AE6),
-    hex(0x8A5CE8),
-    hex(0x2B8299),
-    hex(0x808080),
+    hex(0x1669C6),
+    hex(0x7A51CD),
+    hex(0x267387),
+    hex(0x6A6A6A),
 ];
 
 /// Entry `index` of the xterm 256-colour palette in the dark or light look: the 16 ANSI

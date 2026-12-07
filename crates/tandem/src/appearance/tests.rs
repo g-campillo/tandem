@@ -1,11 +1,12 @@
 use super::{
     PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, card_line_height,
-    command_center_size, palette, popup_code_size, project, project_fonts, rem_size, row_height,
+    command_center_size, palette, popup_code_size, project, project_fonts, recolor, rem_size,
+    row_height,
 };
 use crate::workspace::fonts::{Face, Fonts, features};
-use gpui_kit::component::highlighter::HighlightTheme;
+use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors, ThemeStyle};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
-use gpui_kit::{Hsla, Rgba, WindowAppearance, px, rgb};
+use gpui_kit::{FontStyle, HighlightStyle, Hsla, Rgba, WindowAppearance, px, rgb};
 use std::rc::Rc;
 
 #[test]
@@ -106,6 +107,25 @@ fn assert_projection(theme: &Theme, mode: ThemeMode) {
     }
 }
 
+/// The colour a syntax token draws in, if it sets one.
+fn syntax_color(style: Option<ThemeStyle>) -> Option<Hsla> {
+    style
+        .map(HighlightStyle::from)
+        .and_then(|style| style.color)
+}
+
+/// A token Tandem recolours (the comment) has Tandem's colour, and one it leaves alone (the
+/// keyword) keeps the toolkit's.
+fn assert_syntax_projection(projected: &SyntaxColors, toolkit: &SyntaxColors, mode: ThemeMode) {
+    let comment = if mode.is_dark() { 0xA8A8A8 } else { 0x0059B2 };
+    assert_eq!(
+        syntax_color(projected.comment),
+        Some(Hsla::from(rgb(comment))),
+        "{mode:?} comment"
+    );
+    assert_eq!(projected.keyword, toolkit.keyword, "{mode:?} keyword");
+}
+
 fn reload(theme: &mut Theme, mode: ThemeMode) {
     let config: ThemeConfig = serde_json::from_value(serde_json::json!({
         "name": "Simulated system mode",
@@ -129,7 +149,11 @@ fn appearance_dark_projection_before_first_frame() {
     let syntax = theme.highlight_theme.style.syntax.clone();
     project(&mut theme);
     assert_projection(&theme, ThemeMode::Dark);
-    assert_eq!(theme.highlight_theme.style.syntax, syntax);
+    assert_syntax_projection(
+        &theme.highlight_theme.style.syntax,
+        &syntax,
+        ThemeMode::Dark,
+    );
 }
 
 #[test]
@@ -151,7 +175,7 @@ fn appearance_reapplies_after_each_toolkit_mode_reload() {
         let syntax = theme.highlight_theme.style.syntax.clone();
         project(&mut theme);
         assert_projection(&theme, mode);
-        assert_eq!(theme.highlight_theme.style.syntax, syntax);
+        assert_syntax_projection(&theme.highlight_theme.style.syntax, &syntax, mode);
         let tokens = theme.tokens;
         project(&mut theme);
         assert_eq!(theme.tokens, tokens, "reapplying is idempotent");
@@ -302,6 +326,74 @@ fn assert_contrast(foreground: Hsla, background: Hsla, minimum: f32, role: &str)
         ratio >= minimum,
         "{role}: {ratio:.2}:1 is below {minimum}:1"
     );
+}
+
+#[test]
+fn appearance_recolor_keeps_the_font_style() {
+    let mut style: Option<ThemeStyle> = Some(
+        serde_json::from_value(serde_json::json!({"color": "#000000", "font_style": "italic"}))
+            .unwrap(),
+    );
+    recolor(&mut style, 0x123456);
+    let style = HighlightStyle::from(style.unwrap());
+    assert_eq!(style.color, Some(Hsla::from(rgb(0x123456))));
+    assert_eq!(style.font_style, Some(FontStyle::Italic));
+}
+
+#[test]
+fn appearance_syntax_tokens_read_on_every_editor_fill() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut theme = Theme::default();
+        reload(&mut theme, mode);
+        project(&mut theme);
+        let p = palette(mode);
+        let s = &theme.highlight_theme.style.syntax;
+        for (token, style) in [
+            ("attribute", s.attribute),
+            ("boolean", s.boolean),
+            ("comment", s.comment),
+            ("comment.doc", s.comment_doc),
+            ("constant", s.constant),
+            ("constructor", s.constructor),
+            ("embedded", s.embedded),
+            ("emphasis", s.emphasis),
+            ("emphasis.strong", s.emphasis_strong),
+            ("function", s.function),
+            ("keyword", s.keyword),
+            ("link_text", s.link_text),
+            ("link_uri", s.link_uri),
+            ("number", s.number),
+            ("string", s.string),
+            ("string.escape", s.string_escape),
+            ("string.regex", s.string_regex),
+            ("string.special", s.string_special),
+            ("string.special.symbol", s.string_special_symbol),
+            ("tag", s.tag),
+            ("text.literal", s.text_literal),
+            ("text.code.span", s.text_code_span),
+            ("title", s.title),
+            ("type", s.type_),
+            ("property", s.property),
+            ("variable.special", s.variable_special),
+        ] {
+            let Some(color) = syntax_color(style) else {
+                continue;
+            };
+            for (fill, background) in [
+                ("content", p.content),
+                ("surface", p.surface),
+                ("selection", p.selection),
+                ("active line", p.hover()),
+            ] {
+                assert_contrast(
+                    color,
+                    background,
+                    4.5,
+                    &format!("{mode:?} {token} on {fill}"),
+                );
+            }
+        }
+    }
 }
 
 #[test]

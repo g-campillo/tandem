@@ -556,15 +556,27 @@ fn contrast(a: Rgb, b: Rgb) -> f64 {
 
 #[test]
 fn the_ansi_colours_read_well_on_both_looks() {
-    for (look, colors, panel) in [
-        ("dark", ANSI_DARK, hex(0x1E1E1E)),
-        ("light", ANSI_LIGHT, hex(0xF2F2F2)),
+    // Per look: the content, the terminal panel, then the glass composited over a dark and
+    // over a bright wallpaper.
+    for (look, colors, backgrounds) in [
+        (
+            "dark",
+            ANSI_DARK,
+            [hex(0x161616), hex(0x1E1E1E), hex(0x181818), hex(0x242424)],
+        ),
+        (
+            "light",
+            ANSI_LIGHT,
+            [hex(0xFAFAFA), hex(0xF2F2F2), hex(0xECECEC), hex(0xFBFBFB)],
+        ),
     ] {
         for (index, color) in colors.into_iter().enumerate() {
-            let ratio = contrast(color, panel);
-            assert!(ratio >= 3.0, "{look} colour {index}: {ratio:.2}");
-            if (1..=7).contains(&index) {
-                assert!(ratio >= 4.5, "{look} colour {index}: {ratio:.2}");
+            for background in backgrounds {
+                let ratio = contrast(color, background);
+                assert!(
+                    ratio >= 4.5,
+                    "{look} colour {index} on {background:?}: {ratio:.2}"
+                );
             }
         }
     }
