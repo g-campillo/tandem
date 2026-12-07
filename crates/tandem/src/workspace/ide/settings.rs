@@ -67,11 +67,7 @@ impl Workspace {
                     .map_or(0, |version| version.0);
                 cx.set_global(EditorPrefsVersion(version.wrapping_add(1)));
             }
-            Err(error) => self.message(
-                format!("Could not save the editor settings: {error:#}"),
-                true,
-                cx,
-            ),
+            Err(error) => self.fail(failures::SAVE_EDITOR_SETTINGS, error, cx),
         }
         cx.notify();
     }
@@ -95,18 +91,14 @@ impl Workspace {
     fn reveal_snippets_folder(&mut self, cx: &mut Context<Self>) {
         let folder = self.store.lock().unwrap().directory.join("snippets");
         if let Err(error) = std::fs::create_dir_all(&folder) {
-            self.message(
-                format!("Could not create the snippets folder: {error}"),
-                true,
-                cx,
-            );
+            self.fail(failures::SNIPPETS_FOLDER, error, cx);
             return;
         }
         if let Err(error) = std::process::Command::new("/usr/bin/open")
             .arg(folder)
             .spawn()
         {
-            self.message(format!("Could not open location: {error}"), true, cx);
+            self.fail(failures::SHOW_IN_FINDER, error, cx);
         }
     }
 

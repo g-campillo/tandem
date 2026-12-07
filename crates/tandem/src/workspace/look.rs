@@ -422,11 +422,7 @@ impl Workspace {
             }
             Err(error) => {
                 self.look.failed = Some(self.look.prefs.clone());
-                self.message(
-                    format!("Could not save the appearance: {error:#}"),
-                    true,
-                    cx,
-                );
+                self.fail(failures::SAVE_APPEARANCE, error, cx);
             }
         }
     }

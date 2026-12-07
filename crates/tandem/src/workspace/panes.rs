@@ -134,11 +134,7 @@ impl Workspace {
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_pane_layout(&layout));
         if let Err(error) = result {
-            self.message(
-                format!("Could not save the pane layout: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::SAVE_PANES, error, cx);
         }
     }
 

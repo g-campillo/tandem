@@ -503,11 +503,7 @@ impl Workspace {
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_sidebar_side(side));
         if let Err(error) = result {
-            self.message(
-                format!("Could not save the sidebar side: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::SAVE_SIDEBAR_SIDE, error, cx);
         }
         // The Settings window draws this Workspace's settings, so its radio buttons show the
         // new side.
@@ -527,11 +523,7 @@ impl Workspace {
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_chat_width(width));
         if let Err(error) = result {
-            self.message(
-                format!("Could not save the chat width: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::SAVE_CHAT_WIDTH, error, cx);
         }
         // The Settings window draws this Workspace's settings, so its radio buttons show the
         // new width.

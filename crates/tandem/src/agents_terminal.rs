@@ -258,7 +258,7 @@ impl Shell {
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_terminal_pane_width(width));
         if let Err(error) = result {
-            self.notice(format!("Could not save the terminal width: {error:#}"), cx);
+            self.fail(failures::SAVE_TERMINAL_WIDTH, error, cx);
         }
     }
 

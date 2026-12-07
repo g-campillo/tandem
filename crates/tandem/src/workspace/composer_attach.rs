@@ -43,7 +43,7 @@ impl ConversationView {
                     Ok(Ok(Some(paths))) => view.attach_paths(paths, cx),
                     Ok(Ok(None)) => {}
                     _ => cx.emit(ConversationRequest::Refused(
-                        "Could not open the file picker.".to_owned(),
+                        failures::FILE_PICKER.to_owned(),
                     )),
                 });
             })

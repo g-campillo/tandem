@@ -234,7 +234,7 @@ impl Workspace {
                 self.dev.settings = settings;
                 self.start_language(cx);
             }
-            Err(e) => self.message(format!("Could not save tool trust: {e}"), true, cx),
+            Err(e) => self.fail(failures::SAVE_TOOL_TRUST, e, cx),
         }
     }
     pub(super) fn start_language(&mut self, cx: &mut Context<Self>) {
@@ -450,7 +450,7 @@ impl Workspace {
                 self.dev.settings = settings;
                 self.start_language(cx);
             }
-            Err(e) => self.message(format!("Could not save tool trust: {e}"), true, cx),
+            Err(e) => self.fail(failures::SAVE_TOOL_TRUST, e, cx),
         }
     }
     /// The running kinds whose prepare step (svelte-kit sync, nuxt prepare) watches a folder

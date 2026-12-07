@@ -829,7 +829,7 @@ impl Workspace {
             .arg(path)
             .spawn()
         {
-            self.message(format!("Could not open location: {error}"), true, cx);
+            self.fail(failures::SHOW_IN_FINDER, error, cx);
         }
     }
 

@@ -51,7 +51,7 @@ impl Workspace {
         }
         self.snapshot_live(cx);
         if let Err(error) = self.flush(cx) {
-            self.message(format!("Could not preserve drafts: {error:#}"), true, cx);
+            self.fail(failures::KEEP_DRAFTS_CLOSE_ALL, error, cx);
             return;
         }
         let active = self
