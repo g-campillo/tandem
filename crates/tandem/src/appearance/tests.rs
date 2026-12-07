@@ -380,6 +380,41 @@ fn appearance_controls_have_a_visible_edge() {
 }
 
 #[test]
+fn appearance_text_field_text_and_placeholders_are_readable_on_the_field_fill() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let mut theme = Theme::default();
+        reload(&mut theme, mode);
+        project(&mut theme);
+        let p = palette(mode);
+        // Text fields and the composer sit on these. The toolkit derives the fill from
+        // `theme.input`, the control edge, so a brighter edge brightens the fill too.
+        let mut backdrops = vec![(p.content, "content"), (p.surface, "surface")];
+        for (backdrop, role) in [
+            (rgb(0x000000).into(), "glass over black"),
+            (rgb(0xFFFFFF).into(), "glass over white"),
+        ] {
+            // A glass panel is always painted over the window's chrome tint.
+            backdrops.push((composite(p.glass, composite(p.chrome, backdrop)), role));
+        }
+        for (backdrop, role) in backdrops {
+            let fill = composite(theme.input_background(), backdrop);
+            assert_contrast(
+                theme.foreground,
+                fill,
+                4.5,
+                &format!("{mode:?} field text on {role}"),
+            );
+            assert_contrast(
+                theme.muted_foreground,
+                fill,
+                4.5,
+                &format!("{mode:?} field placeholder on {role}"),
+            );
+        }
+    }
+}
+
+#[test]
 fn appearance_primary_hover_and_pressed_are_visible_steps() {
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         let p = palette(mode);

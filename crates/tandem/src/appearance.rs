@@ -324,7 +324,9 @@ pub fn palette(mode: ThemeMode) -> Palette {
             glass_border: Hsla::white().alpha(0.10),
             glass_shadow: Hsla::black().alpha(0.40),
             foreground: rgb(0xEDEDED).into(),
-            secondary_foreground: rgb(0xA3A3A3).into(),
+            // 4.6:1 even as a placeholder on a text field over the brightest glass: the
+            // toolkit's dark field fill is `control_edge` at 30%.
+            secondary_foreground: rgb(0xABABAB).into(),
             border: rgb(0x343434).into(),
             control_edge: rgb(0x7A7A7A).into(),
             accent: rgb(0xE6E6E6).into(),
