@@ -139,13 +139,14 @@ pub fn install_actions(cx: &mut App) {
     routing::on_workspace::<FindInFile>(cx, |v, w, c| v.find_in_file(false, w, c));
     routing::on_workspace::<ReplaceInFile>(cx, |v, w, c| v.find_in_file(true, w, c));
     routing::on_workspace::<NewFile>(cx, |v, w, c| v.set_sidebar(Sidebar::New, w, c));
-    // ⌘W closes the Settings window when it is in front, and the active file otherwise.
+    // ⌘W closes the Settings window when it is in front, the active file when the Code view
+    // has one, and the window otherwise.
     cx.on_action(|_: &CloseFile, cx| match routing::action_target(cx) {
         Target::Settings(settings) => cx.defer(move |cx| {
             let _ = settings.update(cx, |_, window, _| window.remove_window());
         }),
         Target::Root(handle) => {
-            routing::defer_on_workspace(handle, |v, w, c| v.close_file(false, w, c), cx)
+            routing::defer_on_shell(handle, |s, w, c| s.close_file_or_window(w, c), cx)
         }
         Target::Nothing => {}
     });
@@ -540,6 +541,11 @@ impl Workspace {
             .is_some_and(|terminal| terminal.read(cx).is_busy())
     }
 
+    /// Whether a file is open in a tab: ⌘W then closes it rather than the window.
+    pub(crate) fn has_tab(&self) -> bool {
+        self.active.is_some()
+    }
+
     /// Opens the project at `path`, once, when the Workspace is created: the Shell shows
     /// another project in a Workspace of its own.
     fn open_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -899,7 +905,12 @@ impl Workspace {
             })
             .detach();
     }
-    fn close_file(&mut self, keep_draft: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_file(
+        &mut self,
+        keep_draft: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading || self.copy_inflight {
             return;
         }

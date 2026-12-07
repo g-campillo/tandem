@@ -6,7 +6,7 @@
 use crate::appearance::ui_fonts;
 use crate::conversations::conversations;
 use crate::routing;
-use crate::workspace::commands::{ToggleBottomPanel, shortcut};
+use crate::workspace::commands::{CloseAction, ToggleBottomPanel, close_action, shortcut};
 use crate::workspace::fonts::{FaceStyle as _, Fonts};
 use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
@@ -659,6 +659,28 @@ impl Shell {
             ViewKind::Agents => self.conversation.update(cx, |conversation, cx| {
                 conversation.focus_composer(window, cx)
             }),
+        }
+    }
+
+    /// ⌘W: closes the Code view's active file, or the window when no file is open, after
+    /// the same checks as its close button (`should_close`).
+    pub(crate) fn close_file_or_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.code_workspace(window, cx);
+        let has_tab = workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.read(cx).has_tab());
+        match close_action(Some(self.view), has_tab) {
+            CloseAction::File => {
+                if let Some(workspace) = workspace {
+                    workspace.update(cx, |workspace, cx| workspace.close_file(false, window, cx));
+                }
+            }
+            CloseAction::Window => {
+                // When it asks first, its prompt closes the window after "Stop and Close".
+                if self.should_close(window, cx) {
+                    window.remove_window();
+                }
+            }
         }
     }
 

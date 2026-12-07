@@ -15,6 +15,7 @@ use crate::shell::{ShowAgents, ShowCode, ToggleView};
 use gpui_kit::component::command::CommandState;
 use tandem_core::edit::comment::LineComment;
 use tandem_core::edit::lines::Direction;
+use tandem_core::windows::ViewKind;
 
 actions!(
     tandem,
@@ -272,6 +273,23 @@ pub fn shortcut(title: &str) -> &'static str {
         .into_iter()
         .find(|spec| spec.title == title)
         .map_or("", |spec| spec.shortcut)
+}
+
+/// What ⌘W closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAction {
+    File,
+    Window,
+}
+
+/// Pure: ⌘W closes the active file while the Code view has one, and the window otherwise.
+/// `view` is `None` when no Tandem window is in front, such as with Settings in front.
+pub fn close_action(view: Option<ViewKind>, has_tab: bool) -> CloseAction {
+    if view == Some(ViewKind::Code) && has_tab {
+        CloseAction::File
+    } else {
+        CloseAction::Window
+    }
 }
 
 fn app() -> Vec<CommandSpec> {
@@ -741,9 +759,12 @@ pub fn install(cx: &mut App) {
 mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
-    use super::{KeyScope, MenuId, commands, key_bindings, menus, shortcut};
+    use super::{
+        CloseAction, KeyScope, MenuId, close_action, commands, key_bindings, menus, shortcut,
+    };
     use gpui_kit::{Keystroke, Menu, MenuItem, SystemMenuType};
     use std::collections::HashSet;
+    use tandem_core::windows::ViewKind;
 
     /// The keys main.rs binds itself.
     const MAIN_KEYS: &[&str] = &[
@@ -1316,5 +1337,19 @@ mod tests {
         for title in named {
             assert!(titles.contains(title), "{title} is not a registry command");
         }
+    }
+
+    #[test]
+    fn close_closes_the_file_then_the_window() {
+        assert_eq!(close_action(Some(ViewKind::Code), true), CloseAction::File);
+        assert_eq!(
+            close_action(Some(ViewKind::Code), false),
+            CloseAction::Window
+        );
+        assert_eq!(
+            close_action(Some(ViewKind::Agents), true),
+            CloseAction::Window
+        );
+        assert_eq!(close_action(None, true), CloseAction::Window);
     }
 }

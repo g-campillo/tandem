@@ -651,26 +651,38 @@ pub(crate) fn defer_on_workspace(
     });
 }
 
-/// Runs `handler` on the target window's Shell, deferred until GPUI releases the window.
+/// Pure: the window a shortcut or menu command acts on. With Settings in front, that is
+/// the window Settings shows the settings of (`settings_shell`).
+pub(crate) fn routed_window<W>(target: Target<W>, settings_shell: Option<W>) -> Option<W> {
+    match target {
+        Target::Root(window) => Some(window),
+        Target::Settings(_) => settings_shell,
+        Target::Nothing => None,
+    }
+}
+
+/// Runs `handler` on the Shell of the window the command acts on (`routed_window`), the
+/// one behind Settings when Settings is in front, deferred until GPUI releases the window.
 pub(crate) fn on_shell<A: Action>(
     cx: &mut App,
     handler: fn(&mut Shell, &mut Window, &mut Context<Shell>),
 ) {
     cx.on_action(move |_: &A, cx| {
-        if let Target::Root(handle) = action_target(cx) {
+        if let Some(handle) = routed_window(action_target(cx), settings_shell_window(cx)) {
             defer_on_shell(handle, handler, cx);
         }
     });
 }
 
-/// Runs `handler` on the Workspace that the target window shows in its Code view, deferred
+/// Runs `handler` on the Workspace that the window the command acts on (`routed_window`)
+/// shows in its Code view, the window behind Settings when Settings is in front, deferred
 /// until GPUI releases the window.
 pub(crate) fn on_workspace<A: Action>(
     cx: &mut App,
     handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
 ) {
     cx.on_action(move |_: &A, cx| {
-        if let Target::Root(handle) = action_target(cx) {
+        if let Some(handle) = routed_window(action_target(cx), settings_shell_window(cx)) {
             defer_on_workspace(handle, handler, cx);
         }
     });
@@ -680,7 +692,7 @@ pub(crate) fn on_workspace<A: Action>(
 mod tests {
     use super::{
         Placement, Target, action_window, launch_windows, notice_window, own_window_projects,
-        project_placement, settings_shell,
+        project_placement, routed_window, settings_shell,
     };
     use std::collections::HashSet;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
@@ -973,5 +985,13 @@ mod tests {
         // Settings is open but behind.
         assert_eq!(notice_window(1, Some(1), Some(9), Some(1)), 1);
         assert_eq!(notice_window(1, None, None, None), 1);
+    }
+
+    #[test]
+    fn commands_with_settings_in_front_go_to_its_window() {
+        assert_eq!(routed_window(Target::Settings(9), Some(2)), Some(2));
+        assert_eq!(routed_window(Target::Settings(9), None), None);
+        assert_eq!(routed_window(Target::Root(1), Some(2)), Some(1));
+        assert_eq!(routed_window(Target::<u32>::Nothing, Some(2)), None);
     }
 }
