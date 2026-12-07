@@ -1,23 +1,16 @@
-//! The two things Tandem asks macOS for that GPUI has no call for: the opacity of the
-//! window's content and the strength of the blur behind the window. Every foreign call of
-//! this crate is in this file and in `native_web.rs`, which shows question previews in a
-//! WebKit view; the functions are safe to call from the main thread, which is where GPUI
-//! runs views.
+//! The one thing Tandem asks macOS for that GPUI has no call for: the strength of the blur
+//! behind the window. Every foreign call of this crate is in this file and in
+//! `native_web.rs`, which shows question previews in a WebKit view; the functions are safe
+//! to call from the main thread, which is where GPUI runs views.
 //!
-//! Opacity is the alpha of GPUI's own view, the layer everything Tandem draws ends up in,
-//! so text, panels and popups fade together and the blur behind the window shows through
-//! them. (The window's own `alphaValue` fades the whole window as one, its blur included.)
+//! Opacity is drawn by Tandem itself, as the alpha of its backgrounds
+//! (`appearance::PaletteLook`): panels and popups let the blur behind the window show
+//! through, and text stays opaque.
 //!
 //! Blur strength is the window server's background blur radius, set with the private
 //! `CGSSetWindowBackgroundBlurRadius`, as iTerm2, kitty and Alacritty do. The symbol is
 //! looked up when it is needed, so a system without it is reported, not a crash.
 use gpui_kit::Window;
-
-/// Sets the opacity of everything Tandem draws in `window`: 1.0 is opaque. Values outside
-/// 0.0..=1.0 are brought inside. Returns whether the system took the value.
-pub fn set_content_opacity(window: &Window, alpha: f32) -> bool {
-    imp::set_content_opacity(window, alpha.clamp(0., 1.))
-}
 
 /// Sets the radius of the blur the window server draws behind `window`; 0 turns it off.
 /// The blur shows wherever the window is not opaque. Returns `false` when this system has
@@ -57,25 +50,6 @@ mod imp {
         // and this runs on the main thread.
         let window: *mut AnyObject = unsafe { msg_send![view.as_ptr(), window] };
         NonNull::new(window)
-    }
-
-    pub fn set_content_opacity(window: &Window, alpha: f32) -> bool {
-        let Some(view) = view(window) else {
-            return false;
-        };
-        // SAFETY: `view` is a live NSView on the main thread; `setAlphaValue:` takes a
-        // CGFloat, which is an f64 on every Mac Tandem runs on.
-        unsafe {
-            let _: () = msg_send![view.as_ptr(), setAlphaValue: f64::from(alpha)];
-        }
-        if let Some(ns_window) = ns_window(view) {
-            // The window's shadow follows the shape of its content, which just changed.
-            // SAFETY: `ns_window` is a live NSWindow on the main thread.
-            unsafe {
-                let _: () = msg_send![ns_window.as_ptr(), invalidateShadow];
-            }
-        }
-        true
     }
 
     type MainConnection = unsafe extern "C" fn() -> i32;
@@ -122,10 +96,6 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use gpui_kit::Window;
-
-    pub fn set_content_opacity(_: &Window, _: f32) -> bool {
-        false
-    }
 
     pub fn set_blur_radius(_: &Window, _: i32) -> bool {
         false

@@ -1,7 +1,8 @@
-//! How the window looks: the saved appearance, and applying its opacity and blur to the
-//! native window.
+//! How the window looks: the saved appearance, and applying its opacity to the palette
+//! and its blur to the native window.
 use super::fonts::{FontArea, Fonts};
 use super::*;
+use crate::appearance::{self, PaletteLook};
 use crate::native_window;
 use tandem_core::appearance::{
     AppearancePrefs, AreaFont, BLUR_MAX, FONT_SIZE, FontPrefs, OPACITY, blur_radius,
@@ -81,15 +82,22 @@ pub(super) fn window_background(backend: BlurBackend, blur: u8) -> WindowBackgro
     }
 }
 
-/// Applies the window opacity and blur of `prefs` to `window`; returns the blur backend
-/// used. `background` remembers the last background set, so it is set only on change.
+/// Applies the window opacity of `prefs` to the palette, which every window draws its
+/// backgrounds with, and its blur to `window`; returns the blur backend used. `background`
+/// remembers the last background set, so it is set only on change.
 pub(crate) fn apply_look_to_window(
     prefs: &AppearancePrefs,
     window: &mut Window,
     background: &mut Option<WindowBackgroundAppearance>,
+    cx: &mut App,
 ) -> BlurBackend {
     let (opacity, blur) = (prefs.opacity, prefs.blur);
-    native_window::set_content_opacity(window, window_alpha(opacity));
+    appearance::set_palette_look(
+        PaletteLook {
+            window_alpha: window_alpha(opacity),
+        },
+        cx,
+    );
     let backend = if native_window::set_blur_radius(window, blur_radius(blur)) {
         BlurBackend::WindowServer
     } else {
@@ -278,7 +286,7 @@ impl Workspace {
             return;
         }
         self.look.prefs.opacity = opacity;
-        self.apply_window_look(window);
+        self.apply_window_look(window, cx);
         cx.notify();
         cx.set_global(SharedLook(self.look.prefs.clone()));
     }
@@ -291,14 +299,15 @@ impl Workspace {
             return;
         }
         self.look.prefs.blur = blur;
-        self.apply_window_look(window);
+        self.apply_window_look(window, cx);
         cx.notify();
         cx.set_global(SharedLook(self.look.prefs.clone()));
     }
 
-    /// Applies the opacity and blur of `self.look.prefs` to the window.
-    pub(super) fn apply_window_look(&mut self, window: &mut Window) {
-        self.look.blur = apply_look_to_window(&self.look.prefs, window, &mut self.look.background);
+    /// Applies the opacity of `self.look.prefs` to the palette and its blur to the window.
+    pub(super) fn apply_window_look(&mut self, window: &mut Window, cx: &mut App) {
+        self.look.blur =
+            apply_look_to_window(&self.look.prefs, window, &mut self.look.background, cx);
     }
 
     /// Takes on the appearance another Workspace published: the window, the fonts and the
@@ -310,7 +319,7 @@ impl Workspace {
         };
         self.look.saved = prefs.clone();
         self.look.prefs = prefs;
-        self.apply_window_look(window);
+        self.apply_window_look(window, cx);
         self.apply_fonts(cx);
         self.look_controls
             .sync(&self.look.prefs, &self.look.installed, window, cx);

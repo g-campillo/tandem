@@ -732,7 +732,7 @@ impl Shell {
     /// Agents view's shells.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = cx.global::<SharedLook>().0.clone();
-        apply_look_to_window(&prefs, window, &mut self.look_background);
+        apply_look_to_window(&prefs, window, &mut self.look_background, cx);
         let font = terminal_font(ui_fonts(cx));
         for terminal in self.terminals.values() {
             terminal.update(cx, |terminal, cx| terminal.set_font(font.clone(), cx));

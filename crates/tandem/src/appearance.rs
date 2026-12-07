@@ -11,6 +11,7 @@ use gpui_kit::{
     Window, div, point, rgb,
 };
 use gpui_kit::{FontWeight, Styled, px};
+use std::cell::Cell;
 use std::sync::{Arc, LazyLock};
 
 /// Pane widths include their separators. Keep the editor and terminal on the
@@ -379,7 +380,56 @@ pub struct Palette {
     pub success_surface: Hsla,
 }
 
+/// How the palette is shown on screen. The default is the palette as designed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaletteLook {
+    /// The window opacity as an alpha, 0.3 to 1.0 (`tandem_core::appearance::window_alpha`).
+    /// Backgrounds take it; text, icons and borders do not.
+    pub window_alpha: f32,
+}
+
+impl Default for PaletteLook {
+    fn default() -> Self {
+        Self { window_alpha: 1. }
+    }
+}
+
+thread_local! {
+    /// The look on screen. GPUI draws on the main thread only, so every `palette` call
+    /// reads the look `set_palette_look` last set there.
+    static PALETTE_LOOK: Cell<PaletteLook> = Cell::new(PaletteLook::default());
+}
+
+/// The palette on screen: the designed palette for `mode`, shown with the look
+/// `set_palette_look` last set.
 pub fn palette(mode: ThemeMode) -> Palette {
+    palette_with(mode, PALETTE_LOOK.with(Cell::get))
+}
+
+/// Pure: the designed palette for `mode` shown with `look`. The window opacity fades the
+/// backgrounds (`content`, `surface`, `chrome` and `glass`, and so `hover()` and
+/// `pressed()`, which keep `surface`'s alpha); text, icons, borders and the fills drawn
+/// on the backgrounds stay as designed.
+pub fn palette_with(mode: ThemeMode, look: PaletteLook) -> Palette {
+    let alpha = look.window_alpha.clamp(0., 1.);
+    let mut p = designed(mode);
+    for background in [&mut p.content, &mut p.surface, &mut p.chrome, &mut p.glass] {
+        background.a *= alpha;
+    }
+    p
+}
+
+/// Shows the palette with `look` in every window: the toolkit's theme takes it, and the
+/// windows are drawn again. Nothing happens when `look` is already on screen.
+pub fn set_palette_look(look: PaletteLook, cx: &mut App) {
+    if PALETTE_LOOK.with(|cell| cell.replace(look)) != look {
+        apply_palette(cx);
+        cx.refresh_windows();
+    }
+}
+
+/// The palette as designed, at full opacity.
+fn designed(mode: ThemeMode) -> Palette {
     if mode.is_dark() {
         Palette {
             content: rgb(0x161616).into(),

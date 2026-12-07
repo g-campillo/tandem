@@ -1,7 +1,8 @@
 use super::{
-    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, TextRole, WorkspaceGeometry, card_line_height,
-    command_center_size, palette, popup_code_size, project, project_fonts, recolor, rem_px,
-    rem_size, role_size, row_height, selected_text, tree_row_height,
+    PANEL_CORNER_INSET, PaletteLook, RADIUS_PANEL_INNER, TextRole, WorkspaceGeometry,
+    card_line_height, command_center_size, palette, palette_with, popup_code_size, project,
+    project_fonts, recolor, rem_px, rem_size, role_size, row_height, selected_text,
+    tree_row_height,
 };
 use crate::workspace::fonts::{Face, Fonts, features};
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors, ThemeStyle};
@@ -696,6 +697,58 @@ fn appearance_palette_is_grey_apart_from_the_status_colours() {
                 "{mode:?} {role} has saturation {:.2}",
                 color.s
             );
+        }
+    }
+}
+
+#[test]
+fn appearance_opacity_fades_backgrounds_only() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let designed = palette(mode);
+        let opaque = palette_with(mode, PaletteLook::default());
+        for (shown, expected, role) in [
+            (opaque.content, designed.content, "content"),
+            (opaque.chrome, designed.chrome, "chrome"),
+            (opaque.glass, designed.glass, "glass"),
+            (opaque.foreground, designed.foreground, "foreground"),
+        ] {
+            assert_eq!(shown, expected, "{mode:?} {role} at full opacity");
+        }
+
+        let half = palette_with(mode, PaletteLook { window_alpha: 0.5 });
+        for (shown, expected, role) in [
+            (half.content, designed.content, "content"),
+            (half.surface, designed.surface, "surface"),
+            (half.chrome, designed.chrome, "chrome"),
+            (half.glass, designed.glass, "glass"),
+        ] {
+            assert!(
+                (shown.a - expected.a * 0.5).abs() < 1e-6,
+                "{mode:?} {role} has alpha {} at half opacity, not {}",
+                shown.a,
+                expected.a * 0.5
+            );
+            assert_eq!(
+                (shown.h, shown.s, shown.l),
+                (expected.h, expected.s, expected.l),
+                "{mode:?} {role} keeps its colour"
+            );
+        }
+
+        let faintest = palette_with(mode, PaletteLook { window_alpha: 0.3 });
+        for (color, role) in [
+            (faintest.foreground, "foreground"),
+            (faintest.secondary_foreground, "secondary foreground"),
+            (faintest.accent, "accent"),
+            (faintest.accent_foreground, "accent foreground"),
+            (faintest.selected_foreground, "selected foreground"),
+            (faintest.focus, "focus"),
+            (faintest.control_edge, "control edge"),
+            (faintest.error, "error"),
+            (faintest.warning, "warning"),
+            (faintest.success, "success"),
+        ] {
+            assert_eq!(color.a, 1., "{mode:?} {role} stays opaque at 30%");
         }
     }
 }

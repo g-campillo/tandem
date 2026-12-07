@@ -472,7 +472,8 @@ fn preview_look(cx: &App) -> PreviewLook {
     let p = palette(cx.theme().mode);
     PreviewLook {
         dark: cx.theme().mode.is_dark(),
-        background: p.content,
+        // The page is drawn by WebKit on a layer of its own, so it stays opaque.
+        background: p.content.alpha(1.),
         foreground: p.foreground,
         font: ui_fonts(cx).interface.family.to_string(),
     }

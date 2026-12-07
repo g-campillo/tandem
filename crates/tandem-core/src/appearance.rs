@@ -30,7 +30,8 @@ pub const FONT_SIZE: (f32, f32) = (10., 30.);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearancePrefs {
-    /// Window opacity in percent, `OPACITY.0..=OPACITY.1`. It fades everything, text included.
+    /// Window opacity in percent, `OPACITY.0..=OPACITY.1`. It fades the window's backgrounds;
+    /// text stays opaque.
     pub opacity: u8,
     /// Blur strength of what is behind the window, `0..=BLUR_MAX`.
     pub blur: u8,
@@ -423,7 +424,7 @@ impl AppearancePrefs {
     }
 }
 
-/// The alpha of the window's content for an opacity in percent: 0.3 to 1.0.
+/// The alpha of the window's backgrounds for an opacity in percent: 0.3 to 1.0.
 pub fn window_alpha(opacity: u8) -> f32 {
     f32::from(opacity.clamp(OPACITY.0, OPACITY.1)) / 100.
 }

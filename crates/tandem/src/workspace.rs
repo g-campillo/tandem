@@ -333,7 +333,7 @@ impl Workspace {
             hover: cx.new(hover::HoverTip::new),
             ide: ide::IdeUi::default(),
         };
-        view.apply_window_look(window);
+        view.apply_window_look(window, cx);
         view.apply_fonts(cx);
         let weak = cx.entity().downgrade();
         window

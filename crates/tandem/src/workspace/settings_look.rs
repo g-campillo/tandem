@@ -29,8 +29,7 @@ use tandem_core::windows::{ChatWidth, SidebarSide};
 
 const DEFAULTS_NOTE: &str = "Fonts apply to every project. Every area below follows one of these until you change it there.";
 const LIGATURES_NOTE: &str = "Draws pairs such as -> and != as one sign in fonts that have them.";
-const OPACITY_NOTE: &str =
-    "Fades the whole window, text included, so you can see what is behind it. It stops at 30%.";
+const OPACITY_NOTE: &str = "Fades the window’s backgrounds so you can see what is behind it. Text stays opaque. It stops at 30%.";
 const BLUR_NOTE: &str = "Softens what shows through the window. 0 turns it off.";
 const BLUR_SWITCH_NOTE: &str = "This Mac turns the macOS blur on or off; it can’t set a strength.";
 const SIDEBAR_NOTE: &str = "The side of the Agents view's list of projects and conversations.";
