@@ -75,7 +75,7 @@ impl Development {
             python: None,
             python_error: String::new(),
             python_path: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Optional absolute Python path")),
+                .new(|cx| InputState::new(window, cx).placeholder("/opt/homebrew/bin/python3")),
             python_language: None,
             python_health: "Python tools off".into(),
             discovering: false,

@@ -193,7 +193,7 @@ impl PythonTools {
             let requested = selection.trim().to_string();
             ensure!(
                 named_toolchain(&requested),
-                "Select an installed Python interpreter in Tools"
+                "Enter a Python interpreter under Language tools → Python → Interpreter."
             );
             home.join(".pyenv/versions")
                 .join(requested)

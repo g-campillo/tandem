@@ -22,7 +22,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use std::rc::Rc;
 use tandem_claude::{Connection, HelperInstall, view};
-use tandem_core::chat::{HelpLevel, PermissionMode, WhileWorking};
+use tandem_core::chat::{ChatPrefs, HelpLevel, PermissionMode, WhileWorking};
 
 const SUBSCRIPTION_NOTE: &str = "Tandem uses your Claude subscription through Claude Code. It never asks for or stores an API key.";
 const USE_MY_SETUP_NOTE: &str = "Loads your Claude Code settings, CLAUDE.md files, MCP servers, skills, plugins and this project's .claude folder, as running claude here would. Turn it off for projects you do not trust.";
@@ -56,13 +56,29 @@ const ACCOUNT_KEYWORDS: &[&str] = &["account", "sign in", "login", "subscription
 const RUNTIME_KEYWORDS: &[&str] = &["runtime", "node", "helper", "path"];
 /// What a search for the version and recovery rows matches.
 const ABOUT_KEYWORDS: &[&str] = &["about", "version", "release", "helper", "node"];
+/// What About and the Claude page show while the setup is first checked.
+const CHECKING_HELPER: &str = "Checking the Claude helper…";
 
 #[derive(Default)]
 pub(super) struct SettingsUi {
     pub busy: bool,
+    pub setup: SetupLines,
+    /// The saved Claude preferences, read when Settings opens or shows another window;
+    /// none when the store could not be read.
+    pub prefs: Option<ChatPrefs>,
+}
+
+/// What About and the Claude page show about this Mac's setup.
+#[derive(Default)]
+pub(super) struct SetupLines {
+    /// "Tandem <version> · macOS Apple Silicon", then the runtime line and the release.
     pub lines: Vec<String>,
+    /// Why the helper or Node.js cannot run, when they cannot.
+    pub failure: Option<String>,
     /// The app bundle's `Contents/Resources` folder when the helper is bundled.
     pub resources: Option<PathBuf>,
+    /// The command that signs Claude Code in (`tandem_claude::sign_in_hint`).
+    pub sign_in: String,
 }
 
 /// What `tandem --runtime-status` prints: the Claude helper and the Node.js that would run it.
@@ -86,27 +102,85 @@ fn runtime_line(helper: &HelperInstall) -> Result<String> {
     ))
 }
 
-/// The status lines at the top of About, and the bundle resources folder.
-fn settings_lines() -> (Vec<String>, Option<PathBuf>) {
+/// This Mac's setup, as About and the Claude page show it. Blocks on the disk and on
+/// running Node.js, so it runs in the background.
+fn settings_lines() -> SetupLines {
+    setup_lines(tandem_claude::discover_helper(), runtime_line)
+}
+
+/// The setup lines for `helper` (or why none was found), with `runtime` giving the runtime
+/// line of a helper that was.
+fn setup_lines(
+    helper: Result<HelperInstall>,
+    runtime: impl FnOnce(&HelperInstall) -> Result<String>,
+) -> SetupLines {
     let mut lines = vec![format!(
         "Tandem {} · macOS Apple Silicon",
         env!("CARGO_PKG_VERSION")
     )];
-    let (status, resources) = match tandem_claude::discover_helper() {
-        Ok(helper) => (runtime_line(&helper), helper.resources.clone()),
+    let sign_in = tandem_claude::sign_in_hint(helper.as_ref().ok());
+    let (status, resources) = match helper {
+        Ok(helper) => (runtime(&helper), helper.resources),
         Err(error) => (Err(error), None),
     };
-    match status {
-        Ok(line) => lines.push(line),
-        Err(error) => {
-            lines.push(format!("{error:#}"));
-            lines.push("Editing, saving and the terminal still work.".into());
+    let failure = match status {
+        Ok(line) => {
+            lines.push(line);
+            None
         }
-    }
+        Err(error) => Some(format!("{error:#}")),
+    };
     if let Some(line) = resources.as_deref().and_then(release_line) {
         lines.push(line);
     }
-    (lines, resources)
+    SetupLines {
+        lines,
+        failure,
+        resources,
+        sign_in,
+    }
+}
+
+/// Connection's description while no conversation is open: that none is, then the helper
+/// and Node.js found or why they cannot run, or that they are being checked.
+fn no_conversation_note(setup: &SetupLines, checking: bool) -> String {
+    const NONE_OPEN: &str = "No conversation is open.";
+    let runtime = setup
+        .failure
+        .as_deref()
+        .or(setup.lines.get(1).map(String::as_str));
+    match runtime {
+        Some(runtime) => format!("{NONE_OPEN} {runtime}"),
+        None if checking => format!("{NONE_OPEN} {CHECKING_HELPER}"),
+        None => NONE_OPEN.to_owned(),
+    }
+}
+
+/// A row's description while Claude works, when its control waits for Claude.
+pub(super) fn busy_note(note: &str, busy: bool) -> String {
+    if busy {
+        format!("Available when Claude finishes. {note}")
+    } else {
+        note.to_owned()
+    }
+}
+
+/// The saved Claude preferences, for the Claude page while no conversation is open.
+pub(super) fn saved_prefs_lines(prefs: &ChatPrefs) -> Vec<String> {
+    vec![
+        format!(
+            "{USE_MY_SETUP}: {}",
+            if prefs.use_my_setup { "On" } else { "Off" }
+        ),
+        format!("{PERMISSIONS}: {}", prefs.permission_mode.label()),
+        format!(
+            "{WHILE_WORKING}: {}",
+            match prefs.while_working {
+                WhileWorking::Steer => "Steer",
+                WhileWorking::Queue => "Queue",
+            }
+        ),
+    ]
 }
 
 /// The largest release manifest Settings reads; it matches `MANIFEST_LIMIT` in
@@ -269,10 +343,22 @@ pub(super) fn switch_field(
     checked: bool,
     toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> SettingField<SharedString> {
+    busy_switch_field(name, checked, false, toggle)
+}
+
+/// A setting's switch (see `switch_field`) that is off while `busy`. Only the switch is
+/// disabled, so the row's title and description stay legible.
+pub(super) fn busy_switch_field(
+    name: impl Into<SharedString>,
+    checked: bool,
+    busy: bool,
+    toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> SettingField<SharedString> {
     let name = name.into();
     let toggle = Rc::new(toggle);
     SettingField::render(move |options, _, _| {
         let toggle = toggle.clone();
+        let options = options.with_disabled(options.is_disabled() || busy);
         Switch::new("switch")
             .accessibility_label(name.clone())
             .checked(checked)
@@ -313,6 +399,18 @@ pub(super) fn action_field(
     weak: &WeakEntity<Workspace>,
     action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
 ) -> SettingField<SharedString> {
+    busy_action_field(label, icon, weak, false, action)
+}
+
+/// A setting's button (see `action_button`) that is off while `busy`. Only the button is
+/// disabled, so the row's title and description stay legible.
+pub(super) fn busy_action_field(
+    label: impl Into<SharedString>,
+    icon: Option<Lucide>,
+    weak: &WeakEntity<Workspace>,
+    busy: bool,
+    action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> SettingField<SharedString> {
     let (label, weak) = (label.into(), weak.clone());
     let action = Rc::new(action);
     SettingField::render(move |options, _, _| {
@@ -321,7 +419,7 @@ pub(super) fn action_field(
             "action",
             label.clone(),
             icon,
-            options,
+            &options.with_disabled(options.is_disabled() || busy),
             &weak,
             move |view, window, cx| action(view, window, cx),
         )
@@ -526,7 +624,7 @@ fn no_folder_behaviour_row() -> SettingItem {
         .chain(PERMISSIONS_KEYWORDS.iter().copied())
         .chain(WHILE_WORKING_KEYWORDS.iter().copied())
         .collect();
-    text_row("Open a folder to choose how Claude works in it.", &keywords)
+    text_row("Open a folder to change how Claude works.", &keywords)
 }
 
 /// Help level's row while no folder is open, which a search for help levels finds.
@@ -544,24 +642,80 @@ impl Workspace {
         cx.emit(WorkspaceEvent::OpenSettings);
     }
 
-    /// Checks the status lines at the top of About again.
+    /// Reads the saved Claude preferences again, and checks again the setup that About and
+    /// the Claude page show.
     pub(crate) fn refresh_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.prefs = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.chat_prefs().ok());
+        cx.notify();
         if self.settings.busy {
             return;
         }
         self.settings.busy = true;
         let operation = cx.background_spawn(async move { settings_lines() });
         cx.spawn(async move |view, cx| {
-            let (lines, resources) = operation.await;
+            let setup = operation.await;
             let _ = view.update(cx, |view, cx| {
                 view.settings.busy = false;
-                view.settings.lines = lines;
-                view.settings.resources = resources;
+                view.settings.setup = setup;
                 cx.notify();
             });
         })
         .detach();
-        cx.notify();
+    }
+
+    /// The row with the command that signs in to Claude (`sign_in_row`), whose Copy button
+    /// shows that it copied.
+    fn settings_sign_in_row(&self, command: SharedString, cx: &mut Context<Self>) -> SettingItem {
+        let weak = cx.entity().downgrade();
+        sign_in_row(
+            command,
+            self.chat.copied.shows(&CopyKey::SettingsSignIn),
+            move |cx| {
+                let _ = weak.update(cx, |view, cx| view.show_copied(CopyKey::SettingsSignIn, cx));
+            },
+        )
+    }
+
+    /// Settings → Claude while no conversation is open: the helper and Node.js found, the
+    /// sign-in command, the saved preferences and how to change them, and the help level.
+    fn claude_page_without_conversation(
+        &self,
+        page: SettingPage,
+        groups: [SettingGroup; 3],
+        cx: &mut Context<Self>,
+    ) -> SettingPage {
+        let [account, behaviour, help] = groups;
+        let setup = &self.settings.setup;
+        let mut account_items = vec![
+            SettingItem::new("Connection", no_field())
+                .description(no_conversation_note(setup, self.settings.busy))
+                .keywords(ACCOUNT_KEYWORDS.iter().copied()),
+        ];
+        if !setup.sign_in.is_empty() {
+            account_items.push(self.settings_sign_in_row(setup.sign_in.clone().into(), cx));
+        }
+        let saved = self
+            .settings
+            .prefs
+            .as_ref()
+            .map(saved_prefs_lines)
+            .unwrap_or_default()
+            .into_iter()
+            .zip([
+                USE_MY_SETUP_KEYWORDS,
+                PERMISSIONS_KEYWORDS,
+                WHILE_WORKING_KEYWORDS,
+            ])
+            .map(|(line, keywords)| text_row(line, keywords));
+        page.groups([
+            account.items(account_items),
+            behaviour.items(saved.chain([no_folder_behaviour_row()])),
+            help.item(no_folder_help_level_row()),
+        ])
     }
 
     fn show_local_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -604,48 +758,32 @@ impl Workspace {
             .title("Help level")
             .description(HELP_LEVEL_NOTE);
         let Some(state) = self.chat_state(cx) else {
-            return page.groups([
-                account.item(
-                    SettingItem::new("Connection", no_field())
-                        .description("Open a folder to start a task with Claude.")
-                        .keywords(ACCOUNT_KEYWORDS.iter().copied()),
-                ),
-                behaviour.item(no_folder_behaviour_row()),
-                help.item(no_folder_help_level_row()),
-            ]);
+            return self.claude_page_without_conversation(page, [account, behaviour, help], cx);
         };
         let weak = cx.entity().downgrade();
         let busy = state.turn.is_some();
         let mut account_items = vec![
             SettingItem::new(
                 "Connection",
-                action_field(
+                busy_action_field(
                     "Reconnect",
                     Some(Lucide::RefreshCw),
                     &weak,
+                    busy,
                     |view, _, cx| {
                         view.chat_command(Command::Reconnect, cx);
                         view.refresh_settings(cx);
                     },
                 ),
             )
-            .description(connection_status(&state.connection))
-            .disabled(busy)
+            .description(busy_note(&connection_status(&state.connection), busy))
             .keywords(ACCOUNT_KEYWORDS.iter().copied()),
         ];
         if let Some(command) = view::connection_notice(&state.connection)
             .and_then(|notice| notice.command)
             .map(SharedString::from)
         {
-            let copy_weak = weak.clone();
-            account_items.push(sign_in_row(
-                command,
-                self.chat.copied.shows(&CopyKey::SettingsSignIn),
-                move |cx| {
-                    let _ = copy_weak
-                        .update(cx, |view, cx| view.show_copied(CopyKey::SettingsSignIn, cx));
-                },
-            ));
+            account_items.push(self.settings_sign_in_row(command, cx));
         }
 
         let setup_weak = weak.clone();
@@ -673,14 +811,18 @@ impl Workspace {
         let behaviour = behaviour.items([
             SettingItem::new(
                 USE_MY_SETUP,
-                switch_field(USE_MY_SETUP, state.prefs.use_my_setup, move |on, _, cx| {
-                    let _ = setup_weak.update(cx, |view, cx| {
-                        view.chat_command(Command::SetUseMySetup(on), cx)
-                    });
-                }),
+                busy_switch_field(
+                    USE_MY_SETUP,
+                    state.prefs.use_my_setup,
+                    busy,
+                    move |on, _, cx| {
+                        let _ = setup_weak.update(cx, |view, cx| {
+                            view.chat_command(Command::SetUseMySetup(on), cx)
+                        });
+                    },
+                ),
             )
-            .description(USE_MY_SETUP_NOTE)
-            .disabled(busy)
+            .description(busy_note(USE_MY_SETUP_NOTE, busy))
             .keywords(USE_MY_SETUP_KEYWORDS.iter().copied()),
             SettingItem::new(
                 PERMISSIONS,
@@ -773,8 +915,8 @@ impl Workspace {
     /// profile and the third-party notices.
     fn about_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let weak = cx.entity().downgrade();
-        let mut lines: Vec<SettingItem> = self
-            .settings
+        let setup = &self.settings.setup;
+        let mut lines: Vec<SettingItem> = setup
             .lines
             .iter()
             .enumerate()
@@ -786,8 +928,15 @@ impl Workspace {
                 )
             })
             .collect();
+        if let Some(failure) = &setup.failure {
+            lines.push(notice_row(
+                format!("{failure} Editing, saving and the terminal still work."),
+                true,
+                ABOUT_KEYWORDS,
+            ));
+        }
         if self.settings.busy && lines.is_empty() {
-            lines.push(text_row("Checking the Claude helper…", ABOUT_KEYWORDS));
+            lines.push(text_row(CHECKING_HELPER, ABOUT_KEYWORDS));
         }
 
         const RECOVERY_PROFILE: &str = "Recovery profile";
@@ -822,8 +971,7 @@ impl Workspace {
                 )
             },
         )];
-        if let Some(notices) = self
-            .settings
+        if let Some(notices) = setup
             .resources
             .as_ref()
             .map(|path| path.join("ThirdPartyNotices"))
@@ -844,11 +992,11 @@ impl Workspace {
             );
         }
         settings_page("About", Lucide::Info).groups([
-            SettingGroup::new().title("Tandem").items(lines),
             SettingGroup::new()
-                .title("Recovery")
-                .items(recovery_items)
+                .title("Tandem")
+                .items(lines)
                 .footer(|_, _| LIMITS_NOTE),
+            SettingGroup::new().title("Recovery").items(recovery_items),
         ])
     }
 }
@@ -856,12 +1004,15 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        RUNTIME_KEYWORDS, code_row, connection_status, line_row, no_folder_behaviour_row,
-        no_folder_help_level_row, notice_row, release_line, sign_in_row, text_row, wide_item,
+        RUNTIME_KEYWORDS, SetupLines, busy_note, code_row, connection_status, line_row,
+        no_conversation_note, no_folder_behaviour_row, no_folder_help_level_row, notice_row,
+        release_line, saved_prefs_lines, setup_lines, sign_in_row, text_row, wide_item,
     };
+    use anyhow::anyhow;
     use gpui_kit::IntoElement;
     use gpui_kit::component::setting::SettingItem;
-    use tandem_claude::Connection;
+    use tandem_claude::{Connection, HelperInstall};
+    use tandem_core::chat::{ChatPrefs, PermissionMode, WhileWorking};
 
     /// Whether a search for `query` finds `item`, as the toolkit decides it for a row drawn
     /// by its own code: by its keywords alone, ignoring case.
@@ -948,6 +1099,113 @@ mod tests {
         for query in ["help level", "expert", "open a folder"] {
             assert!(found(&help, query), "{query}");
         }
+    }
+
+    #[test]
+    fn busy_note_says_when_it_works() {
+        assert_eq!(
+            busy_note("Loads…", true),
+            "Available when Claude finishes. Loads…"
+        );
+        assert_eq!(busy_note("Loads…", false), "Loads…");
+    }
+
+    #[test]
+    fn saved_prefs_lines_show_the_saved_choices() {
+        assert_eq!(
+            saved_prefs_lines(&ChatPrefs::default()),
+            [
+                "Use my Claude Code setup: On",
+                "Permissions: Ask",
+                "While Claude works: Steer"
+            ]
+        );
+        let prefs = ChatPrefs {
+            use_my_setup: false,
+            permission_mode: PermissionMode::Bypass,
+            while_working: WhileWorking::Queue,
+            ..ChatPrefs::default()
+        };
+        assert_eq!(
+            saved_prefs_lines(&prefs),
+            [
+                "Use my Claude Code setup: Off",
+                "Permissions: Bypass",
+                "While Claude works: Queue"
+            ]
+        );
+    }
+
+    /// The first line of About: the version of this build.
+    fn version_line() -> String {
+        format!("Tandem {} · macOS Apple Silicon", env!("CARGO_PKG_VERSION"))
+    }
+
+    #[test]
+    fn setup_lines_keep_a_failure_out_of_the_lines() {
+        let setup = setup_lines(Err(anyhow!("The Claude helper is not installed.")), |_| {
+            unreachable!("there is no helper to run")
+        });
+        assert_eq!(setup.lines, [version_line()]);
+        assert_eq!(
+            setup.failure.as_deref(),
+            Some("The Claude helper is not installed.")
+        );
+        assert_eq!(setup.resources, None);
+        assert_eq!(setup.sign_in, "claude auth login");
+
+        let helper = HelperInstall {
+            dir: "/missing/helper".into(),
+            entry: "/missing/helper/main.mjs".into(),
+            bundled: false,
+            resources: None,
+        };
+        let setup = setup_lines(Ok(helper.clone()), |_| {
+            Err(anyhow!("Node.js 20 or later is not installed."))
+        });
+        assert_eq!(setup.lines, [version_line()]);
+        assert_eq!(
+            setup.failure.as_deref(),
+            Some("Node.js 20 or later is not installed.")
+        );
+
+        let setup = setup_lines(Ok(helper), |_| {
+            Ok("Claude helper development · Node 22".into())
+        });
+        assert_eq!(
+            setup.lines,
+            [version_line(), "Claude helper development · Node 22".into()]
+        );
+        assert_eq!(setup.failure, None);
+    }
+
+    #[test]
+    fn without_a_conversation_connection_shows_the_runtime_or_why_it_cannot_run() {
+        let found = SetupLines {
+            lines: vec![version_line(), "Claude helper bundled · Node 22".into()],
+            ..SetupLines::default()
+        };
+        assert_eq!(
+            no_conversation_note(&found, false),
+            "No conversation is open. Claude helper bundled · Node 22"
+        );
+        let failed = SetupLines {
+            lines: vec![version_line()],
+            failure: Some("The Claude helper is not installed.".into()),
+            ..SetupLines::default()
+        };
+        assert_eq!(
+            no_conversation_note(&failed, false),
+            "No conversation is open. The Claude helper is not installed."
+        );
+        assert_eq!(
+            no_conversation_note(&SetupLines::default(), true),
+            "No conversation is open. Checking the Claude helper…"
+        );
+        assert_eq!(
+            no_conversation_note(&SetupLines::default(), false),
+            "No conversation is open."
+        );
     }
 
     #[test]

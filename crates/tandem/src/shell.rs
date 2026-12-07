@@ -612,13 +612,16 @@ impl Shell {
 
     /// Makes an open Settings window show this window's settings source again, after the
     /// selection or the view changed or the window came to the front. Settings shows only
-    /// the window that was in front last (`routing::settings_shell_window`).
+    /// the window that was in front last (`routing::settings_shell_window`). The source
+    /// also reads its setup and the saved Claude preferences again, so About and the
+    /// Claude page show this window's.
     pub(crate) fn retarget_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if routing::settings_window(cx).is_some()
             && routing::settings_shell_window(cx) == Some(self.window)
         {
             let source = self.settings_source(window, cx);
-            open_or_retarget(source, cx);
+            open_or_retarget(source.clone(), cx);
+            source.update(cx, |workspace, cx| workspace.refresh_settings(cx));
         }
     }
 

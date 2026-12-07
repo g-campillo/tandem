@@ -2,10 +2,11 @@
 //! in tandem_core::SERVER_KINDS that the project uses, each with what was found, what is
 //! missing, and trusting the project.
 use super::settings::{
-    action_button, action_field, code_row, custom_row, no_field, notice_row, searchable_row,
-    settings_page, text_row,
+    action_button, action_field, busy_action_field, code_row, custom_row, no_field, notice_row,
+    searchable_row, settings_page, text_row,
 };
 use super::*;
+use crate::appearance::palette;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
@@ -15,6 +16,10 @@ use std::collections::BTreeSet;
 use tandem_core::languages::{language_id_for_path, tool_kind};
 
 const LANGUAGE_TOOLS_NOTE: &str = "Tandem uses the language servers already on your Mac and never installs them. They run with your user permissions, so enable them only for projects you trust.";
+/// Why the Python tools cannot start while Pyright is missing, and what to do.
+const PYRIGHT_MISSING: &str = "Pyright isn’t installed, so Python tools can’t start. Install it, then choose Recheck installed tools.";
+/// What the Python interpreter field does when it is left empty.
+const INTERPRETER_NOTE: &str = "Leave it empty to use the project’s .venv or pyenv interpreter.";
 
 /// What a search for the installed tools matches.
 const TOOLS_KEYWORDS: &[&str] = &["language server", "lsp", "tools", "recheck", "install"];
@@ -242,11 +247,16 @@ impl Workspace {
     fn python_group(&self, weak: &WeakEntity<Self>) -> SettingGroup {
         let enabled = self.dev.python_language.is_some();
         let keywords = kind_keywords(ToolKind::Python);
+        let pyright_missing = self
+            .dev
+            .python
+            .as_ref()
+            .is_some_and(|tools| tools.server.is_none());
         let mut items = vec![
             SettingItem::new(
                 "Python tools",
                 match &self.dev.python {
-                    Some(_) => action_field(
+                    Some(_) => busy_action_field(
                         if enabled {
                             "Disable Python Tools"
                         } else {
@@ -254,22 +264,24 @@ impl Workspace {
                         },
                         None,
                         weak,
+                        self.dev.discovering || pyright_missing,
                         |view, _, cx| view.authorize_python(cx),
                     ),
                     None => no_field(),
                 },
             )
             .description(self.dev.python_health.clone())
-            .disabled(
-                self.dev.discovering
-                    || self
-                        .dev
-                        .python
-                        .as_ref()
-                        .is_some_and(|tools| tools.node.is_none()),
-            )
             .keywords(keywords.iter().copied()),
         ];
+        if pyright_missing {
+            items.push(notice_row(PYRIGHT_MISSING, false, &keywords));
+            items.push(code_row(
+                "install-python",
+                "Install with",
+                "npm install -g pyright",
+                &keywords,
+            ));
+        }
         if !self.dev.python_error.is_empty() {
             items.push(notice_row(self.dev.python_error.clone(), true, &keywords));
         }
@@ -291,14 +303,21 @@ impl Workspace {
         );
         const INTERPRETER: &str = "Interpreter";
         items.push(searchable_row(
-            [INTERPRETER.into()],
+            [INTERPRETER.into(), INTERPRETER_NOTE.into()],
             &["venv", "virtualenv", "python"],
-            move |options, _, _| {
+            move |options, _, cx| {
                 let horizontal = options.layout().is_horizontal();
+                let p = palette(cx.theme().mode);
                 custom_row(
                     options,
                     INTERPRETER,
-                    None,
+                    Some(
+                        div()
+                            .text_sm()
+                            .text_color(p.secondary_foreground)
+                            .child(INTERPRETER_NOTE)
+                            .into_any_element(),
+                    ),
                     Some(
                         div()
                             .flex()
@@ -322,17 +341,14 @@ impl Workspace {
                                         }
                                     }),
                             )
-                            .child(
-                                action_button(
-                                    "select-python",
-                                    "Select Interpreter",
-                                    None,
-                                    &options.with_disabled(discovering),
-                                    &weak,
-                                    |view, _, cx| view.select_python(cx),
-                                )
-                                .tooltip("An empty path selects the default interpreter."),
-                            )
+                            .child(action_button(
+                                "select-python",
+                                "Select Interpreter",
+                                None,
+                                &options.with_disabled(discovering),
+                                &weak,
+                                |view, _, cx| view.select_python(cx),
+                            ))
                             .into_any_element(),
                     ),
                 )
