@@ -1,5 +1,5 @@
 //! Commands that move between tabs, problems, search matches, lines and earlier locations.
-use super::history::{Location, NavHistory, parse_line_target};
+use super::history::{Location, NavHistory, go_to_line_target};
 use super::*;
 use crate::appearance::{TextRole, interface_text, palette};
 use crate::workspace::fonts::FaceStyle as _;
@@ -299,7 +299,7 @@ impl Workspace {
         };
         let value = input.read(cx).value();
         let lines = editor.read(cx).text().lines_len();
-        let Some((line, column)) = parse_line_target(&value, lines) else {
+        let Some((line, column)) = go_to_line_target(&value, lines) else {
             self.commands.line_error = true;
             cx.notify();
             return false;

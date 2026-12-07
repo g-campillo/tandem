@@ -63,8 +63,10 @@ fn pop_other_place(stack: &mut Vec<Location>, current: Option<&Location>) -> Opt
     None
 }
 
-/// Parses "12", "12:5", "12,5" or ":12" into a 1-based (line, column).
-pub fn parse_line_target(input: &str, line_count: usize) -> Option<(u32, u32)> {
+/// Parses "12", "12:5", "12,5" or ":12", as typed into Go to Line, into a 1-based
+/// (line, column). None unless the line is one of the file's `line_count` lines (a file
+/// always has line 1); a missing or unreadable column is 1.
+pub fn go_to_line_target(input: &str, line_count: usize) -> Option<(u32, u32)> {
     let input = input.trim();
     let input = input.strip_prefix(':').unwrap_or(input);
     let (line, column) = match input.split_once([':', ',']) {
@@ -73,16 +75,19 @@ pub fn parse_line_target(input: &str, line_count: usize) -> Option<(u32, u32)> {
     };
     let line: u32 = line.trim().parse().ok()?;
     let last_line = u32::try_from(line_count.max(1)).unwrap_or(u32::MAX);
+    if !(1..=last_line).contains(&line) {
+        return None;
+    }
     let column = column
         .and_then(|column| column.trim().parse::<u32>().ok())
         .unwrap_or(1)
         .max(1);
-    Some((line.clamp(1, last_line), column))
+    Some((line, column))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Location, NavHistory, parse_line_target};
+    use super::{Location, NavHistory, go_to_line_target};
 
     fn at(path: &str, line: u32, column: u32) -> Location {
         Location {
@@ -184,27 +189,40 @@ mod tests {
     }
 
     #[test]
-    fn parse_line_target_reads_a_line_and_an_optional_column() {
-        assert_eq!(parse_line_target("12", 100), Some((12, 1)));
-        assert_eq!(parse_line_target("12:5", 100), Some((12, 5)));
-        assert_eq!(parse_line_target("12,5", 100), Some((12, 5)));
-        assert_eq!(parse_line_target(":12", 100), Some((12, 1)));
-        assert_eq!(parse_line_target(" 7 ", 100), Some((7, 1)));
+    fn go_to_line_target_reads_a_line_and_an_optional_column() {
+        assert_eq!(go_to_line_target("12", 100), Some((12, 1)));
+        assert_eq!(go_to_line_target("12:5", 100), Some((12, 5)));
+        assert_eq!(go_to_line_target("12,5", 100), Some((12, 5)));
+        assert_eq!(go_to_line_target(":12", 100), Some((12, 1)));
+        assert_eq!(go_to_line_target(" 7 ", 100), Some((7, 1)));
     }
 
     #[test]
-    fn parse_line_target_clamps_the_line_and_the_column() {
-        assert_eq!(parse_line_target("0", 100), Some((1, 1)));
-        assert_eq!(parse_line_target("250", 100), Some((100, 1)));
-        assert_eq!(parse_line_target("12:0", 100), Some((12, 1)));
-        assert_eq!(parse_line_target("12:x", 100), Some((12, 1)));
-        assert_eq!(parse_line_target("5", 0), Some((1, 1)));
+    fn go_to_line_target_reads_a_missing_or_bad_column_as_1() {
+        assert_eq!(go_to_line_target("12:0", 100), Some((12, 1)));
+        assert_eq!(go_to_line_target("12:x", 100), Some((12, 1)));
     }
 
     #[test]
-    fn parse_line_target_rejects_text_that_is_not_a_line_number() {
-        assert_eq!(parse_line_target("", 100), None);
-        assert_eq!(parse_line_target("abc", 100), None);
-        assert_eq!(parse_line_target("-3", 100), None);
+    fn go_to_line_target_refuses_a_line_outside_the_file() {
+        assert_eq!(go_to_line_target("99999", 120), None);
+        assert_eq!(go_to_line_target("0", 120), None);
+        assert_eq!(go_to_line_target("121:3", 120), None);
+        assert_eq!(go_to_line_target("abc", 120), None);
+    }
+
+    #[test]
+    fn go_to_line_target_accepts_any_line_of_the_file() {
+        assert_eq!(go_to_line_target("120", 120), Some((120, 1)));
+        assert_eq!(go_to_line_target("1", 120), Some((1, 1)));
+        assert_eq!(go_to_line_target("12:5", 120), Some((12, 5)));
+        assert_eq!(go_to_line_target("1", 0), Some((1, 1)));
+    }
+
+    #[test]
+    fn go_to_line_target_rejects_text_that_is_not_a_line_number() {
+        assert_eq!(go_to_line_target("", 100), None);
+        assert_eq!(go_to_line_target("abc", 100), None);
+        assert_eq!(go_to_line_target("-3", 100), None);
     }
 }
