@@ -16,14 +16,12 @@ use gpui_kit::component::{
 };
 use std::rc::Rc;
 use tandem_claude::view::{
-    Advance, Picks, PreviewShown, QuestionForm, QuestionKey, chip_label, has_previews,
+    Advance, Picks, PreviewShown, QuestionForm, QuestionKey, chip_label, choose_hint, has_previews,
     preview_shown, previewed_option, question_answers, question_key,
 };
 use tandem_claude::{PendingQuestion, UserQuestion};
 
 const OWN_ANSWER: &str = "Your own answer";
-const CHOOSE_ONE: &str = "Choose one.";
-const CHOOSE_MANY: &str = "Choose one or more.";
 const BACK: &str = "Back";
 const NEXT: &str = "Next";
 const SUBMIT: &str = "Submit";
@@ -61,6 +59,9 @@ pub(super) struct QuestionDialog {
     /// the most options a question has. The preview follows the focused option.
     option_focus: Vec<FocusHandle>,
     focus: FocusHandle,
+    /// Whether the user has clicked in the dialog or pressed Tab in it; until then digits
+    /// and Enter do nothing.
+    engaged: bool,
     conversation: WeakEntity<ConversationView>,
     /// The web view of the previews: none without previews, or where there is no web view.
     web: Option<Rc<WebPreview>>,
@@ -112,6 +113,7 @@ impl QuestionDialog {
             own,
             option_focus,
             focus: cx.focus_handle(),
+            engaged: false,
             conversation,
             web: has_previews(&pending.questions)
                 .then(|| WebPreview::new(window))
@@ -156,9 +158,14 @@ impl QuestionDialog {
             .is_some_and(|input| input.focus_handle(cx).is_focused(window))
     }
 
-    /// Digits choose an option, Enter moves on or submits, Escape dismisses. A key with ⌘,
-    /// ⌃, ⌥ or ⇧ is left to the rest of the app.
+    /// Digits choose an option, Enter moves on or submits, Escape dismisses. Digits and
+    /// Enter wait until the user has clicked in the dialog or pressed Tab in it. A key with
+    /// ⌘, ⌃, ⌥ or ⇧ is left to the rest of the app.
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Tab and Shift-Tab still move the focus: they only engage the dialog.
+        if event.keystroke.key == "tab" {
+            self.engage(cx);
+        }
         let modifiers = &event.keystroke.modifiers;
         if modifiers.platform || modifiers.control || modifiers.alt || modifiers.shift {
             return;
@@ -168,7 +175,8 @@ impl QuestionDialog {
             .get(self.form.current)
             .map_or(0, |question| question.options.len());
         let typing = self.typing(window, cx);
-        let Some(key) = question_key(&event.keystroke.key, typing, options) else {
+        let engaged = self.engaged || typing;
+        let Some(key) = question_key(&event.keystroke.key, typing, engaged, options) else {
             return;
         };
         cx.stop_propagation();
@@ -176,6 +184,14 @@ impl QuestionDialog {
             QuestionKey::Pick(option) => self.choose(option, cx),
             QuestionKey::Enter => self.advance(window, cx),
             QuestionKey::Dismiss => self.dismiss(window, cx),
+        }
+    }
+
+    /// Lets digits and Enter answer the dialog, and drops the hint's "Press Tab".
+    fn engage(&mut self, cx: &mut Context<Self>) {
+        if !self.engaged {
+            self.engaged = true;
+            cx.notify();
         }
     }
 
@@ -267,7 +283,7 @@ impl QuestionDialog {
     ) -> Stateful<Div> {
         let p = palette(cx.theme().mode);
         let multiple = question.multi_select;
-        let hint = if multiple { CHOOSE_MANY } else { CHOOSE_ONE };
+        let hint = choose_hint(multiple, self.engaged);
         let options = question.options.iter().enumerate().map(|(index, option)| {
             let chosen = picks.chosen.contains(&index);
             let icon = match (multiple, chosen) {
@@ -490,6 +506,11 @@ impl Render for QuestionDialog {
             // Capture, so these keys work with the focus anywhere in the dialog. Digits and
             // Enter in the own answer are left to the input (`question_key`).
             .capture_key_down(cx.listener(Self::key))
+            // A click anywhere in the dialog engages it; the click still reaches the options.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.engage(cx)),
+            )
             // Dialogs are drawn outside the views, so they do not inherit their font.
             .face(&ui_fonts(cx).interface)
             .v_flex()
