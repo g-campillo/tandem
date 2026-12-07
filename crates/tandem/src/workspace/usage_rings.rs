@@ -6,7 +6,7 @@
 //! nothing is drawn. Where the row is narrow, the rings show without captions.
 
 use crate::appearance::{
-    Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, interface_text, palette, ui_fonts,
+    Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, interface_text, palette, role_size, ui_fonts,
 };
 use gpui_kit::component::ThemeMode;
 use gpui_kit::component::hover_card::HoverCard;
@@ -339,6 +339,14 @@ fn part_row(part: &PartLine, mode: ThemeMode, size: f32) -> Div {
         )
 }
 
+/// A card's note: secondary text at the small size for an interface size of `size`.
+fn note_line(text: String, size: f32, p: Palette) -> Div {
+    div()
+        .text_size(px(role_size(TextRole::Small, size)))
+        .text_color(p.secondary_foreground)
+        .child(text)
+}
+
 /// The card shown over a ring: its title, then its lines in the interface face.
 fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
     let mode = cx.theme().mode;
@@ -351,10 +359,7 @@ fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
             .font_weight(FontWeight::MEDIUM)
             .child(text.clone()),
         CardLine::Text(text) => div().child(text.clone()),
-        CardLine::Note(text) => div()
-            .text_size(px(face.size - 1.))
-            .text_color(p.secondary_foreground)
-            .child(text.clone()),
+        CardLine::Note(text) => note_line(text.clone(), face.size, p),
         CardLine::Bar(pct) => div()
             .my(px(2.))
             .h(px(4.))
@@ -445,9 +450,9 @@ fn tabular_figures(features: &FontFeatures) -> FontFeatures {
 mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
-    use super::{breakdown_width, palette, part_color, tabular_figures};
+    use super::{breakdown_width, note_line, palette, part_color, tabular_figures};
     use gpui_kit::component::ThemeMode;
-    use gpui_kit::{FontFeatures, Hsla};
+    use gpui_kit::{AbsoluteLength, FontFeatures, Hsla, Styled as _, px};
     use std::sync::Arc;
     use tandem_claude::view::PartTone;
 
@@ -465,6 +470,19 @@ mod tests {
                 ("liga".to_owned(), 0),
                 ("tnum".to_owned(), 1)
             ]
+        );
+    }
+
+    #[test]
+    fn a_cards_note_never_draws_under_the_10px_floor() {
+        let mut note = note_line(
+            "Resets in 2 hours".to_owned(),
+            10.,
+            palette(ThemeMode::Dark),
+        );
+        assert_eq!(
+            note.style().text.font_size,
+            Some(AbsoluteLength::Pixels(px(10.)))
         );
     }
 

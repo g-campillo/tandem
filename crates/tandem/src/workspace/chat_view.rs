@@ -20,7 +20,7 @@ use super::tool_icons::tool_icon;
 use super::*;
 use crate::appearance::{
     Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, compact_button, interface_text,
-    navigation_button, palette, panel_error, path_button, row_height, solid_section,
+    navigation_button, palette, panel_error, path_button, role_size, row_height, solid_section,
     truncating_button, ui_fonts,
 };
 use crate::conversations::conversations;
@@ -1965,7 +1965,14 @@ impl ConversationView {
                 .read(cx)
                 .caption_texts()
                 .iter()
-                .map(|caption| text_width(window, &face, face.size - 2., caption))
+                .map(|caption| {
+                    text_width(
+                        window,
+                        &face,
+                        role_size(TextRole::Caption, face.size),
+                        caption,
+                    )
+                })
                 .collect(),
         };
         let fit = self
