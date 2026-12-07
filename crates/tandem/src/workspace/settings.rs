@@ -337,10 +337,37 @@ fn radio_label<T>(choice: &Choice<T>) -> SharedString {
     }
 }
 
+/// Pure: where an arrow `key` (GPUI's name) moves the focus and the choice from the radio
+/// button at `at`: down and right to the next button that can be picked, up and left to
+/// the one before it, round to the other end past the last or the first. `enabled` says
+/// which buttons can be picked; only those are Tab stops. The result is the button's
+/// index and how many Tab stops away it is, backwards when negative. `None` for any other
+/// key, from a button that cannot be picked, or with no other button to go to.
+fn radio_arrow(enabled: &[bool], at: usize, key: &str) -> Option<(usize, isize)> {
+    let forward = match key {
+        "down" | "right" => true,
+        "up" | "left" => false,
+        _ => return None,
+    };
+    let stops: Vec<usize> = (0..enabled.len()).filter(|&index| enabled[index]).collect();
+    let from = stops.iter().position(|&index| index == at)?;
+    if stops.len() < 2 {
+        return None;
+    }
+    let to = if forward {
+        (from + 1) % stops.len()
+    } else {
+        (from + stops.len() - 1) % stops.len()
+    };
+    Some((stops[to], to as isize - from as isize))
+}
+
 /// A setting with two to four choices, all in view: radio buttons whose labels carry
 /// the explanation, stacked when `vertical`. A choice that is not enabled is drawn off.
 /// Picking one calls `pick` with its value; each button's accessible name starts with
-/// `name`, the setting's name.
+/// `name`, the setting's name. Each button that can be picked is a Tab stop, as the
+/// toolkit makes it, and the arrows move the focus and the choice between them
+/// ([`radio_arrow`]); the toolkit's group has no arrow keys of its own.
 pub(super) fn choice_field<T: Clone + PartialEq + 'static>(
     name: impl Into<SharedString>,
     choices: Vec<Choice<T>>,
@@ -357,13 +384,38 @@ pub(super) fn choice_field<T: Clone + PartialEq + 'static>(
         } else {
             RadioGroup::horizontal("choices")
         };
+        let enabled: Rc<[bool]> = choices
+            .iter()
+            .map(|choice| choice.enabled && !options.is_disabled())
+            .collect();
         let radios = choices.iter().enumerate().map(|(index, choice)| {
             let label = radio_label(choice);
+            let (enabled, choices, pick) = (enabled.clone(), choices.clone(), pick.clone());
             Radio::new(("choice", index))
                 .label(label.clone())
                 .accessibility_label(format!("{name}: {label}"))
                 .with_size(options.size())
                 .disabled(!choice.enabled)
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let Some((to, stops)) = radio_arrow(&enabled, index, &event.keystroke.key)
+                    else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    // The buttons between are Tab stops in order, so stepping through the
+                    // Tab order lands on button `to`.
+                    for _ in 0..stops.unsigned_abs() {
+                        if stops > 0 {
+                            window.focus_next(cx);
+                        } else {
+                            window.focus_prev(cx);
+                        }
+                    }
+                    pick(choices[to].value.clone(), window, cx);
+                })
         });
         let (picked, pick) = (choices.clone(), pick.clone());
         group
@@ -1052,8 +1104,8 @@ mod tests {
     use super::{
         Choice, RUNTIME_KEYWORDS, SetupLines, busy_note, choice_index, code_row, connection_status,
         line_row, no_conversation_note, no_folder_behaviour_row, no_folder_help_level_row,
-        notice_row, radio_label, release_line, saved_prefs_lines, setup_lines, sign_in_row,
-        text_row, wide_item,
+        notice_row, radio_arrow, radio_label, release_line, saved_prefs_lines, setup_lines,
+        sign_in_row, text_row, wide_item,
     };
     use anyhow::anyhow;
     use gpui_kit::IntoElement;
@@ -1153,6 +1205,34 @@ mod tests {
         let choices = vec![Choice::new(1, "a"), Choice::new(2, "b")];
         assert_eq!(choice_index(&choices, &2), Some(1));
         assert_eq!(choice_index(&choices, &3), None);
+    }
+
+    #[test]
+    fn an_arrow_moves_to_the_next_radio_button_that_can_be_picked() {
+        let all = [true, true, true, true];
+        assert_eq!(radio_arrow(&all, 1, "down"), Some((2, 1)));
+        assert_eq!(radio_arrow(&all, 1, "right"), Some((2, 1)));
+        assert_eq!(radio_arrow(&all, 1, "up"), Some((0, -1)));
+        assert_eq!(radio_arrow(&all, 1, "left"), Some((0, -1)));
+        // Round the ends: the last button's Tab stop is three before the first's.
+        assert_eq!(radio_arrow(&all, 3, "down"), Some((0, -3)));
+        assert_eq!(radio_arrow(&all, 0, "up"), Some((3, 3)));
+        // Other keys are not the radio buttons'.
+        assert_eq!(radio_arrow(&all, 1, "space"), None);
+        assert_eq!(radio_arrow(&all, 1, "home"), None);
+    }
+
+    #[test]
+    fn an_arrow_skips_a_radio_button_that_cannot_be_picked() {
+        // A button that cannot be picked is no Tab stop, so it is not counted either.
+        let bypass_off = [true, true, false, true];
+        assert_eq!(radio_arrow(&bypass_off, 1, "down"), Some((3, 1)));
+        assert_eq!(radio_arrow(&bypass_off, 3, "up"), Some((1, -1)));
+        assert_eq!(radio_arrow(&bypass_off, 3, "down"), Some((0, -2)));
+        // Nowhere to go with one button that can be picked, or from one that cannot.
+        assert_eq!(radio_arrow(&[false, true, false], 1, "down"), None);
+        assert_eq!(radio_arrow(&bypass_off, 2, "down"), None);
+        assert_eq!(radio_arrow(&bypass_off, 9, "down"), None);
     }
 
     #[test]
