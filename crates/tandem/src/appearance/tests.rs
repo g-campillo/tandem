@@ -435,7 +435,17 @@ fn appearance_text_and_focus_contrast() {
                 "accent action pressed",
             ),
             (p.error, p.error_surface, "error notice"),
+            (
+                p.secondary_foreground,
+                p.error_surface,
+                "error notice detail",
+            ),
             (p.warning, p.warning_surface, "warning notice"),
+            (
+                p.secondary_foreground,
+                p.warning_surface,
+                "warning notice detail",
+            ),
             (p.success, p.success_surface, "success notice"),
         ] {
             assert_contrast(foreground, background, 4.5, role);

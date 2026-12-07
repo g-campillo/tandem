@@ -41,7 +41,29 @@ pub struct Launch {
 const DEVELOPMENT_HELPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/helper");
 const SDK_PACKAGE: &str = "node_modules/@anthropic-ai/claude-agent-sdk/package.json";
 const CLAUDE_BINARY: &str = "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude";
-const NODE_MISSING: &str = "Node.js 20 or newer was not found. Install it (for example with nvm or Homebrew), then press Reconnect.";
+/// Why the bundled helper can't run: only a reinstall repairs it.
+pub const HELPER_DAMAGED: &str = "The bundled Claude helper is missing or damaged. Reinstall a verified Tandem release; editing still works.";
+
+/// Why no Node.js could run the helper, and what to do: `too_old` is the first one
+/// found that is older than `MIN_NODE`, with its version.
+pub fn node_missing_message(too_old: Option<(&Path, &str)>) -> String {
+    let need = format!("Tandem needs Node.js {} or newer", MIN_NODE.0);
+    let found = match too_old {
+        Some((path, version)) => format!("{need}, but {} is version {version}.", path.display()),
+        None => format!("{need} and didn’t find it."),
+    };
+    format!(
+        "{found} Install it (for example with nvm or Homebrew), then press Reconnect. \
+         Tandem looks on PATH, in nvm’s installs and in /opt/homebrew/bin and \
+         /usr/local/bin; opened from Finder it doesn’t see a PATH set only in your shell."
+    )
+}
+
+/// Whether Reconnect can help after `error` from `Launch::discover`: not for a damaged
+/// bundled helper, which needs a reinstall.
+pub fn retry_helps(error: &anyhow::Error) -> bool {
+    error.root_cause().to_string() != HELPER_DAMAGED
+}
 
 /// Places to look for `node`, best first: `PATH`, then nvm installs from the newest version
 /// down, then Homebrew's two prefixes.
@@ -96,24 +118,41 @@ pub fn discover_node(path_var: Option<&OsStr>, home: &Path) -> Result<NodeRuntim
     select_node(&node_candidates(path_var, home))
 }
 
+/// The first of `candidates` that reports Node.js `MIN_NODE` or newer. When none does, the
+/// error names the first one that ran and was too old.
 fn select_node(candidates: &[PathBuf]) -> Result<NodeRuntime> {
     let minimum = semver::Version::new(MIN_NODE.0, MIN_NODE.1, MIN_NODE.2);
-    candidates
-        .iter()
-        .filter(|candidate| candidate.is_file())
-        .find_map(|candidate| {
-            let output = Command::new(candidate).arg("--version").output().ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let text = String::from_utf8(output.stdout).ok()?;
-            let version = text.trim().strip_prefix('v')?;
-            (semver::Version::parse(version).ok()? >= minimum).then(|| NodeRuntime {
-                path: candidate.clone(),
-                version: version.to_owned(),
-            })
-        })
-        .ok_or_else(|| anyhow!(NODE_MISSING))
+    let mut too_old: Option<NodeRuntime> = None;
+    for candidate in candidates.iter().filter(|candidate| candidate.is_file()) {
+        let Some((version, parsed)) = node_version(candidate) else {
+            continue;
+        };
+        let node = NodeRuntime {
+            path: candidate.clone(),
+            version,
+        };
+        if parsed >= minimum {
+            return Ok(node);
+        }
+        too_old.get_or_insert(node);
+    }
+    let too_old = too_old
+        .as_ref()
+        .map(|node| (node.path.as_path(), node.version.as_str()));
+    Err(anyhow!(node_missing_message(too_old)))
+}
+
+/// The version `node --version` reports, without its leading `v`, when it runs and the
+/// version parses.
+fn node_version(node: &Path) -> Option<(String, semver::Version)> {
+    let output = Command::new(node).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let version = text.trim().strip_prefix('v')?;
+    let parsed = semver::Version::parse(version).ok()?;
+    Some((version.to_owned(), parsed))
 }
 
 /// The app bundle's `Contents/Resources` folder when `executable` runs from a `.app`.
@@ -167,9 +206,7 @@ fn verify_helper(helper: HelperInstall) -> Result<HelperInstall> {
         return Ok(helper);
     }
     if helper.bundled {
-        bail!(
-            "The bundled Claude helper is missing or damaged. Reinstall a verified Tandem release; editing still works."
-        );
+        bail!("{HELPER_DAMAGED}");
     }
     bail!(
         "The Claude helper is not installed. Run `npm ci` in {}, then press Reconnect.",
@@ -418,13 +455,65 @@ mod tests {
     fn no_usable_node_gives_the_install_hint() {
         // The system locations are left out so the result does not depend on this Mac.
         let temp = tempfile::tempdir().unwrap();
-        let old = fake_node(&temp.path().join("old"), "v18.19.0");
         let broken = fake_node(&temp.path().join("broken"), "not-a-version");
-        let error = select_node(&[temp.path().join("missing/node"), old, broken]).unwrap_err();
+        let error = select_node(&[temp.path().join("missing/node"), broken]).unwrap_err();
+        assert_eq!(error.to_string(), node_missing_message(None));
+    }
+
+    #[test]
+    fn node_missing_message_names_what_was_found() {
+        let missing = node_missing_message(None);
+        assert!(missing.starts_with("Tandem needs Node.js 20 or newer and didn’t find it."));
+        assert!(missing.contains("didn’t find it"), "{missing}");
+        assert!(missing.contains("Finder"), "{missing}");
+        assert!(missing.contains("then press Reconnect."), "{missing}");
+
+        let too_old = node_missing_message(Some((Path::new("/usr/local/bin/node"), "18.20.0")));
+        assert!(
+            too_old.starts_with(
+                "Tandem needs Node.js 20 or newer, but /usr/local/bin/node is version 18.20.0."
+            ),
+            "{too_old}"
+        );
+        assert!(
+            too_old.contains("/usr/local/bin/node is version 18.20.0"),
+            "{too_old}"
+        );
+    }
+
+    #[test]
+    fn select_node_reports_a_node_that_is_too_old() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = fake_node(temp.path(), "v18.20.0");
+        let error = select_node(std::slice::from_ref(&old)).unwrap_err();
+        assert!(error.to_string().contains("is version 18.20.0"), "{error}");
         assert_eq!(
             error.to_string(),
-            "Node.js 20 or newer was not found. Install it (for example with nvm or Homebrew), then press Reconnect."
+            node_missing_message(Some((&old, "18.20.0")))
         );
+    }
+
+    #[test]
+    fn select_node_reports_the_first_node_that_is_too_old() {
+        let temp = tempfile::tempdir().unwrap();
+        let broken = fake_node(&temp.path().join("broken"), "not-a-version");
+        let first = fake_node(&temp.path().join("first"), "v18.19.0");
+        let second = fake_node(&temp.path().join("second"), "v16.0.0");
+        let error = select_node(&[broken, first.clone(), second]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            node_missing_message(Some((&first, "18.19.0")))
+        );
+    }
+
+    #[test]
+    fn retry_helps_except_for_a_damaged_bundle() {
+        assert!(!retry_helps(&anyhow!(HELPER_DAMAGED)));
+        assert!(retry_helps(&anyhow!("other")));
+        let damaged = verify_helper(install_in(tempfile::tempdir().unwrap().path(), true));
+        assert!(!retry_helps(&damaged.unwrap_err()));
+        let not_installed = verify_helper(install_in(tempfile::tempdir().unwrap().path(), false));
+        assert!(retry_helps(&not_installed.unwrap_err()));
     }
 
     #[test]
@@ -500,6 +589,7 @@ mod tests {
             bundled_error.to_string(),
             "The bundled Claude helper is missing or damaged. Reinstall a verified Tandem release; editing still works."
         );
+        assert_eq!(bundled_error.to_string(), HELPER_DAMAGED);
         fs::write(dir.join("main.mjs"), "").unwrap();
         assert!(verify_helper(install_in(dir, false)).is_err());
         let sdk = dir.join("node_modules/@anthropic-ai/claude-agent-sdk");

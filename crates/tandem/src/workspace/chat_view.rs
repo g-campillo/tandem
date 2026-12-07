@@ -22,8 +22,8 @@ use super::tool_icons::tool_icon;
 use super::*;
 use crate::appearance::{
     Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, TextRole, compact_button, interface_text,
-    navigation_button, palette, panel_error, path_button, role_size, row_height, solid_section,
-    truncating_button, ui_fonts,
+    navigation_button, palette, panel_error, panel_metadata, panel_warning, path_button, role_size,
+    row_height, solid_section, truncating_button, ui_fonts,
 };
 use crate::conversations::conversations;
 use crate::scrolling::{overflow, overflow_bars, overflow_watch, vertical_scroll};
@@ -44,7 +44,7 @@ use std::rc::Rc;
 use tandem_claude::queue::SendAction;
 use tandem_claude::view::{
     self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerButtons, ConnectionNotice,
-    DoneCard, StepBlock, StepCard, StopButton, WorkingRow,
+    DoneCard, NoticeTone, StepBlock, StepCard, StopButton, WorkingRow,
 };
 use tandem_claude::{ChatState, TakeoverRequest};
 use tandem_core::chat::{
@@ -963,6 +963,10 @@ impl ConversationView {
         self.with_header(gutter, row, cx)
     }
 
+    /// What the chat shows while Claude is not ready: what happened and what to do, the
+    /// technical detail smaller under it, the command to run, and Reconnect when it can
+    /// help. A problem the user can fix is in the warning colours, a stop or a refusal in
+    /// the error colours, and Starting has a spinner beside its title.
     fn connection_card(
         &self,
         notice: ConnectionNotice,
@@ -973,17 +977,28 @@ impl ConversationView {
         let can_retry = notice.can_retry;
         let (size, _, _) = self.chat_sizes(cx);
         let code = &ui_fonts(cx).chat_code;
-        solid_section(div(), cx)
-            .v_flex()
+        let title = div().font_semibold().child(notice.title);
+        let card = match notice.tone {
+            NoticeTone::Progress => solid_section(div(), cx).min_w_0().p_3().child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(Spinner::new().xsmall())
+                    .child(title),
+            ),
+            NoticeTone::Warning => panel_warning(title, cx),
+            NoticeTone::Error => panel_error(title, cx),
+        };
+        card.v_flex()
             .flex_shrink_0()
-            .min_w_0()
             .gap_2()
             .m_2()
-            .p_3()
             .border_1()
-            .child(div().font_semibold().child(notice.title))
             .when(!notice.body.is_empty(), |d| {
                 d.child(div().text_size(size).child(notice.body))
+            })
+            .when_some(notice.detail, |d, detail| {
+                d.child(panel_metadata(detail, cx))
             })
             .when_some(command, |d, command| {
                 let copied = command.clone();

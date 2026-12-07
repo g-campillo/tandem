@@ -1663,6 +1663,7 @@ fn another_protocol_version_is_unavailable() {
         Connection::Unavailable {
             reason: "The Claude helper speaks protocol 2; this Tandem needs 1.".into(),
             hint: "Reinstall Tandem, or run npm ci in the helper folder.".into(),
+            can_retry: false,
         }
     );
     assert!(harness.sent_of("open_session").is_empty());
@@ -1890,6 +1891,7 @@ fn offline_never_starts_the_helper() {
         Connection::Unavailable {
             reason: "Claude is switched off for this run.".into(),
             hint: "Unset TANDEM_CLAUDE_OFFLINE and restart Tandem.".into(),
+            can_retry: false,
         }
     );
     assert!(state.task.is_some(), "the task still loads offline");

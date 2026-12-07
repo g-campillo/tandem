@@ -23,6 +23,8 @@ pub enum Connection {
     Unavailable {
         reason: String,
         hint: String,
+        /// Whether Reconnect can help: false when only a restart or a reinstall can.
+        can_retry: bool,
     },
     /// `hint` is the command that signs Claude Code in.
     SignedOut {

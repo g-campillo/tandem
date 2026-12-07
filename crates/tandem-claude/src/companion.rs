@@ -7,7 +7,7 @@
 use crate::client::{HelperClient, Received};
 use crate::gate::{self, GateTicket, HANDOVER_STOPS_WORK};
 use crate::guided::{self, TurnProgress};
-use crate::install::{Launch, sign_in_hint};
+use crate::install::{Launch, retry_helps, sign_in_hint};
 use crate::prompts::{self, cut};
 use crate::protocol::{
     Event, HelloData, HostRequest, Incoming, JobOutputData, NameData, OpenSession, Outgoing,
@@ -59,7 +59,7 @@ const HELPER_STOPPED: &str = "The Claude helper stopped.";
 const HELPER_TIMED_OUT: &str = "The Claude helper did not answer in time.";
 const CLOSING: &str = "Tandem is closing.";
 const UNEXPECTED_REPLY: &str = "The Claude helper sent a reply Tandem does not understand.";
-const STOPPED_UNEXPECTEDLY: &str = "Claude stopped unexpectedly.";
+pub(crate) const STOPPED_UNEXPECTEDLY: &str = "Claude stopped unexpectedly.";
 const TURN_FAILED: &str = "Claude could not finish this turn.";
 const STOPPED_NOTICE: &str = "Stopped.";
 const STALE_MODEL: &str = "The saved model is no longer available; using Default.";
@@ -289,6 +289,7 @@ fn run(
                 state.connection = Connection::Unavailable {
                     reason: format!("{error:#}"),
                     hint: String::new(),
+                    can_retry: false,
                 }
             });
             while let Ok(inbound) = inbox.recv() {
@@ -646,6 +647,7 @@ impl Controller {
                 state.connection = Connection::Unavailable {
                     reason: OFFLINE_REASON.into(),
                     hint: OFFLINE_HINT.into(),
+                    can_retry: false,
                 }
             });
             return;
@@ -659,6 +661,7 @@ impl Controller {
                         state.connection = Connection::Unavailable {
                             reason: format!("{error:#}"),
                             hint: String::new(),
+                            can_retry: retry_helps(&error),
                         }
                     });
                     return;
@@ -709,6 +712,7 @@ impl Controller {
                 state.connection = Connection::Unavailable {
                     reason,
                     hint: PROTOCOL_HINT.into(),
+                    can_retry: false,
                 }
             });
             return;

@@ -128,7 +128,7 @@ fn release_line(resources: &std::path::Path) -> Option<String> {
 
 /// The state of the Claude connection in one line: "Connected · Max · Claude Code
 /// 2.1.325", or the title of what the chat shows instead of the composer, then its
-/// explanation.
+/// explanation and, in parentheses, its technical detail.
 fn connection_status(connection: &Connection) -> String {
     if let Connection::Ready {
         subscription,
@@ -137,11 +137,17 @@ fn connection_status(connection: &Connection) -> String {
     {
         return format!("Connected · {subscription} · Claude Code {claude_code}");
     }
-    match view::connection_notice(connection) {
-        Some(notice) if notice.body.is_empty() => notice.title,
-        Some(notice) => format!("{}. {}", notice.title, notice.body),
-        None => String::new(),
+    let Some(notice) = view::connection_notice(connection) else {
+        return String::new();
+    };
+    let mut status = notice.title;
+    if !notice.body.is_empty() {
+        status = format!("{status}. {}", notice.body);
     }
+    if let Some(detail) = notice.detail {
+        status = format!("{status} ({detail})");
+    }
+    status
 }
 
 /// A page of Settings with its sidebar icon and a heading larger than its rows.
@@ -971,9 +977,23 @@ mod tests {
         );
         assert_eq!(
             connection_status(&Connection::Failed {
-                message: "The helper exited.".into()
+                message: "Claude stopped unexpectedly. The Claude helper stopped.".into()
             }),
-            "Claude stopped. The helper exited."
+            "Claude stopped. Press Reconnect to start Claude again. (The Claude helper stopped.)"
+        );
+        assert_eq!(
+            connection_status(&Connection::Failed {
+                message: "Claude stopped unexpectedly.".into()
+            }),
+            "Claude stopped. Press Reconnect to start Claude again."
+        );
+        assert_eq!(
+            connection_status(&Connection::Unavailable {
+                reason: "Claude is switched off for this run.".into(),
+                hint: "Unset TANDEM_CLAUDE_OFFLINE and restart Tandem.".into(),
+                can_retry: false,
+            }),
+            "Claude is unavailable. Claude is switched off for this run. Unset TANDEM_CLAUDE_OFFLINE and restart Tandem."
         );
     }
 
