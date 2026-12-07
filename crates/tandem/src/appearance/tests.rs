@@ -79,6 +79,10 @@ fn assert_projection(theme: &Theme, mode: ThemeMode) {
     assert_eq!(theme.radius, px(8.));
     assert_eq!(theme.radius_lg, px(12.));
     assert_eq!(theme.selection, p.selection);
+    assert_eq!(theme.input, p.control_edge);
+    assert_eq!(theme.switch, p.control_edge);
+    assert_eq!(theme.scrollbar_thumb, p.control_edge);
+    assert_eq!(theme.scrollbar_thumb_hover, p.secondary_foreground);
     assert_eq!(theme.tokens.background.color, theme.background);
     assert_eq!(theme.tokens.background.background, p.content.into());
     assert_eq!(theme.tokens.button_primary.color, p.accent);
@@ -349,6 +353,54 @@ fn appearance_glass_panel_contrast() {
 }
 
 #[test]
+fn appearance_controls_have_a_visible_edge() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let p = palette(mode);
+        let mut backgrounds = vec![
+            (p.content, "content"),
+            (p.surface, "surface"),
+            (p.selected, "the selected fill"),
+        ];
+        for (backdrop, role) in [
+            (rgb(0x000000).into(), "glass over black"),
+            (rgb(0xFFFFFF).into(), "glass over white"),
+        ] {
+            // A glass panel is always painted over the window's chrome tint.
+            backgrounds.push((composite(p.glass, composite(p.chrome, backdrop)), role));
+        }
+        for (background, role) in backgrounds {
+            assert_contrast(
+                p.control_edge,
+                background,
+                3.,
+                &format!("{mode:?} control edge on {role}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn appearance_primary_hover_and_pressed_are_visible_steps() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let p = palette(mode);
+        let (hover, pressed) = (p.accent_hover(), p.accent_pressed());
+        for (foreground, background, minimum, role) in [
+            (hover, p.accent, 1.2, "hover step"),
+            (pressed, hover, 1.2, "pressed step"),
+            (p.accent_foreground, hover, 4.5, "hover label"),
+            (p.accent_foreground, pressed, 4.5, "pressed label"),
+        ] {
+            assert_contrast(
+                foreground,
+                background,
+                minimum,
+                &format!("{mode:?} primary {role}"),
+            );
+        }
+    }
+}
+
+#[test]
 fn appearance_component_state_contrast() {
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let mut theme = Theme::default();
@@ -442,6 +494,7 @@ fn appearance_palette_is_grey_apart_from_the_status_colours() {
             (p.foreground, "foreground"),
             (p.secondary_foreground, "secondary foreground"),
             (p.border, "border"),
+            (p.control_edge, "control edge"),
             (p.accent, "accent"),
             (p.focus, "focus"),
             (p.accent_foreground, "accent foreground"),

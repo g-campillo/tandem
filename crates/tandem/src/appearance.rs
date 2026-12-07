@@ -295,6 +295,10 @@ pub struct Palette {
     pub foreground: Hsla,
     pub secondary_foreground: Hsla,
     pub border: Hsla,
+    /// The edge of a control the user operates (text fields, switch tracks, scroll bar
+    /// thumbs): 3:1 or more against content, surface, the selected fill and the glass
+    /// panels. `border` stays for hairlines between areas.
+    pub control_edge: Hsla,
     pub accent: Hsla,
     pub focus: Hsla,
     pub accent_foreground: Hsla,
@@ -322,6 +326,7 @@ pub fn palette(mode: ThemeMode) -> Palette {
             foreground: rgb(0xEDEDED).into(),
             secondary_foreground: rgb(0xA3A3A3).into(),
             border: rgb(0x343434).into(),
+            control_edge: rgb(0x7A7A7A).into(),
             accent: rgb(0xE6E6E6).into(),
             focus: rgb(0xFFFFFF).into(),
             accent_foreground: rgb(0x111111).into(),
@@ -347,6 +352,7 @@ pub fn palette(mode: ThemeMode) -> Palette {
             // 4.7:1 even over the darkest composited light chrome.
             secondary_foreground: rgb(0x575757).into(),
             border: rgb(0xDADADA).into(),
+            control_edge: rgb(0x808080).into(),
             accent: rgb(0x1A1A1A).into(),
             // The toolkit paints its outside focus band at 50% opacity.
             focus: rgb(0x000000).into(),
@@ -434,12 +440,16 @@ impl Palette {
         self.surface.blend(self.selected.alpha(0.75))
     }
 
+    /// The hover step of a primary action: the fill moves toward its label colour, so the
+    /// step shows on both looks.
     pub fn accent_hover(self) -> Hsla {
-        self.accent.blend(self.foreground.alpha(0.10))
+        self.accent.blend(self.accent_foreground.alpha(0.12))
     }
 
+    /// The pressed step of a primary action: a step further toward its label colour than
+    /// `accent_hover`, so it shows on both looks.
     pub fn accent_pressed(self) -> Hsla {
-        self.accent.blend(self.foreground.alpha(0.18))
+        self.accent.blend(self.accent_foreground.alpha(0.22))
     }
 
     /// Keep a solid fallback on backends without the native macOS material.
@@ -464,7 +474,7 @@ fn project(theme: &mut Theme) {
     theme.background = p.content;
     theme.foreground = p.foreground;
     theme.border = p.border;
-    theme.input = p.border;
+    theme.input = p.control_edge;
     theme.ring = p.focus;
     theme.drag_border = p.accent;
     theme.caret = p.accent;
@@ -571,6 +581,9 @@ fn project(theme: &mut Theme) {
     highlight.style.editor_line_number = Some(p.secondary_foreground);
     highlight.style.editor_active_line_number = Some(p.foreground);
     highlight.style.editor_active_line = Some(p.hover());
+    theme.switch = p.control_edge;
+    theme.scrollbar_thumb = p.control_edge;
+    theme.scrollbar_thumb_hover = p.secondary_foreground;
     // Application colors are solid. Set the tokens as well so a same-valued
     // color cannot accidentally retain a gradient from a toolkit reload.
     theme.tokens = ThemeTokens::from(theme.colors);
