@@ -121,6 +121,14 @@ fn keyboard_scroll(
         })
 }
 
+/// Pure: the room a [`VerticalScroll`] keeps at the right of its rows for its scroll bar,
+/// so that no row lies under the bar's track, which takes every press inside it while the
+/// bar shows: the track's whole width while the content is taller than the area (`tall`),
+/// and none otherwise. The theme gives the track no width of its own.
+fn bar_room(tall: bool) -> Pixels {
+    if tall { Scrollbar::width() } else { px(0.) }
+}
+
 /// Content that scrolls up and down only, with a scroll bar whenever it is taller than the
 /// area, which the keyboard reaches: Tab stops on it with the focus ring, and the arrows,
 /// Page Up/Down, Home and End scroll it. Style it like the div it replaces: the styles
@@ -195,6 +203,7 @@ impl RenderOnce for VerticalScroll {
             .w_full()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
+            .pr(bar_room(drawn.0))
             .children(self.children);
         area.style().gap = self.style.gap.clone();
         let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
@@ -204,7 +213,9 @@ impl RenderOnce for VerticalScroll {
                 .when_some(self.label, |area, label| area.aria_label(label)),
             None => area,
         };
-        // The box the area fills carries the focus ring, inside the outer box's padding.
+        // The box the area fills carries the focus ring and the bar, inside the outer box's
+        // padding. The bar lies over the area's right edge, where the rows leave it room; on
+        // the outer box, the padding would push it out past the box's edge.
         let frame = div()
             .relative()
             .flex()
@@ -213,7 +224,8 @@ impl RenderOnce for VerticalScroll {
             .min_h_0()
             .w_full()
             .when(focused, |frame| frame.focus_ring_style(window, cx))
-            .child(area);
+            .child(area)
+            .children(overflow_bars(&handle, (drawn.0, false)));
         div()
             .relative()
             .flex()
@@ -222,8 +234,7 @@ impl RenderOnce for VerticalScroll {
             .min_w_0()
             .refine_style(&self.style)
             .child(frame)
-            .child(overflow_watch(handle.clone(), drawn))
-            .children(overflow_bars(&handle, (drawn.0, false)))
+            .child(overflow_watch(handle, drawn))
     }
 }
 
@@ -496,7 +507,8 @@ impl<E: StatefulInteractiveElement + Sized> VerticalOnly for E {}
 
 #[cfg(test)]
 mod tests {
-    use super::{offset_for_key, scroll_axes, scroll_for_key};
+    use super::{bar_room, offset_for_key, scroll_axes, scroll_for_key};
+    use gpui_kit::component::scroll::Scrollbar;
     use gpui_kit::{Axis, point, px, size};
 
     #[test]
@@ -631,6 +643,12 @@ mod tests {
             None
         );
         assert_eq!(offset_for_key(&[], "down", offset, max, page), None);
+    }
+
+    #[test]
+    fn rows_keep_clear_of_the_whole_bar_track_only_while_the_bar_shows() {
+        assert_eq!(bar_room(true), Scrollbar::width());
+        assert_eq!(bar_room(false), px(0.));
     }
 
     #[test]
