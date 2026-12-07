@@ -10,7 +10,7 @@ use crate::appearance::{
 };
 use crate::conversations::{ConversationActivity, ConversationEvent, Conversations, conversations};
 use crate::routing;
-use crate::scrolling::{VerticalOnly as _, vertical_scroll};
+use crate::scrolling::vertical_scroll;
 use crate::workspace::commands::shortcut;
 use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::tooltip;
@@ -309,15 +309,16 @@ impl Shell {
                 }))
             })
             .collect::<Vec<_>>();
-        div()
-            .id("agents-empty")
+        // The scroll area stacks its rows from the top, so the content sits in a box at least
+        // as tall as the area, which centres it while it fits.
+        let content = div()
             .v_flex()
-            .size_full()
+            .w_full()
+            .min_h(relative(1.0))
+            .flex_shrink_0()
             .items_center()
             .justify_center()
             .gap_3()
-            .p_4()
-            .vertical_only()
             .child(interface_text(TextRole::Emphasis, cx).child(NO_CONVERSATION))
             .child(
                 compact_button(Button::new("agents-open-folder"), "Open Folder…", cx)
@@ -337,7 +338,13 @@ impl Shell {
                         .child(panel_metadata("Recent projects", cx))
                         .children(recent),
                 )
-            })
+            });
+        vertical_scroll("agents-empty")
+            .aria_label("Getting started")
+            .v_flex()
+            .size_full()
+            .p_4()
+            .child(content)
             .into_any_element()
     }
 

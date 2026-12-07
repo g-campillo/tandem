@@ -8,7 +8,7 @@ use crate::appearance::{
     RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, card_line_height, palette, popup_code_size,
     popup_surface, ui_fonts,
 };
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::vertical_scroll;
 use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -575,15 +575,15 @@ pub(super) fn signature_card(
     })
     .collect();
     let documentation = (!parts.is_empty()).then(|| {
-        div()
-            .id(("signature-documentation", serial))
+        // The editor's keys drive the card, so the area is no Tab stop.
+        vertical_scroll(("signature-documentation", serial))
+            .keyboard(false)
             .flex()
             .flex_col()
             .flex_shrink_0()
             .gap_2()
             .px(px(2.))
             .max_h(px(DOCUMENTATION_MAX_HEIGHT))
-            .vertical_only()
             .children(parts)
     });
     let card = popup_surface(

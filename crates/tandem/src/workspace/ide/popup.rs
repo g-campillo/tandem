@@ -7,7 +7,7 @@ use crate::appearance::{
     RADIUS_CONTROL, RADIUS_SMALL, card_line_height, palette, popup_code_size, popup_surface,
     row_height, selected_text, ui_fonts,
 };
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::vertical_scroll;
 use crate::workspace::fonts::{Face, FaceStyle as _};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -214,27 +214,25 @@ fn details(
             .inline_code_style(StyleRefinement::default().face_family(editor))
             .selectable(true)
     });
-    Some(
-        popup_surface(
-            div()
-                .id(id("details"))
-                .occlude()
-                .w(px(DETAILS_WIDTH))
-                .max_h(px(DETAILS_MAX_HEIGHT))
-                .vertical_only()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p(px(10.)),
-            RADIUS_CONTROL,
-            cx,
-        )
-        .face(interface)
-        .line_height(px(card_line_height(interface.size)))
-        .children(detail)
-        .children(documentation)
-        .into_any_element(),
+    // The editor's keys drive the details, so the area is no Tab stop. The box around it
+    // keeps presses and the wheel from the editor under it.
+    let details = popup_surface(
+        vertical_scroll(id("details"))
+            .keyboard(false)
+            .w(px(DETAILS_WIDTH))
+            .max_h(px(DETAILS_MAX_HEIGHT))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(10.)),
+        RADIUS_CONTROL,
+        cx,
     )
+    .face(interface)
+    .line_height(px(card_line_height(interface.size)))
+    .children(detail)
+    .children(documentation);
+    Some(div().occlude().child(details).into_any_element())
 }
 
 /// An entry's documentation as Markdown: Markdown as it is, plain text in a code block so

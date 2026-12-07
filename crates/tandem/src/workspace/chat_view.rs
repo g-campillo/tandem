@@ -24,7 +24,7 @@ use crate::appearance::{
     truncating_button, ui_fonts,
 };
 use crate::conversations::conversations;
-use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
+use crate::scrolling::{overflow, overflow_bars, overflow_watch, vertical_scroll};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::Size as ControlSize;
@@ -1481,13 +1481,12 @@ impl ConversationView {
                     )),
             )
             .child(
-                div()
-                    .id(("chat-step-body", index))
+                vertical_scroll(("chat-step-body", index))
                     .track_scroll(&self.step_scroll)
+                    .aria_label("Step")
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .vertical_only()
                     .child(body.flex_shrink_0()),
             )
             .child(
@@ -1713,12 +1712,12 @@ impl ConversationView {
     fn final_card(&self, can_act: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
-        solid_section(div().id("chat-final-card"), cx)
+        solid_section(vertical_scroll("chat-final-card"), cx)
             .track_scroll(&self.step_scroll)
+            .aria_label("Check the finished task")
             .v_flex()
             .min_w_0()
             .min_h_0()
-            .vertical_only()
             .gap_2()
             .p_3()
             .border_1()
@@ -1805,12 +1804,12 @@ impl ConversationView {
                 ))
             })
             .child(if card.git { close } else { close.primary() });
-        let content = solid_section(div().id("chat-done-card"), cx)
+        let content = solid_section(vertical_scroll("chat-done-card"), cx)
             .track_scroll(&self.step_scroll)
+            .aria_label("Task complete")
             .v_flex()
             .min_w_0()
             .min_h_0()
-            .vertical_only()
             .gap_2()
             .p_3()
             .border_1()

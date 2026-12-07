@@ -9,7 +9,7 @@ use crate::appearance::{
     compact_button_in, glass_panel, interface_text, navigation_button, palette, path_button,
     path_button_in, row_height, selected_text, tree_button,
 };
-use crate::scrolling::{VerticalOnly as _, side_scroll, vertical_scroll};
+use crate::scrolling::{side_scroll, vertical_scroll};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Editor, Input};
@@ -432,22 +432,25 @@ impl Workspace {
                     .into_any_element()
                 })
                 .collect::<Vec<_>>();
-        let empty = div()
-            .id("welcome-content")
+        // The outer padding leaves the focus ring room inside the clipped editor area; the
+        // content's padding makes up the rest of its inset.
+        let empty = vertical_scroll("welcome-content")
+            .aria_label("Welcome")
             .size_full()
             .min_w_0()
             .min_h_0()
-            .vertical_only()
+            .p_1()
             .child(
                 interface_text(TextRole::Body, cx)
                     .v_flex()
                     .w_full()
                     .min_h(relative(1.0))
                     .min_w_0()
+                    .flex_shrink_0()
                     .justify_center()
                     .items_center()
                     .gap_4()
-                    .p_6()
+                    .p_5()
                     .text_color(p.secondary_foreground)
                     .child(
                         interface_text(TextRole::Title, cx)
@@ -763,14 +766,13 @@ impl Render for Workspace {
             .child(self.title_bar(cx))
             .when(self.show_recent, |d| {
                 d.child(
-                    div()
-                        .id("recent-projects-list")
+                    vertical_scroll("recent-projects-list")
+                        .aria_label("Recent projects")
                         .v_flex()
                         .min_w_0()
                         .min_h_0()
                         .max_h(relative(0.25))
                         .flex_shrink_0()
-                        .vertical_only()
                         .p_2()
                         .gap_1()
                         .border_b_1()

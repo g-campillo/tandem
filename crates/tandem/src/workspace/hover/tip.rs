@@ -9,7 +9,7 @@ use crate::appearance::{
     RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, popup_surface,
     ui_fonts,
 };
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::vertical_scroll;
 use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::EditorState;
@@ -365,14 +365,14 @@ impl Render for HoverTip {
         let scroll = hover
             .filter(|_| signature.is_some() || documentation.is_some())
             .map(|part| {
-                div()
-                    .id(("hover-tip-scroll", part.generation))
+                // The editor keeps the focus under the card, so the area is no Tab stop.
+                vertical_scroll(("hover-tip-scroll", part.generation))
+                    .keyboard(false)
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
                     .gap_2()
                     .max_h(max_height)
-                    .vertical_only()
                     .children(signature)
                     .children(documentation)
                     .into_any_element()

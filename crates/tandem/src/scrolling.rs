@@ -142,6 +142,8 @@ pub struct VerticalScroll {
     keyboard: bool,
     /// The area's accessible name.
     label: Option<SharedString>,
+    /// The caller's scroll handle, used instead of the one keyed by `id`.
+    handle: Option<ScrollHandle>,
 }
 
 /// A [`VerticalScroll`] with `id`, which keeps its scroll position between frames.
@@ -152,13 +154,20 @@ pub fn vertical_scroll(id: impl Into<ElementId>) -> VerticalScroll {
         children: Vec::new(),
         keyboard: true,
         label: None,
+        handle: None,
     }
 }
 
 impl VerticalScroll {
+    /// Scrolls with `handle` instead of a handle kept under the area's id, for an area whose
+    /// view reads or moves its offset, like the chat step card's wheel routing.
+    pub fn track_scroll(mut self, handle: &ScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+
     /// Whether the area is a Tab stop that scrolls from the keyboard; on unless turned off,
     /// as for a popup whose owner keeps the focus.
-    #[expect(dead_code, reason = "no area turns the keyboard off yet")]
     pub fn keyboard(mut self, on: bool) -> Self {
         self.keyboard = on;
         self
@@ -185,10 +194,13 @@ impl ParentElement for VerticalScroll {
 
 impl RenderOnce for VerticalScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::default())
-            .read(cx)
-            .clone();
+        let handle = match self.handle {
+            Some(handle) => handle,
+            None => window
+                .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::default())
+                .read(cx)
+                .clone(),
+        };
         // The bar follows whether the content was taller than the area when last laid out.
         // The watch compares both ways, so content wider than the area does not ask for
         // a frame after every frame.
@@ -495,15 +507,6 @@ pub fn overflow_watch(handle: ScrollHandle, drawn: (bool, bool)) -> impl IntoEle
     .absolute()
     .size_0()
 }
-
-/// Keeps a vertical scroll area from taking a horizontal wheel or swipe as its own.
-pub trait VerticalOnly: StatefulInteractiveElement + Sized {
-    fn vertical_only(self) -> Self {
-        self.overflow_y_scroll().restrict_scroll_to_axis()
-    }
-}
-
-impl<E: StatefulInteractiveElement + Sized> VerticalOnly for E {}
 
 #[cfg(test)]
 mod tests {
