@@ -18,6 +18,7 @@
 use super::fonts::FaceStyle;
 use super::*;
 use crate::appearance::{palette, ui_fonts};
+use crate::failures;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 
 /// The root of the Settings window.
@@ -47,9 +48,9 @@ pub(crate) fn open_or_retarget(workspace: Entity<Workspace>, cx: &mut App) {
             match open(workspace.clone(), cx) {
                 // The activity bar shows whether Settings is open.
                 Ok(()) => workspace.update(cx, |_, cx| cx.notify()),
-                Err(error) => workspace.update(cx, |view, cx| {
-                    view.message(format!("Could not open Settings: {error:#}"), true, cx)
-                }),
+                Err(error) => {
+                    workspace.update(cx, |view, cx| view.fail(failures::OPEN_SETTINGS, error, cx))
+                }
             }
         }
     });

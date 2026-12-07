@@ -52,6 +52,7 @@ pub use settings::runtime_status;
 use tools::Development;
 
 use crate::confirm::{Confirm, open_confirm};
+use crate::failures;
 use crate::routing::{self, Target};
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::component::WindowExt as _;
@@ -122,8 +123,12 @@ pub(crate) enum WorkspaceEvent {
     OpenFolder(PathBuf),
     /// Open the Settings window.
     OpenSettings,
-    /// Show this message in a notification.
-    Notice { text: String, kind: NoticeKind },
+    /// Show this message in a notification, with `detail` (the error) under it.
+    Notice {
+        text: String,
+        kind: NoticeKind,
+        detail: Option<String>,
+    },
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -415,8 +420,27 @@ impl Workspace {
             cx.emit(WorkspaceEvent::Notice {
                 text: self.status.clone(),
                 kind,
+                detail: None,
             });
         }
+        cx.notify();
+    }
+
+    /// Reports a failure: `summary` (from `failures`) titles an error notification whose
+    /// body is the error, with its causes.
+    pub(crate) fn fail(
+        &mut self,
+        summary: &str,
+        error: impl std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = summary.to_owned();
+        self.error = true;
+        cx.emit(WorkspaceEvent::Notice {
+            text: summary.to_owned(),
+            kind: NoticeKind::Error,
+            detail: Some(format!("{error:#}")),
+        });
         cx.notify();
     }
 
@@ -495,11 +519,7 @@ impl Workspace {
         match self.flush(cx) {
             Ok(()) => true,
             Err(error) => {
-                self.message(
-                    format!("Could not preserve drafts: {error:#}. The window remains open."),
-                    true,
-                    cx,
-                );
+                self.fail(failures::KEEP_DRAFTS_CLOSE_WINDOW, error, cx);
                 false
             }
         }
@@ -592,11 +612,7 @@ impl Workspace {
             return;
         }
         if let Err(error) = self.flush(cx) {
-            self.message(
-                format!("Could not preserve current drafts: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::KEEP_DRAFTS_SWITCH, error, cx);
             return;
         }
         self.epoch += 1;
@@ -615,7 +631,7 @@ impl Workspace {
             let _ = weak.update_in(cx, |view, window, cx| {
                 if view.epoch != epoch { return; } view.loading = false;
                 match result {
-                    Err(error) => view.message(format!("Cannot open project: {error:#}"), true, cx),
+                    Err(error) => view.fail(failures::OPEN_PROJECT, error, cx),
                     Ok(loaded) => {
                         if view.project.as_ref().is_some_and(|current| current.root == loaded.project.root) {
                             view.index = loaded.index;
@@ -749,7 +765,7 @@ impl Workspace {
                 if view.epoch != epoch { return; }
                 match result {
                     Ok(document) => { let recovered = document.recovered; view.add_tab(document, window, cx); view.go_to_line(line, window, cx); view.apply_step_reveal(window, cx); if recovered { view.message("Recovered an unsaved draft; inspect disk differences before saving.", false, cx); } }
-                    Err(error) => view.message(format!("Cannot open file: {error:#}"), true, cx),
+                    Err(error) => view.fail(failures::OPEN_FILE, error, cx),
                 }
             });
         }).detach();
@@ -945,7 +961,7 @@ impl Workspace {
             return;
         }
         if let Err(error) = self.flush(cx) {
-            self.message(format!("Could not preserve draft: {error:#}"), true, cx);
+            self.fail(failures::KEEP_DRAFTS_CLOSE_FILE, error, cx);
             return;
         }
         self.note_closed(self.tabs[index].document.path.clone());
@@ -1042,7 +1058,7 @@ impl Workspace {
                             editor.update(cx, |editor, cx| editor.focus(window, cx));
                             view.diff = Some(editor);
                         }
-                        Err(error) => view.message(format!("Cannot compare: {error:#}"), true, cx),
+                        Err(error) => view.fail(failures::COMPARE, error, cx),
                     }
                     cx.notify();
                 });
@@ -1056,11 +1072,7 @@ impl Workspace {
             return;
         }
         if let Err(error) = self.flush(cx) {
-            self.message(
-                format!("Cannot preserve current draft: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::KEEP_DRAFTS_RELOAD, error, cx);
             return;
         }
         let Some(project) = self.project.clone() else {
@@ -1086,7 +1098,7 @@ impl Workspace {
                     Ok(mut document) => { document.revision = revision.saturating_add(1); let text = document.text.clone(); tab.document = document;
                         tab.editor.update(cx, |editor, cx| editor.replace_all(text, window, cx)); view.diff = None; view.changed(cx);
                         view.message("Loaded disk contents. Undo restores the prior draft in this session.", false, cx); }
-                    Err(error) => view.message(format!("Could not reload disk: {error:#}"), true, cx),
+                    Err(error) => view.fail(failures::RELOAD, error, cx),
                 }
             });
         }).detach();
@@ -1322,7 +1334,7 @@ impl Workspace {
                     }));
                 }
                 Err(error) => {
-                    self.message(format!("Cannot start terminal: {error:#}"), true, cx);
+                    self.fail(failures::START_TERMINAL, error, cx);
                     return;
                 }
             }
@@ -1435,7 +1447,7 @@ fn load_project(path: PathBuf, store: Arc<Mutex<Store>>) -> Result<LoadedProject
         } else {
             match project.open_document(&path, false) {
                 Ok(document) => documents.push(document),
-                Err(_) => warnings.push(format!("Could not restore {path}")),
+                Err(_) => warnings.push(failures::restore_failed(&path)),
             }
         }
     }

@@ -6,11 +6,11 @@
 //! The main window shows every project that has no window of its own. A project window
 //! shows one project. A project is in one window at a time.
 
-use crate::shell::{Shell, detach_question, project_name};
-use crate::workspace::Workspace;
+use crate::failures;
+use crate::shell::{Shell, detach_question, error_notification, project_name};
+use crate::workspace::{NoticeKind, Workspace};
 use anyhow::Result;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -194,7 +194,7 @@ pub(crate) fn install(store: Arc<Mutex<Store>>, cx: &mut App) {
     cx.on_action(|_: &NewWindow, cx| {
         cx.defer(|cx| {
             if let Err(error) = open_main(cx) {
-                report(format!("Could not open the main window: {error:#}"), cx);
+                report(failures::OPEN_MAIN_WINDOW, Some(format!("{error:#}")), cx);
             }
         })
     });
@@ -306,7 +306,7 @@ fn open_project_window_after(root: String, task: Option<String>, confirmed: bool
             }),
         };
         if let Err(error) = open_shell_window(kind, Some(restore), cx) {
-            report(format!("Could not open a new window: {error:#}"), cx);
+            report(failures::OPEN_NEW_WINDOW, Some(format!("{error:#}")), cx);
         }
     });
 }
@@ -341,7 +341,7 @@ pub(crate) fn show_elsewhere(project: String, task: Option<String>, cx: &mut App
             Placement::Open => match open_main(cx) {
                 Ok(handle) => handle,
                 Err(error) => {
-                    report(format!("Could not open the main window: {error:#}"), cx);
+                    report(failures::OPEN_MAIN_WINDOW, Some(format!("{error:#}")), cx);
                     return;
                 }
             },
@@ -380,33 +380,45 @@ fn choose_folder_for_new_window(cx: &mut App) {
         let path = match chosen.await {
             Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
             _ => {
-                cx.update(|cx| report("Could not open the folder picker.".to_owned(), cx));
+                cx.update(|cx| report(failures::FOLDER_PICKER, None, cx));
                 None
             }
         };
         if let Some(path) = path {
             cx.update(|cx| match Project::open(&path) {
                 Ok(project) => open_project_window(project.key().to_owned(), None, cx),
-                Err(error) => report(format!("Cannot open project: {error:#}"), cx),
+                Err(error) => report(failures::OPEN_PROJECT, Some(format!("{error:#}")), cx),
             });
         }
     })
     .detach();
 }
 
-/// Shows `text` as an error that stays until the user closes it, in the window that a
-/// shortcut would reach, or prints it when no window can show it.
-fn report(text: String, cx: &mut App) {
+/// Shows `summary` as an error that stays until the user closes it, with `detail` (the
+/// error itself) below it, in the window that a shortcut would reach, or prints them when no
+/// window can show them.
+fn report(summary: &str, detail: Option<String>, cx: &mut App) {
     match action_target(cx) {
         Target::Root(handle) => {
-            defer_on_shell(handle, move |shell, _, cx| shell.notice(text, cx), cx)
+            let summary = summary.to_owned();
+            defer_on_shell(
+                handle,
+                move |shell, _, cx| shell.show_notice(summary, NoticeKind::Error, detail, cx),
+                cx,
+            )
         }
-        Target::Settings(handle) => cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                window.push_notification(Notification::error(text).autohide(false), cx)
-            });
-        }),
-        Target::Nothing => eprintln!("{text}"),
+        Target::Settings(handle) => {
+            let note = error_notification(summary, detail.as_deref());
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
+            })
+        }
+        Target::Nothing => {
+            eprintln!("{summary}");
+            if let Some(detail) = detail {
+                eprintln!("{detail}");
+            }
+        }
     }
 }
 

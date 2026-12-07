@@ -9,6 +9,7 @@ use crate::appearance::{
     panel_metadata, path_button, row_height, ui_fonts,
 };
 use crate::conversations::{ConversationActivity, ConversationEvent, Conversations, conversations};
+use crate::failures;
 use crate::routing;
 use crate::scrolling::vertical_scroll;
 use crate::workspace::commands::shortcut;
@@ -212,10 +213,7 @@ impl Shell {
         }
         match conversations(cx).read(cx).initial_task(Path::new(&root)) {
             Ok(task) => self.show_from_sidebar(root, task, window, cx),
-            Err(error) => self.notice(
-                format!("Could not open the project's conversation: {error:#}"),
-                cx,
-            ),
+            Err(error) => self.fail(failures::OPEN_CONVERSATIONS, error, cx),
         }
     }
 

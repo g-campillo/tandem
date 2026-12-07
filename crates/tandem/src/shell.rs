@@ -5,6 +5,7 @@
 
 use crate::appearance::ui_fonts;
 use crate::conversations::conversations;
+use crate::failures::{self, note_parts};
 use crate::routing;
 use crate::workspace::commands::{
     self, Check, CloseAction, MenuState, ToggleBottomPanel, close_action, shortcut,
@@ -74,6 +75,17 @@ struct InfoNotice;
 /// The notification id of error notices, with their text as the key: errors stack, but one
 /// that repeats (a backup that fails at every try) replaces its own notice.
 struct ErrorNotice;
+
+/// An error notification that stays until the user closes it: `text` titles `detail` (the
+/// error itself) when there is one, and is the whole notification otherwise.
+pub(crate) fn error_notification(text: &str, detail: Option<&str>) -> Notification {
+    let (title, body) = note_parts(text, detail);
+    let note = Notification::error(body).autohide(false);
+    match title {
+        Some(title) => note.title(title),
+        None => note,
+    }
+}
 
 /// The commands that work in both views. Each has one app-wide listener, which finds the
 /// window when it runs (see `routing`).
@@ -406,7 +418,7 @@ impl Shell {
         match conversations(cx).update(cx, |registry, cx| registry.create(Path::new(&project), cx))
         {
             Ok(task) => self.select(project, task, window, cx),
-            Err(error) => self.notice(format!("Could not start a conversation: {error:#}"), cx),
+            Err(error) => self.fail(failures::START_CONVERSATION, error, cx),
         }
     }
 
@@ -430,7 +442,7 @@ impl Shell {
         let project = match Project::open(&path) {
             Ok(project) => project,
             Err(error) => {
-                self.notice(format!("Cannot open project: {error:#}"), cx);
+                self.fail(failures::OPEN_PROJECT, error, cx);
                 return;
             }
         };
@@ -440,10 +452,7 @@ impl Shell {
         }
         match conversations(cx).read(cx).initial_task(&project.root) {
             Ok(task) => self.select(project.key().to_owned(), task, window, cx),
-            Err(error) => self.notice(
-                format!("Could not open the project's conversation: {error:#}"),
-                cx,
-            ),
+            Err(error) => self.fail(failures::OPEN_CONVERSATIONS, error, cx),
         }
     }
 
@@ -463,10 +472,7 @@ impl Shell {
         };
         match task {
             Ok(task) => self.select(project, task, window, cx),
-            Err(error) => self.notice(
-                format!("Could not open the project's conversation: {error:#}"),
-                cx,
-            ),
+            Err(error) => self.fail(failures::OPEN_CONVERSATIONS, error, cx),
         }
     }
 
@@ -498,7 +504,7 @@ impl Shell {
                         }
                     }
                     Ok(Ok(None)) => {}
-                    _ => shell.notice("Could not open the folder picker.", cx),
+                    _ => shell.notice(failures::FOLDER_PICKER, cx),
                 });
             })
             .detach();
@@ -568,7 +574,9 @@ impl Shell {
             |this, _, event: &WorkspaceEvent, window, cx| match event {
                 WorkspaceEvent::OpenFolder(path) => this.open_folder(path.clone(), window, cx),
                 WorkspaceEvent::OpenSettings => this.open_settings(window, cx),
-                WorkspaceEvent::Notice { text, kind } => this.show_notice(text.clone(), *kind, cx),
+                WorkspaceEvent::Notice { text, kind, detail } => {
+                    this.show_notice(text.clone(), *kind, detail.clone(), cx)
+                }
             },
         ));
         workspace
@@ -837,12 +845,15 @@ impl Shell {
     }
 
     /// Shows `text` in a notification: an error stays until the user closes it, any other
-    /// notice hides by itself and replaces the last one. It shows in the Settings window
-    /// when that is in front and shows this window's settings (`routing::notice_window`).
+    /// notice hides by itself and replaces the last one. An error with a `detail` (the
+    /// error itself) has `text` as its title and the detail below it (`error_notification`).
+    /// It shows in the Settings window when that is in front and shows this window's
+    /// settings (`routing::notice_window`).
     pub(crate) fn show_notice(
         &self,
         text: impl Into<String>,
         kind: NoticeKind,
+        detail: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let text = text.into();
@@ -856,9 +867,13 @@ impl Shell {
                 routing::settings_shell_window(cx),
             );
             let note = match kind {
-                NoticeKind::Error => Notification::error(text.clone())
-                    .autohide(false)
-                    .id1::<ErrorNotice>(text),
+                NoticeKind::Error => {
+                    let key = match &detail {
+                        Some(detail) => format!("{text}\n{detail}"),
+                        None => text.clone(),
+                    };
+                    error_notification(&text, detail.as_deref()).id1::<ErrorNotice>(key)
+                }
                 NoticeKind::Info => Notification::info(text).autohide(true).id::<InfoNotice>(),
             };
             let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
@@ -867,12 +882,23 @@ impl Shell {
 
     /// Shows `text` as an error that stays until the user closes it.
     pub(crate) fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.show_notice(text, NoticeKind::Error, cx)
+        self.show_notice(text, NoticeKind::Error, None, cx)
+    }
+
+    /// Reports a failure: `summary` (from `failures`) titles an error notification whose
+    /// body is the error, with its causes.
+    pub(crate) fn fail(
+        &self,
+        summary: &str,
+        error: impl std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_notice(summary, NoticeKind::Error, Some(format!("{error:#}")), cx)
     }
 
     /// Shows `text` as a short note that hides by itself: a refusal or an outcome.
     pub(crate) fn inform(&self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.show_notice(text, NoticeKind::Info, cx)
+        self.show_notice(text, NoticeKind::Info, None, cx)
     }
 
     /// Carries out what the conversation view asks: what needs the editor shows the Code

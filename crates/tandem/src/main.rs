@@ -2,6 +2,7 @@ mod appearance;
 mod assets;
 mod confirm;
 mod conversations;
+mod failures;
 mod launch;
 mod native_web;
 mod native_window;

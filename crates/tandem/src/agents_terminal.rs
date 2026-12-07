@@ -5,6 +5,7 @@ use super::terminal_pane::{TOGGLE_TERMINAL, dragged_width, pane_width, terminal_
 use super::{Shell, SidebarSideGlobal, TerminalWidthGlobal, agents_view};
 use crate::appearance::{glass_panel, palette, ui_fonts};
 use crate::confirm::{Confirm, open_confirm};
+use crate::failures;
 use crate::workspace::commands::shortcut;
 use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::{terminal_font, tooltip};
@@ -122,7 +123,7 @@ impl Shell {
                 Some(view)
             }
             Err(error) => {
-                self.notice(format!("Could not start a terminal: {error:#}"), cx);
+                self.fail(failures::START_TERMINAL, error, cx);
                 None
             }
         }
