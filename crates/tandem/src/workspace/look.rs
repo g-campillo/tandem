@@ -22,6 +22,8 @@ pub(super) struct LookUi {
     pub prefs: AppearancePrefs,
     /// The appearance the store holds, so only a change is written.
     saved: AppearancePrefs,
+    /// The appearance whose save failed last: the next change tries again, not every tick.
+    failed: Option<AppearancePrefs>,
     pub blur: BlurBackend,
     /// The window background last asked of GPUI, so it is only set when it changes.
     background: Option<WindowBackgroundAppearance>,
@@ -43,6 +45,16 @@ fn adopted(current: &AppearancePrefs, shared: &AppearancePrefs) -> Option<Appear
     (current != shared).then(|| shared.clone())
 }
 
+/// Whether the appearance on screen (`prefs`) is written to the store: when it differs from
+/// what the store holds (`saved`) and its save has not just failed (`failed`).
+fn look_needs_save(
+    prefs: &AppearancePrefs,
+    saved: &AppearancePrefs,
+    failed: Option<&AppearancePrefs>,
+) -> bool {
+    prefs != saved && failed != Some(prefs)
+}
+
 impl LookUi {
     /// The saved appearance, or the default one when none was saved or it cannot be read,
     /// with its fonts resolved against the `installed` families.
@@ -51,6 +63,7 @@ impl LookUi {
         Self {
             fonts: Fonts::resolve(&prefs.fonts, &installed),
             saved: prefs.clone(),
+            failed: None,
             prefs,
             blur: BlurBackend::WindowServer,
             background: None,
@@ -343,23 +356,37 @@ impl Workspace {
     }
 
     /// Writes the appearance to the store when it differs from what the store holds. A
-    /// failure is reported once and not retried until the appearance changes again.
+    /// failure shows an error and the next change tries again.
     pub(super) fn persist_look(&mut self, cx: &mut Context<Self>) {
         if self.look.prefs == self.look.saved {
+            // Back at what the store holds, so picking the failed look again tries again.
+            self.look.failed = None;
+        }
+        if !look_needs_save(
+            &self.look.prefs,
+            &self.look.saved,
+            self.look.failed.as_ref(),
+        ) {
             return;
         }
-        self.look.saved = self.look.prefs.clone();
         let result = self
             .store
             .lock()
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_appearance_prefs(&self.look.prefs));
-        if let Err(error) = result {
-            self.message(
-                format!("Could not save the appearance: {error:#}"),
-                true,
-                cx,
-            );
+        match result {
+            Ok(()) => {
+                self.look.saved = self.look.prefs.clone();
+                self.look.failed = None;
+            }
+            Err(error) => {
+                self.look.failed = Some(self.look.prefs.clone());
+                self.message(
+                    format!("Could not save the appearance: {error:#}"),
+                    true,
+                    cx,
+                );
+            }
         }
     }
 }
@@ -369,8 +396,8 @@ mod tests {
     use super::{
         AreaFieldChange, BlurBackend, FieldChange, FontChange, adopted, area_family_entry,
         area_family_of_entry, area_ligature_choices, area_size_choices, blur_label, default_entry,
-        default_size_choices, font_size_label, opacity_label, terminal_font, window_background,
-        with_font_change, zoom_change,
+        default_size_choices, font_size_label, look_needs_save, opacity_label, terminal_font,
+        window_background, with_font_change, zoom_change,
     };
     use crate::workspace::fonts::{FontArea, Fonts, features};
     use gpui_kit::WindowBackgroundAppearance;
@@ -378,6 +405,26 @@ mod tests {
 
     fn area(area: FontArea, field: AreaFieldChange) -> FontChange {
         FontChange::Area { area, field }
+    }
+
+    #[test]
+    fn a_failed_appearance_save_waits_for_the_next_change() {
+        let saved = AppearancePrefs::default();
+        let changed = AppearancePrefs {
+            opacity: 80,
+            ..saved.clone()
+        };
+        let next = AppearancePrefs {
+            opacity: 70,
+            ..saved.clone()
+        };
+        assert!(!look_needs_save(&saved, &saved, None));
+        assert!(look_needs_save(&changed, &saved, None));
+        // The save of `changed` failed: the ticks that follow do not try it again.
+        assert!(!look_needs_save(&changed, &saved, Some(&changed)));
+        assert!(look_needs_save(&next, &saved, Some(&changed)));
+        // Going back to what the store holds needs no save.
+        assert!(!look_needs_save(&saved, &saved, Some(&changed)));
     }
 
     #[test]

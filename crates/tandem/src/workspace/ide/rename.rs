@@ -241,7 +241,7 @@ impl Workspace {
                 Ok(manager.is_current(&reply.stamp).then_some(reply.value))
             }
         });
-        self.message("Renaming…", false, cx);
+        self.progress("Renaming…", cx);
         let weak = cx.entity().downgrade();
         self.ide.renaming = Some(window.spawn(cx, async move |cx| {
             let reply = reply.await;

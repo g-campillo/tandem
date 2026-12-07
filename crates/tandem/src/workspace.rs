@@ -99,12 +99,23 @@ actions!(
 /// Claude edits the files on disk during a takeover, so the editor writes none of them.
 const TAKEOVER_SAVE_PAUSED: &str = "Claude is editing files; saving is paused.";
 
+/// How a message from the editor shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    /// Something failed: a notification that stays until the user closes it.
+    Error,
+    /// A refusal or a short outcome: a notification that hides by itself.
+    Info,
+}
+
 /// What a Workspace asks of the Shell that shows it.
 pub(crate) enum WorkspaceEvent {
     /// Open the project folder at this path: a recent project was picked.
     OpenFolder(PathBuf),
     /// Open the Settings window.
     OpenSettings,
+    /// Show this message in a notification.
+    Notice { text: String, kind: NoticeKind },
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -387,9 +398,29 @@ impl Workspace {
         }
     }
 
+    /// Shows `text` in a notification: an error stays until the user closes it, any other
+    /// message hides by itself.
     pub(crate) fn message(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         self.status = text.into();
         self.error = error;
+        if !self.status.is_empty() {
+            let kind = if error {
+                NoticeKind::Error
+            } else {
+                NoticeKind::Info
+            };
+            cx.emit(WorkspaceEvent::Notice {
+                text: self.status.clone(),
+                kind,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Records what runs now, which no notification shows: the work shows on screen by itself.
+    pub(crate) fn progress(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.status = text.into();
+        self.error = false;
         cx.notify();
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -548,7 +579,7 @@ impl Workspace {
         // event must not become a source edit in a workspace being replaced.
         self.query.update(cx, |query, cx| query.focus(window, cx));
         self.search_cancel.store(true, Ordering::Relaxed);
-        self.message("Opening project and recovering workspace…", false, cx);
+        self.progress("Opening project and recovering workspace…", cx);
         let store = self.store.clone();
         let operation = cx.background_spawn(async move { load_project(path, store) });
         let weak = cx.entity().downgrade();
@@ -588,8 +619,8 @@ impl Workspace {
                         }) && watcher.watch(&loaded.project.root, notify::RecursiveMode::Recursive).is_ok() { view._watcher = Some(watcher); }
                         view.recent.retain(|root| root != loaded.project.key()); view.recent.insert(0, loaded.project.key().into()); view.recent.truncate(12);
                         let recovered = view.tabs.iter().filter(|t| t.document.recovered).count();
-                        let message = if !loaded.warnings.is_empty() { loaded.warnings.join(" · ") } else if recovered > 0 { format!("Recovered {recovered} unsaved draft(s). Project files were not changed.") } else { format!("{} file{} · local editing ready", view.index.files.len(), if view.index.files.len() == 1 { "" } else { "s" }) };
-                        view.last_index = Instant::now(); view.go_to_line(None, window, cx); view.changed(cx); view.message(message, !loaded.warnings.is_empty(), cx);
+                        view.last_index = Instant::now(); view.go_to_line(None, window, cx); view.changed(cx);
+                        if !loaded.warnings.is_empty() { view.message(loaded.warnings.join(" · "), true, cx); } else if recovered > 0 { view.message(format!("Recovered {recovered} unsaved draft(s). Project files were not changed."), false, cx); } else { view.progress(format!("{} file{} · local editing ready", view.index.files.len(), if view.index.files.len() == 1 { "" } else { "s" }), cx); }
                         view.discover_tools(cx);
                     }
                 }
@@ -754,7 +785,7 @@ impl Workspace {
                 );
             (saved, conflict)
         });
-        self.message("Saving…", false, cx);
+        self.progress("Saving…", cx);
         cx.spawn(async move |view, cx| {
             let (result, conflict) = operation.await;
             let _ = view.update(cx, |view, cx| {
@@ -779,7 +810,7 @@ impl Workspace {
                             format!("Saved {name}")
                         };
                         view.changed(cx);
-                        view.message(message, false, cx);
+                        view.progress(message, cx);
                     }
                     Err(error) => {
                         tab.document.conflict |= conflict;
@@ -1185,10 +1216,10 @@ impl Workspace {
                 let operation = cx.background_spawn(async move {
                     project.search_with_overlays(&files, &query, &overlays, &cancelled)
                 });
-                self.message("Searching project text…", false, cx);
+                self.progress("Searching project text…", cx);
                 cx.spawn(async move |view, cx| { let hits = operation.await; let _ = view.update(cx, |view, cx| {
                     if view.epoch != epoch || view.search_id != search_id { return; } view.search_hits = hits;
-                    view.message(format!("{} matching lines (up to {MAX_SEARCH_RESULTS}); includes captured unsaved buffers.", view.search_hits.len()), false, cx);
+                    view.progress(format!("{} matching lines (up to {MAX_SEARCH_RESULTS}); includes captured unsaved buffers.", view.search_hits.len()), cx);
                 }); }).detach();
             }
         }

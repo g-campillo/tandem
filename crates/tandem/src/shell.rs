@@ -11,8 +11,8 @@ use crate::workspace::fonts::{FaceStyle as _, Fonts};
 use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
     CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, FocusChat, NewTask,
-    OpenProject, Settings, SharedLook, StopClaude, ToggleTerminal, Workspace, WorkspaceEvent,
-    apply_look_to_window, terminal_font, tooltip,
+    NoticeKind, OpenProject, Settings, SharedLook, StopClaude, ToggleTerminal, Workspace,
+    WorkspaceEvent, apply_look_to_window, terminal_font, tooltip,
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonGroup};
@@ -60,6 +60,14 @@ impl Global for TerminalWidthGlobal {}
 
 /// The title of the command that switches the view, as the registry lists it.
 const SWITCH_VIEW: &str = "Switch Agents and Code";
+
+/// The notification id of info notices, so a new one replaces the last one instead of
+/// stacking.
+struct InfoNotice;
+
+/// The notification id of error notices, with their text as the key: errors stack, but one
+/// that repeats (a backup that fails at every try) replaces its own notice.
+struct ErrorNotice;
 
 /// The commands that work in both views. Each has one app-wide listener, which finds the
 /// window when it runs (see `routing`).
@@ -234,7 +242,7 @@ impl Shell {
 
     /// Lets the project at `root` (its key) go to a window of its own. Its editor saves and
     /// closes, and when this window shows the project it shows the next project in the
-    /// sidebar, or none. Refuses, and says why, while the editor cannot close.
+    /// sidebar, or none. Refuses while the editor cannot close; its notice says why.
     pub(crate) fn detach_project(
         &mut self,
         root: &str,
@@ -243,21 +251,6 @@ impl Shell {
     ) -> bool {
         if let Some(workspace) = self.workspaces.get(root).cloned() {
             if !workspace.update(cx, |workspace, cx| workspace.flush_for_close(cx)) {
-                // The editor says why in its status bar, which shows only in its Code view.
-                let on_screen = self.view == ViewKind::Code
-                    && self
-                        .selected
-                        .as_ref()
-                        .is_some_and(|selected| selected.project == root);
-                if !on_screen {
-                    self.notice(
-                        format!(
-                            "Could not open {} in a new window: its editor cannot close now.",
-                            project_name(root)
-                        ),
-                        cx,
-                    );
-                }
                 return false;
             }
             self.workspaces.remove(root);
@@ -544,6 +537,7 @@ impl Shell {
             |this, _, event: &WorkspaceEvent, window, cx| match event {
                 WorkspaceEvent::OpenFolder(path) => this.open_folder(path.clone(), window, cx),
                 WorkspaceEvent::OpenSettings => this.open_settings(window, cx),
+                WorkspaceEvent::Notice { text, kind } => this.show_notice(text.clone(), *kind, cx),
             },
         ));
         workspace
@@ -713,17 +707,43 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows `text` as an error in a notification, in either view. The Code view's status
-    /// bar shows no message, so a notice there would not be seen.
-    pub(crate) fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+    /// Shows `text` in a notification: an error stays until the user closes it, any other
+    /// notice hides by itself and replaces the last one. It shows in the Settings window
+    /// when that is in front and shows this window's settings (`routing::notice_window`).
+    pub(crate) fn show_notice(
+        &self,
+        text: impl Into<String>,
+        kind: NoticeKind,
+        cx: &mut Context<Self>,
+    ) {
         let text = text.into();
-        let handle = self.window;
+        let own = self.window;
         // The window may be busy with what got here.
         cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                window.push_notification(Notification::error(text), cx)
-            });
+            let handle = routing::notice_window(
+                own,
+                cx.active_window(),
+                routing::settings_window(cx),
+                routing::settings_shell_window(cx),
+            );
+            let note = match kind {
+                NoticeKind::Error => Notification::error(text.clone())
+                    .autohide(false)
+                    .id1::<ErrorNotice>(text),
+                NoticeKind::Info => Notification::info(text).autohide(true).id::<InfoNotice>(),
+            };
+            let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
         });
+    }
+
+    /// Shows `text` as an error that stays until the user closes it.
+    pub(crate) fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_notice(text, NoticeKind::Error, cx)
+    }
+
+    /// Shows `text` as a short note that hides by itself: a refusal or an outcome.
+    pub(crate) fn inform(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_notice(text, NoticeKind::Info, cx)
     }
 
     /// Carries out what the conversation view asks: what needs the editor shows the Code
@@ -806,7 +826,7 @@ impl Shell {
                     self.select(project, task.clone(), window, cx);
                 }
             }
-            ConversationRequest::Refused(reason) => self.notice(reason.clone(), cx),
+            ConversationRequest::Refused(reason) => self.inform(reason.clone(), cx),
         }
     }
 

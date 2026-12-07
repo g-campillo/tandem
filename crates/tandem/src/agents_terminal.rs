@@ -80,7 +80,7 @@ impl Shell {
             .map(|selected| selected.project.clone());
         if let Some(reason) = terminal_unavailable(project.as_deref(), agents_view::folder_missing)
         {
-            return self.notice(reason, cx);
+            return self.inform(reason, cx);
         }
         let Some(terminal) = project.and_then(|project| self.project_terminal(&project, cx)) else {
             return;

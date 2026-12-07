@@ -145,7 +145,7 @@ impl Workspace {
                             .tooltip("Refresh Files")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.disk_events.store(true, Ordering::Relaxed);
-                                this.message("Refreshing project files…", false, cx);
+                                this.progress("Refreshing project files…", cx);
                             })),
                     ),
             )
@@ -464,6 +464,7 @@ impl Workspace {
                             compact_button(Button::new("welcome-open-folder"), "Open Folder…", cx)
                                 .icon(IconName::FolderOpen)
                                 .primary()
+                                .disabled(self.loading)
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(OpenProject), cx)
                                 }),

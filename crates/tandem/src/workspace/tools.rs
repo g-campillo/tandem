@@ -765,7 +765,7 @@ impl Workspace {
         if method == "textDocument/diagnostic" {
             self.dev.diagnostic_busy = true;
         } else {
-            self.message("Requesting language result…", false, cx);
+            self.progress("Requesting language result…", cx);
         }
         let operation = cx.background_spawn({
             let method = method.clone();
@@ -801,7 +801,7 @@ impl Workspace {
                 _=>{
                     view.dev.navigation=navigation_results(&reply.value,&relative,&view.project.as_ref().unwrap().root);
                     view.dev.navigation_stamp=Some(reply.stamp);view.bottom=Some(BottomTab::Problems);
-                    view.message(format!("{} language navigation result(s)",view.dev.navigation.len()),false,cx);
+                    view.progress(format!("{} language navigation result(s)",view.dev.navigation.len()),cx);
                 }
             }Ok(())})();if let Err(e)=applied{view.message(e.to_string(),true,cx);}cx.notify();
         });}).detach();

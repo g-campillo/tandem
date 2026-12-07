@@ -9,6 +9,8 @@
 use crate::shell::Shell;
 use crate::workspace::Workspace;
 use anyhow::Result;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -78,6 +80,20 @@ pub(crate) fn settings_shell<W: Copy + PartialEq>(
     last_active
         .filter(|last| shells.contains(last))
         .or_else(|| shells.first().copied())
+}
+
+/// Pure: the window that shows a notice raised by the Shell window `own`: the Settings
+/// window when it is in front (`active`) and shows `own`'s settings, else `own`.
+pub(crate) fn notice_window<W: Copy + PartialEq>(
+    own: W,
+    active: Option<W>,
+    settings: Option<W>,
+    settings_shell: Option<W>,
+) -> W {
+    match settings {
+        Some(settings) if active == Some(settings) && settings_shell == Some(own) => settings,
+        _ => own,
+    }
 }
 
 /// Where a project opens.
@@ -344,14 +360,19 @@ fn choose_folder_for_new_window(cx: &mut App) {
     .detach();
 }
 
-/// Shows `text` as an error in the window that a shortcut would reach, or prints it when no
-/// window can show it.
+/// Shows `text` as an error that stays until the user closes it, in the window that a
+/// shortcut would reach, or prints it when no window can show it.
 fn report(text: String, cx: &mut App) {
     match action_target(cx) {
         Target::Root(handle) => {
             defer_on_shell(handle, move |shell, _, cx| shell.notice(text, cx), cx)
         }
-        Target::Settings(_) | Target::Nothing => eprintln!("{text}"),
+        Target::Settings(handle) => cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.push_notification(Notification::error(text).autohide(false), cx)
+            });
+        }),
+        Target::Nothing => eprintln!("{text}"),
     }
 }
 
@@ -615,8 +636,8 @@ pub(crate) fn on_workspace<A: Action>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Placement, Target, action_window, launch_windows, own_window_projects, project_placement,
-        settings_shell,
+        Placement, Target, action_window, launch_windows, notice_window, own_window_projects,
+        project_placement, settings_shell,
     };
     use std::collections::HashSet;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
@@ -899,5 +920,15 @@ mod tests {
     fn a_last_active_window_that_was_unregistered_is_not_used() {
         assert_eq!(action_window(None, Some(3), &[1, 2], None), Target::Nothing);
         assert_eq!(action_window(None, Some(3), &[1], None), Target::Root(1));
+    }
+
+    #[test]
+    fn notice_window_uses_settings_only_when_it_shows_this_window() {
+        assert_eq!(notice_window(1, Some(9), Some(9), Some(1)), 9);
+        // Settings shows another window's settings.
+        assert_eq!(notice_window(1, Some(9), Some(9), Some(2)), 1);
+        // Settings is open but behind.
+        assert_eq!(notice_window(1, Some(1), Some(9), Some(1)), 1);
+        assert_eq!(notice_window(1, None, None, None), 1);
     }
 }

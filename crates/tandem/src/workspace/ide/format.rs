@@ -75,7 +75,7 @@ impl Workspace {
         let text = target.editor.read(cx).text().to_string();
         let reply = self.request_formatting(&target, manager, text.clone(), cx);
         let (editor, name) = (target.editor.downgrade(), target.relative);
-        self.message("Formatting…", false, cx);
+        self.progress("Formatting…", cx);
         self.ide.formatting = Some(cx.spawn_in(window, async move |view, cx| {
             let reply = reply.await;
             view.update_in(cx, |view, window, cx| {

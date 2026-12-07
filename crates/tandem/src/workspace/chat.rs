@@ -360,13 +360,12 @@ impl Workspace {
                     }
                 }
                 if !save.is_empty() {
-                    self.message(
+                    self.progress(
                         format!(
                             "Saving {} file(s) before Claude takes over: {}",
                             save.len(),
                             save.join(", ")
                         ),
-                        false,
                         cx,
                     );
                 }
