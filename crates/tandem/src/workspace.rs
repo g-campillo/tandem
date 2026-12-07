@@ -46,6 +46,7 @@ pub(crate) use look::{
 use panes::PaneUi;
 pub(crate) use panes::SharedPanes;
 pub use panes::SwapPanes;
+pub(crate) use settings::SettingsPageKey;
 use settings::SettingsUi;
 pub use settings::runtime_status;
 use tools::Development;

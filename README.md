@@ -47,7 +47,7 @@ The main window shows every project. A project can also have a window of its own
 - **File → Open Folder in New Window…** (⌥⌘O) asks for a folder and opens it in a window of its own.
 - A folder argument, as in `cargo run` above or `tandem FOLDER`, opens that project in a window of its own, in the Code view.
 
-A project is in one window at a time. In the main window, a project that has a window of its own shows a window icon after its name, and a click on it brings that window to the front. When that window closes, the mark goes away and the main window shows the project's conversations again. **File → New Window** (⇧⌘N) brings the main window to the front, or opens it when it is closed. Each window has its own view and its own conversation, and ⌘E switches the view of the window in front.
+A project is in one window at a time. In the main window, a project that has a window of its own shows a window icon after its name, and a click on it brings that window to the front. When that window closes, the mark goes away and the main window shows the project's conversations again. **File → Show Main Window** (⇧⌘N) brings the main window to the front, or opens it when it is closed. Each window has its own view and its own conversation, and ⌘E switches the view of the window in front.
 
 When Tandem starts again, it reopens the windows that were open at quit, each in its view and with its conversation. A start with a folder argument opens only that project's window.
 

@@ -1,8 +1,8 @@
 //! What Tandem asks macOS for that GPUI has no call for: the strength of the blur behind the
-//! window, and the display settings Tandem follows (Reduce transparency and Increase
-//! contrast). Every foreign call of this crate is in this file and in `native_web.rs`, which
-//! shows question previews in a WebKit view; the functions are safe to call from the main
-//! thread, which is where GPUI runs views.
+//! window, the display settings Tandem follows (Reduce transparency and Increase contrast),
+//! and Window → Bring All to Front. Every foreign call of this crate is in this file and in
+//! `native_web.rs`, which shows question previews in a WebKit view; the functions are safe to
+//! call from the main thread, which is where GPUI runs views.
 //!
 //! Opacity is drawn by Tandem itself, as the alpha of its backgrounds
 //! (`appearance::PaletteLook`): panels and popups let the blur behind the window show
@@ -12,8 +12,9 @@
 //! `CGSSetWindowBackgroundBlurRadius`, as iTerm2, kitty and Alacritty do. The symbol is
 //! looked up when it is needed, so a system without it is reported, not a crash.
 //!
-//! The display settings come from `NSWorkspace`, which is looked up by name: a system
-//! without it reports both settings off.
+//! The display settings come from `NSWorkspace`, and Bring All to Front from
+//! `NSApplication`; both classes are looked up by name, so a system without them reports
+//! both settings off and brings nothing to the front.
 use gpui_kit::Window;
 
 /// The macOS display settings Tandem follows (System Settings → Accessibility → Display).
@@ -34,6 +35,12 @@ pub fn display_accessibility() -> DisplayAccessibility {
 /// no such call or refused it, and the caller should fall back to GPUI's built-in blur.
 pub fn set_blur_radius(window: &Window, radius: i32) -> bool {
     imp::set_blur_radius(window, radius.max(0))
+}
+
+/// Brings every Tandem window in front of other apps' windows, keeping their order (Window →
+/// Bring All to Front).
+pub fn bring_all_to_front() {
+    imp::bring_all_to_front()
 }
 
 /// GPUI's view in a window: the NSView GPUI draws into. `native_web` puts the preview's
@@ -68,6 +75,24 @@ mod imp {
         // and this runs on the main thread.
         let window: *mut AnyObject = unsafe { msg_send![view.as_ptr(), window] };
         NonNull::new(window)
+    }
+
+    pub fn bring_all_to_front() {
+        // `objc2-app-kit` is built without its `NSApplication` feature, so the class is
+        // found by name.
+        let Some(class) = AnyClass::get(c"NSApplication") else {
+            return;
+        };
+        // SAFETY: this runs on the main thread. `+[NSApplication sharedApplication]` takes no
+        // arguments and returns the shared instance, and `-[NSApplication arrangeInFront:]`
+        // takes a sender, which may be nil, and returns nothing.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class, sharedApplication];
+            if app.is_null() {
+                return;
+            }
+            let _: () = msg_send![app, arrangeInFront: std::ptr::null_mut::<AnyObject>()];
+        }
     }
 
     pub fn display_accessibility() -> DisplayAccessibility {
@@ -139,6 +164,8 @@ mod imp {
 mod imp {
     use super::DisplayAccessibility;
     use gpui_kit::Window;
+
+    pub fn bring_all_to_front() {}
 
     pub fn display_accessibility() -> DisplayAccessibility {
         DisplayAccessibility::default()

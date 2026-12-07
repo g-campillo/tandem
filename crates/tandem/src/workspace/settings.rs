@@ -16,7 +16,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::setting::{
-    RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
+    RenderOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
@@ -31,6 +31,18 @@ const PERMISSIONS_NOTE: &str = "Ask asks before commands Tandem does not allow, 
 const WHILE_WORKING_NOTE: &str = "What Send does while Claude works. Steer gives Claude your message at its next step, in the same turn; Queue sends it as the next turn once Claude finishes. Guided steps, checks, takeovers and messages that start with / always queue.";
 const HELP_LEVEL_NOTE: &str = "Every level explains why. Beginner shows the full code, Intermediate pseudocode, and Expert a short description.";
 const LIMITS_NOTE: &str = "A local ad hoc macOS build: not notarized, and untested on other Macs and on Windows. It opens UTF-8 files up to 2 MiB in at most 32 tabs, and undo lasts one session.";
+
+/// Which `Settings` element the Settings window shows, so About Tandem can open it on About.
+/// The element keeps its selected page in keyed state, which its start page seeds only when
+/// the state is created: About Tandem counts up, and the element with the new key starts on
+/// About. The page picked afterwards stays picked, whichever window Settings shows.
+#[derive(Default)]
+pub(crate) struct SettingsPageKey(pub usize);
+
+impl Global for SettingsPageKey {}
+
+/// The index of the About page in `settings_view`'s pages.
+const ABOUT_PAGE: usize = 5;
 
 /// The titles of Behaviour's settings.
 const USE_MY_SETUP: &str = "Use my Claude Code setup";
@@ -827,7 +839,14 @@ impl Workspace {
     pub(super) fn settings_view(&self, cx: &mut Context<Self>) -> AnyElement {
         // The interface's rem (`project_fonts`): the sidebar's lanes grow with the interface.
         let rem = f32::from(cx.theme().font_size);
-        Settings::new("settings")
+        let key = cx.try_global::<SettingsPageKey>().map_or(0, |key| key.0);
+        Settings::new(("settings", key))
+            .when(key > 0, |settings| {
+                settings.default_selected_index(SelectIndex {
+                    page_ix: ABOUT_PAGE,
+                    group_ix: None,
+                })
+            })
             .with_group_variant(GroupBoxVariant::Outline)
             .sidebar_width(px(rem_px(13.75, rem)))
             .sidebar_size_range(px(rem_px(10.625, rem))..px(rem_px(20., rem)))
@@ -837,6 +856,7 @@ impl Workspace {
                 self.fonts_page(cx),
                 self.editor_page(cx),
                 self.language_page(cx),
+                // At `ABOUT_PAGE`, where About Tandem opens Settings.
                 self.about_page(cx),
             ])
             .into_any_element()

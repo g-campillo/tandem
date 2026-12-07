@@ -141,7 +141,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .accessibility_label("New File")
-                            .tooltip(tooltip("New File", shortcut("New File")))
+                            .tooltip(tooltip("New File", shortcut("New File…")))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_sidebar(Sidebar::New, window, cx)
                             })),

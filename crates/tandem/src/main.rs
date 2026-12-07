@@ -155,54 +155,7 @@ fn main() -> Result<()> {
             cx.bind_keys(commands::key_bindings());
             // Tab and ⇧Tab go to the shell while the terminal has focus.
             cx.bind_keys(tandem_terminal::key_bindings());
-            cx.set_menus(commands::extend_menus(vec![
-                Menu::new("Tandem").items([
-                    MenuItem::action("Settings…", Settings),
-                    MenuItem::action("Quit Tandem", Quit),
-                ]),
-                Menu::new("File").items([
-                    MenuItem::action("Open Folder…", OpenProject),
-                    MenuItem::action("New Window", routing::NewWindow),
-                    MenuItem::action("Open Folder in New Window…", routing::OpenFolderInNewWindow),
-                    MenuItem::action("Recent Projects", ShowRecent),
-                    MenuItem::action("New File", NewFile),
-                    MenuItem::action("Save", Save),
-                    MenuItem::action("Save All", SaveAll),
-                    MenuItem::action("Save Copy…", SaveCopy),
-                    MenuItem::action("Close File", CloseFile),
-                ]),
-                Menu::new("Edit").items([
-                    MenuItem::action("Undo", gpui_kit::component::input::Undo),
-                    MenuItem::action("Redo", gpui_kit::component::input::Redo),
-                    MenuItem::action("Cut", gpui_kit::component::input::Cut),
-                    MenuItem::action("Copy", gpui_kit::component::input::Copy),
-                    MenuItem::action("Paste", gpui_kit::component::input::Paste),
-                    MenuItem::action("Find in File", FindInFile),
-                    MenuItem::action("Replace in File", ReplaceInFile),
-                ]),
-                Menu::new("View").items([
-                    MenuItem::action("Chat", ToggleChat),
-                    MenuItem::action("Swap File Tree and Chat", SwapPanes),
-                    MenuItem::action("Quick Open", QuickOpen),
-                    MenuItem::action("Search Project", ProjectSearch),
-                    MenuItem::action("Compare with Disk", Changes),
-                    MenuItem::action("Terminal", ToggleTerminal),
-                    MenuItem::action("Problems", ShowProblems),
-                    MenuItem::action("Increase Text Size", ZoomIn),
-                    MenuItem::action("Decrease Text Size", ZoomOut),
-                ]),
-                Menu::new("Code").items([
-                    MenuItem::action("Format Buffer", FormatFile),
-                    MenuItem::action("References at Cursor", References),
-                    MenuItem::action("Document Symbols", Symbols),
-                ]),
-                Menu::new("Chat").items([
-                    MenuItem::action("Focus Chat", FocusChat),
-                    MenuItem::action("New Conversation", NewTask),
-                    MenuItem::action("Stop Claude", StopClaude),
-                    MenuItem::action("Check My Work", CheckMyWork),
-                ]),
-            ]));
+            cx.set_menus(commands::menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     shut_down_and_quit(cx);

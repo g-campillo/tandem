@@ -35,7 +35,7 @@ impl Workspace {
             );
         let hint = format!(
             "{}  ·  {}",
-            tooltip("Search Files", shortcut("Quick Open")),
+            tooltip("Search Files", shortcut("Quick Open…")),
             tooltip("Commands", shortcut("Command Palette…"))
         );
         // The toolkit paints a custom button's fill at rest at a fifth of its colour, and its

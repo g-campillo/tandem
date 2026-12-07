@@ -58,7 +58,7 @@ pub(super) fn code_specs() -> Vec<CommandSpec> {
             Editor,
         ),
         spec::<ShowHover>("Show Hover", Code, "⌘K ⌘I", &["cmd-k cmd-i"], Editor),
-        spec::<RenameSymbol>("Rename Symbol", Code, "F2", &["f2"], Editor),
+        spec::<RenameSymbol>("Rename Symbol…", Code, "F2", &["f2"], Editor),
         // The toolkit editor handles this action: it opens its code-action menu, which
         // asks the tab's code-action source.
         spec::<ToggleCodeActions>("Quick Fix…", Code, "⌥↵", &["alt-enter"], Editor),
@@ -119,7 +119,6 @@ mod tests {
     fn quick_fix_is_option_enter_in_the_editor_and_opens_the_toolkit_menu() {
         let spec = command("Quick Fix…");
         assert_eq!(spec.menu, MenuId::Code);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "⌥↵");
         assert_eq!(spec.keys, ["alt-enter"]);
         assert_eq!(spec.scope, KeyScope::Editor);
@@ -130,7 +129,6 @@ mod tests {
     fn show_outline_is_a_view_command_without_a_key() {
         let spec = command("Show Outline");
         assert_eq!(spec.menu, MenuId::View);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "");
         assert!(spec.keys.is_empty());
         assert_eq!(spec.scope, KeyScope::Global);
@@ -140,7 +138,6 @@ mod tests {
     fn go_to_symbol_in_workspace_is_command_t_everywhere_in_the_go_menu() {
         let spec = command("Go to Symbol in Workspace…");
         assert_eq!(spec.menu, MenuId::Go);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "⌘T");
         assert_eq!(spec.keys, ["cmd-t"]);
         assert_eq!(spec.scope, KeyScope::Global);
@@ -150,7 +147,6 @@ mod tests {
     fn go_to_type_definition_is_an_editor_command_without_a_key_in_the_go_menu() {
         let spec = command("Go to Type Definition");
         assert_eq!(spec.menu, MenuId::Go);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "");
         assert!(spec.keys.is_empty());
         assert_eq!(spec.scope, KeyScope::Editor);
@@ -160,7 +156,6 @@ mod tests {
     fn go_to_implementation_is_command_f12_in_the_editor() {
         let spec = command("Go to Implementation");
         assert_eq!(spec.menu, MenuId::Go);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "⌘F12");
         assert_eq!(spec.keys, ["cmd-f12"]);
         assert_eq!(spec.scope, KeyScope::Editor);
@@ -170,7 +165,6 @@ mod tests {
     fn show_call_hierarchy_is_shift_option_h_in_the_editor() {
         let spec = command("Show Call Hierarchy");
         assert_eq!(spec.menu, MenuId::Go);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "⇧⌥H");
         assert_eq!(spec.keys, ["shift-alt-h"]);
         assert_eq!(spec.scope, KeyScope::Editor);
@@ -180,7 +174,6 @@ mod tests {
     fn show_outgoing_calls_is_an_editor_command_without_a_key_in_the_go_menu() {
         let spec = command("Show Outgoing Calls");
         assert_eq!(spec.menu, MenuId::Go);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "");
         assert!(spec.keys.is_empty());
         assert_eq!(spec.scope, KeyScope::Editor);
@@ -190,7 +183,6 @@ mod tests {
     fn show_hover_is_command_k_command_i_in_the_editor() {
         let spec = command("Show Hover");
         assert_eq!(spec.menu, MenuId::Code);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "⌘K ⌘I");
         assert_eq!(spec.keys, ["cmd-k cmd-i"]);
         assert_eq!(spec.scope, KeyScope::Editor);
@@ -200,7 +192,6 @@ mod tests {
     fn organize_imports_is_shift_option_o_in_the_editor() {
         let spec = command("Organize Imports");
         assert_eq!(spec.menu, MenuId::Code);
-        assert!(spec.in_menu);
         assert_eq!(spec.shortcut, "⇧⌥O");
         assert_eq!(spec.keys, ["shift-alt-o"]);
         assert_eq!(spec.scope, KeyScope::Editor);

@@ -51,7 +51,7 @@ impl Activity {
     pub fn command(self) -> &'static str {
         match self {
             Activity::Explorer => "Show Explorer",
-            Activity::Search => "Search Project",
+            Activity::Search => "Search Project…",
             Activity::Chat => "Toggle Chat",
             Activity::Problems => "Show Problems",
             Activity::Terminal => "Toggle Terminal",

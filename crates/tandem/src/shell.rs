@@ -11,8 +11,9 @@ use crate::workspace::fonts::{FaceStyle as _, Fonts};
 use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
     CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, DisplayGlobal,
-    FocusChat, NewTask, NoticeKind, OpenProject, Settings, SharedLook, StopClaude, ToggleTerminal,
-    Workspace, WorkspaceEvent, apply_look_to_window, refresh_display, terminal_font, tooltip,
+    FocusChat, NewTask, NoticeKind, OpenProject, Settings, SettingsPageKey, SharedLook, StopClaude,
+    ToggleTerminal, Workspace, WorkspaceEvent, apply_look_to_window, refresh_display,
+    terminal_font, tooltip,
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonGroup};
@@ -617,6 +618,13 @@ impl Shell {
             });
         }
         open_or_retarget(source, cx);
+    }
+
+    /// Tandem → About Tandem: opens Settings on its About page. Settings starts a new page
+    /// state (`SettingsPageKey`), so the page picked afterwards stays picked.
+    pub fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.default_global::<SettingsPageKey>().0 += 1;
+        self.open_settings(window, cx);
     }
 
     /// Makes an open Settings window show this window's settings source again, after the
