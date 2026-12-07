@@ -7,6 +7,12 @@ use super::turn_runs;
 use crate::queue::{SendAction, send_action};
 use crate::state::{ChatState, Connection, UserMessage};
 
+/// Why Send is off while the message box holds neither text nor files.
+pub const TYPE_A_MESSAGE: &str = "Type a message.";
+
+/// Why Send is off while Claude is not ready.
+pub const NOT_CONNECTED: &str = "Claude is not connected.";
+
 /// Stop beside Send while a turn runs: Tandem's, or one Claude Code started on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopButton {
@@ -32,13 +38,19 @@ pub fn composer_buttons(state: &ChatState, text: &str, has_attachments: bool) ->
         StopButton::Stop
     });
     let send = if !matches!(state.connection, Connection::Ready { .. }) {
-        Err("Claude is not connected.")
+        Err(NOT_CONNECTED)
     } else if text.trim().is_empty() && !has_attachments {
-        Err("Type a message.")
+        Err(TYPE_A_MESSAGE)
     } else {
         Ok(send_action(state, state.prefs.while_working, text))
     };
     ComposerButtons { send, stop }
+}
+
+/// The reason Send is off, when it is worth showing under the message box: not for an
+/// empty box, which shows that by itself.
+pub fn shown_send_reason(reason: &'static str) -> Option<&'static str> {
+    (reason != TYPE_A_MESSAGE).then_some(reason)
 }
 
 /// The queue's heading, such as "2 queued · sends when Claude finishes".
@@ -187,6 +199,12 @@ mod tests {
                 stop: None,
             }
         );
+    }
+
+    #[test]
+    fn shown_send_reason_hides_the_empty_box_reason() {
+        assert_eq!(shown_send_reason(TYPE_A_MESSAGE), None);
+        assert_eq!(shown_send_reason(NOT_CONNECTED), Some(NOT_CONNECTED));
     }
 
     #[test]

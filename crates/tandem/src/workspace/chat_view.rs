@@ -1899,9 +1899,10 @@ impl ConversationView {
     }
 
     /// The composer: on the Chat tab the build card's bar (`bar`), the panel of the work
-    /// Claude Code runs (`job_panel`), the queued messages, then one box with the message
-    /// and, inside it at the bottom right, Send with Stop beside it while Claude works; under
-    /// the box the row of pickers and usage rings (`composer_footer`).
+    /// Claude Code runs (`job_panel`), the queued messages, then one box with the message,
+    /// why Send is off under it (`shown_send_reason`) and, inside the box at the bottom
+    /// right, Send with Stop beside it while Claude works; under the box the row of pickers
+    /// and usage rings (`composer_footer`).
     fn chat_composer(
         &self,
         state: &ChatState,
@@ -1915,6 +1916,9 @@ impl ConversationView {
             &self.composer.read(cx).value(),
             !self.draft_attachments.is_empty(),
         );
+        // Why Send is off shows under the message: a disabled button takes no focus, so
+        // its tooltip never reaches a keyboard user.
+        let send_reason = buttons.send.err().and_then(view::shown_send_reason);
         let focused = self.composer.focus_handle(cx).is_focused(window);
         let focus = p.focus;
         // The box draws the field's border, fill and focus ring, so the button sits inside
@@ -1958,7 +1962,16 @@ impl ConversationView {
                             .appearance(false)
                             .aria_label("Message Claude")
                             .face(&ui_fonts(cx).chat),
-                    ),
+                    )
+                    .children(send_reason.map(|reason| {
+                        // Inset like the message's text, and as far from the box's bottom
+                        // edge as the buttons beside it.
+                        interface_text(TextRole::Small, cx)
+                            .px(ControlSize::default().input_px())
+                            .pb(px(6.))
+                            .text_color(p.secondary_foreground)
+                            .child(reason)
+                    })),
             )
             .child(
                 div()
@@ -2083,14 +2096,15 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// Stop, while a turn runs, then Send, which steers or queues while Claude works.
+    /// Stop, while a turn runs, then Send, which steers or queues while Claude works and is
+    /// named for what it does; a list icon marks a message that will wait in the queue.
     fn composer_actions(&self, buttons: ComposerButtons, cx: &mut Context<Self>) -> AnyElement {
         let stop = buttons.stop.map(|stop| match stop {
             StopButton::Stop => Button::new("chat-stop")
                 .icon(IconName::Square)
                 .danger()
                 .small()
-                .accessibility_label("Stop")
+                .accessibility_label("Stop Claude")
                 .tooltip(tooltip("Stop Claude", shortcut("Stop Claude")))
                 .on_click(cx.listener(|this, _, _, _| this.send(Command::Stop))),
             StopButton::Stopping => Button::new("chat-stopping")
@@ -2101,12 +2115,15 @@ impl ConversationView {
                 .tooltip("Stopping…"),
         });
         let send = Button::new("chat-send")
-            .icon(Lucide::ArrowUp)
+            .icon(match buttons.send {
+                Ok(SendAction::Queue) => Lucide::ListEnd,
+                _ => Lucide::ArrowUp,
+            })
             .primary()
-            .small()
-            .accessibility_label("Send");
+            .small();
         let send = match buttons.send {
             Ok(action) => send
+                .accessibility_label(action.label())
                 .tooltip(match action {
                     SendAction::Send => tooltip("Send", "↵"),
                     SendAction::Steer => {
@@ -2115,7 +2132,12 @@ impl ConversationView {
                     SendAction::Queue => tooltip("Queue: sends when Claude finishes", "↵"),
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.chat_send(window, cx))),
-            Err(reason) => send.disabled(true).tooltip(reason),
+            // The toolkit's Button takes no accessible description, so the name carries
+            // the reason.
+            Err(reason) => send
+                .disabled(true)
+                .accessibility_label(format!("Send. {reason}"))
+                .tooltip(reason),
         };
         h_flex()
             .gap_1()

@@ -14,6 +14,17 @@ pub enum SendAction {
     Queue,
 }
 
+impl SendAction {
+    /// The Send button's accessible name for this action.
+    pub fn label(self) -> &'static str {
+        match self {
+            SendAction::Send => "Send",
+            SendAction::Steer => "Steer Claude",
+            SendAction::Queue => "Queue message",
+        }
+    }
+}
+
 /// Whether a message with `text` can join the running turn: a Chat or Agent turn that is
 /// not stopping, outside a takeover, and not a slash command.
 pub fn steerable(state: &ChatState, text: &str) -> bool {
@@ -163,5 +174,12 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn send_action_labels_name_the_action() {
+        assert_eq!(SendAction::Send.label(), "Send");
+        assert_eq!(SendAction::Steer.label(), "Steer Claude");
+        assert_eq!(SendAction::Queue.label(), "Queue message");
     }
 }

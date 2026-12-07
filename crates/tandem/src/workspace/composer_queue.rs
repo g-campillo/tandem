@@ -63,7 +63,10 @@ impl ConversationView {
                     .icon(IconName::Close)
                     .ghost()
                     .xsmall()
-                    .accessibility_label("Remove from the queue")
+                    .accessibility_label(format!(
+                        "Remove from the queue: {}",
+                        view::queued_preview(&queued.message)
+                    ))
                     .on_click(
                         cx.listener(move |this, _, _, _| this.send(Command::UnqueueMessage(id))),
                     );
