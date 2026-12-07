@@ -855,6 +855,7 @@ impl ConversationView {
                                         )
                                         .icon(IconName::Check)
                                         .primary()
+                                        .tooltip(tooltip("Allow", shortcut("Allow Request")))
                                         .on_click(
                                             cx.listener(|this, _, _, _| {
                                                 this.send(Command::Permission { allow: true })
@@ -864,6 +865,7 @@ impl ConversationView {
                                     .child(
                                         compact_button(Button::new(("chat-deny", id)), "Deny", cx)
                                             .icon(IconName::Ban)
+                                            .tooltip(tooltip("Deny", shortcut("Deny Request")))
                                             .on_click(cx.listener(|this, _, _, _| {
                                                 this.send(Command::Permission { allow: false })
                                             })),

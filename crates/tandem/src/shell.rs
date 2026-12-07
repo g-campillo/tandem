@@ -12,10 +12,10 @@ use crate::workspace::commands::{
 use crate::workspace::fonts::{FaceStyle as _, Fonts};
 use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
-    CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, DisplayGlobal,
-    FocusChat, NewTask, NoticeKind, OpenProject, Settings, SettingsPageKey, SharedLook, StopClaude,
-    ToggleTerminal, Workspace, WorkspaceEvent, apply_look_to_window, refresh_display,
-    terminal_font, tooltip,
+    AllowPermission, CheckMyWork, ConversationLayout, ConversationRequest, ConversationView,
+    DenyPermission, DisplayGlobal, FocusChat, NewTask, NoticeKind, OpenProject, Settings,
+    SettingsPageKey, SharedLook, StopClaude, ToggleTerminal, Workspace, WorkspaceEvent,
+    apply_look_to_window, refresh_display, terminal_font, tooltip,
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonGroup};
@@ -64,6 +64,9 @@ impl Global for TerminalWidthGlobal {}
 /// The title of the command that switches the view, as the registry lists it.
 const SWITCH_VIEW: &str = "Switch Agents and Code";
 
+/// What Allow Request and Deny Request say when no permission request waits.
+const NO_REQUEST: &str = "No request is waiting for an answer.";
+
 /// The notification id of info notices, so a new one replaces the last one instead of
 /// stacking.
 struct InfoNotice;
@@ -82,6 +85,8 @@ pub(crate) fn install_actions(cx: &mut App) {
     routing::on_shell::<NewTask>(cx, |s, w, c| s.new_task(w, c));
     routing::on_shell::<StopClaude>(cx, |s, _, c| s.send(Command::Stop, c));
     routing::on_shell::<CheckMyWork>(cx, |s, _, c| s.send(Command::CheckMyWork, c));
+    routing::on_shell::<AllowPermission>(cx, |s, _, c| s.answer_permission(true, c));
+    routing::on_shell::<DenyPermission>(cx, |s, _, c| s.answer_permission(false, c));
     routing::on_shell::<FocusChat>(cx, |s, w, c| s.focus_chat(w, c));
     routing::on_shell::<Settings>(cx, |s, w, c| s.open_settings(w, c));
     routing::on_shell::<ToggleTerminal>(cx, |s, w, c| s.toggle_terminal(w, c));
@@ -651,6 +656,23 @@ impl Shell {
         self.conversation.read(cx).send(command);
     }
 
+    /// Whether a permission request waits in the shown conversation.
+    fn permission_pending(&self, cx: &App) -> bool {
+        self.conversation
+            .read(cx)
+            .state()
+            .is_some_and(|state| state.pending_permission.is_some())
+    }
+
+    /// ⌥⌘↩ and ⌥⌘⌫: allows or denies the request waiting in the shown conversation, or says
+    /// that none waits.
+    fn answer_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
+        match permission_answer(self.permission_pending(cx), allow) {
+            Some(command) => self.send(command, cx),
+            None => self.inform(NO_REQUEST, cx),
+        }
+    }
+
     /// ⌘L: shows the chat pane and focuses its composer in the Code view, and focuses the
     /// composer in the Agents view.
     fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -676,6 +698,7 @@ impl Shell {
     ) -> MenuState {
         let mut state = MenuState {
             view: Some(self.view),
+            permission_pending: self.permission_pending(cx),
             ..Default::default()
         };
         match self.view {
@@ -1138,6 +1161,11 @@ pub(crate) fn project_name(root: &str) -> String {
     )
 }
 
+/// Pure: the command that answers a permission request, or `None` when none waits.
+fn permission_answer(pending: bool, allow: bool) -> Option<Command> {
+    pending.then_some(Command::Permission { allow })
+}
+
 /// The window's title: "<project name> — Tandem", or "Tandem" with no project.
 fn window_title(project: Option<&str>) -> String {
     match project {
@@ -1149,10 +1177,12 @@ fn window_title(project: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        close_question, detach_question, initial_window, shows_project, toggled, window_title,
+        close_question, detach_question, initial_window, permission_answer, shows_project, toggled,
+        window_title,
     };
     use gpui_kit::PromptButton;
     use std::collections::HashSet;
+    use tandem_claude::Command;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
 
     fn saved(view: ViewKind, project: Option<&str>) -> OpenWindow {
@@ -1352,5 +1382,18 @@ mod tests {
         );
         assert_eq!(window_title(Some("/")), "/ — Tandem");
         assert_eq!(window_title(None), "Tandem");
+    }
+
+    #[test]
+    fn permission_answer_needs_a_waiting_request() {
+        assert_eq!(
+            permission_answer(true, true),
+            Some(Command::Permission { allow: true })
+        );
+        assert_eq!(
+            permission_answer(true, false),
+            Some(Command::Permission { allow: false })
+        );
+        assert_eq!(permission_answer(false, true), None);
     }
 }

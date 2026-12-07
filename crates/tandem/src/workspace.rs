@@ -98,7 +98,9 @@ actions!(
         NewTask,
         StopClaude,
         ShowProblems,
-        CheckMyWork
+        CheckMyWork,
+        AllowPermission,
+        DenyPermission
     ]
 );
 

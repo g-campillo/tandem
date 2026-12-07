@@ -111,6 +111,8 @@ pub enum Needs {
     CodeView,
     /// The Code view with a file open.
     Tab,
+    /// A permission request waits in the conversation the window shows.
+    Permission,
 }
 
 /// A toggle whose menu item is checked while it is on.
@@ -134,6 +136,8 @@ pub struct MenuState {
     pub settings_in_front: bool,
     /// The toggles that are on.
     pub on: Vec<Check>,
+    /// A permission request waits in the conversation the window in front shows.
+    pub permission_pending: bool,
 }
 
 impl MenuState {
@@ -144,6 +148,7 @@ impl MenuState {
             Needs::Window => self.view.is_some(),
             Needs::CodeView => self.view == Some(ViewKind::Code),
             Needs::Tab => self.view == Some(ViewKind::Code) && self.has_tab,
+            Needs::Permission => self.permission_pending,
         }
     }
 }
@@ -676,6 +681,11 @@ fn chat() -> Vec<CommandSpec> {
             .needs(Needs::Window),
         spec::<StopClaude>("Stop Claude", Chat, "⌘.", &[], Global).needs(Needs::Window),
         spec::<CheckMyWork>("Check My Work", Chat, "⌥⌘C", &[], Global).needs(Needs::Window),
+        spec::<AllowPermission>("Allow Request", Chat, "⌥⌘↩", &["cmd-alt-enter"], Global)
+            .separated()
+            .needs(Needs::Permission),
+        spec::<DenyPermission>("Deny Request", Chat, "⌥⌘⌫", &["cmd-alt-backspace"], Global)
+            .needs(Needs::Permission),
     ]
 }
 
@@ -1628,6 +1638,47 @@ mod tests {
         assert!(checked(&menus, "Toggle Chat"));
         assert!(checked(&menus, "Toggle Word Wrap"));
         assert!(!checked(&menus, "Toggle Terminal"));
+    }
+
+    #[test]
+    fn allow_and_deny_answer_a_waiting_request() {
+        let specs = commands();
+        let find = |title: &str| {
+            specs
+                .iter()
+                .find(|spec| spec.title == title)
+                .unwrap_or_else(|| panic!("there is no {title} command"))
+        };
+        let allow = find("Allow Request");
+        assert_eq!(allow.keys, ["cmd-alt-enter"]);
+        assert_eq!(allow.shortcut, "⌥⌘↩");
+        assert_eq!(allow.menu, MenuId::Chat);
+        let deny = find("Deny Request");
+        assert_eq!(deny.keys, ["cmd-alt-backspace"]);
+        assert_eq!(deny.shortcut, "⌥⌘⌫");
+        assert_eq!(deny.menu, MenuId::Chat);
+
+        let agents = MenuState {
+            view: Some(ViewKind::Agents),
+            ..Default::default()
+        };
+        let shown = menus(&agents);
+        for title in ["Allow Request", "Deny Request"] {
+            assert!(
+                !enabled(&shown, title),
+                "{title} is enabled with no request waiting"
+            );
+        }
+        let shown = menus(&MenuState {
+            permission_pending: true,
+            ..agents
+        });
+        for title in ["Allow Request", "Deny Request"] {
+            assert!(
+                enabled(&shown, title),
+                "{title} is disabled while a request waits"
+            );
+        }
     }
 
     #[test]
