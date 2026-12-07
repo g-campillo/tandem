@@ -20,6 +20,8 @@ Install the Claude helper's packages once (and again whenever `crates/tandem-cla
 ~/.cargo/bin/cargo run -p tandem -- /path/to/project
 ```
 
+If Tandem can’t start (a missing folder, an unreadable state folder), it says why in an alert, or on stderr when started from Terminal.
+
 `~/.cargo/bin/cargo run -p tandem -- --runtime-status` prints which helper and which Node.js Tandem would use, without opening a window.
 
 Tandem keeps its state (open tabs, drafts, chat tasks) in `~/Library/Application Support/Tandem/workspace`, the same folder an installed release uses. This build upgrades that database to schema 6, which older releases cannot open. Add `--state-dir /some/folder` to keep a separate development profile.

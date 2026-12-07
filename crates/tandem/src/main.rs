@@ -2,6 +2,7 @@ mod appearance;
 mod assets;
 mod confirm;
 mod conversations;
+mod launch;
 mod native_web;
 mod native_window;
 mod pressable;
@@ -12,6 +13,7 @@ mod workspace;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::*;
+use launch::LaunchStep;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tandem_core::{Project, Store};
@@ -21,16 +23,20 @@ fn main() -> Result<()> {
     let mut arguments = std::env::args_os().skip(1);
     let mut project = None;
     let mut restore = true;
-    let mut state_dir = PathBuf::from(std::env::var_os("HOME").context("HOME is unavailable")?)
-        .join("Library/Application Support/Tandem/workspace");
+    let home = match std::env::var_os("HOME").context("HOME is unavailable") {
+        Ok(home) => home,
+        Err(error) => launch::fail(LaunchStep::Arguments, &error),
+    };
+    let mut state_dir = PathBuf::from(home).join("Library/Application Support/Tandem/workspace");
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
-            Some("--state-dir") => {
-                state_dir = arguments
-                    .next()
-                    .map(PathBuf::from)
-                    .context("--state-dir needs a directory")?
-            }
+            Some("--state-dir") => match arguments.next() {
+                Some(directory) => state_dir = PathBuf::from(directory),
+                None => launch::fail(
+                    LaunchStep::Arguments,
+                    &anyhow::anyhow!("--state-dir needs a directory"),
+                ),
+            },
             Some("--no-restore") => restore = false,
             Some("--runtime-status") => match runtime_status() {
                 Ok(line) => {
@@ -48,9 +54,17 @@ fn main() -> Result<()> {
                 );
                 return Ok(());
             }
-            Some(value) if value.starts_with('-') => anyhow::bail!("Unknown option: {value}"),
+            Some(value) if value.starts_with('-') => launch::fail(
+                LaunchStep::Arguments,
+                &anyhow::anyhow!("Unknown option: {value}"),
+            ),
             _ => {
-                anyhow::ensure!(project.is_none(), "Open one project per window");
+                if project.is_some() {
+                    launch::fail(
+                        LaunchStep::Arguments,
+                        &anyhow::anyhow!("Open one project per window"),
+                    );
+                }
                 project = Some(PathBuf::from(argument));
             }
         }
@@ -58,12 +72,12 @@ fn main() -> Result<()> {
     // The folder argument opens as a project, by its canonical path.
     let folder = match project.map(|path| Project::open(&path)).transpose() {
         Ok(project) => project.map(|project| project.key().to_owned()),
-        Err(error) => {
-            eprintln!("Cannot open project: {error:#}");
-            std::process::exit(1);
-        }
+        Err(error) => launch::fail(LaunchStep::OpenProject, &error),
     };
-    let store = Arc::new(Mutex::new(Store::open(&state_dir)?));
+    let store = match Store::open(&state_dir) {
+        Ok(store) => Arc::new(Mutex::new(store)),
+        Err(error) => launch::fail(LaunchStep::OpenState, &error),
+    };
     // The windows open at the last quit. Damaged saved windows count as none.
     let windows = {
         let store = store.lock().unwrap();
@@ -200,8 +214,11 @@ fn main() -> Result<()> {
             cx.on_action(|_: &Quit, cx| ask_to_quit(cx));
             let mut first = None;
             for window in windows {
-                let handle = routing::open_shell_window(window.kind.clone(), Some(window), cx)
-                    .expect("open Tandem window");
+                let handle = match routing::open_shell_window(window.kind.clone(), Some(window), cx)
+                {
+                    Ok(handle) => handle,
+                    Err(error) => launch::fail(LaunchStep::OpenWindow, &error),
+                };
                 first.get_or_insert(handle);
             }
             if let Some(first) = first {
