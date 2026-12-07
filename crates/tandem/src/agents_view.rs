@@ -10,7 +10,7 @@ use crate::appearance::{
 };
 use crate::conversations::{ConversationActivity, ConversationEvent, Conversations, conversations};
 use crate::routing;
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::{VerticalOnly as _, vertical_scroll};
 use crate::workspace::commands::shortcut;
 use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::tooltip;
@@ -385,13 +385,12 @@ impl Shell {
             .flex_shrink_0()
             .child(header)
             .child(
-                div()
-                    .id("agents-sidebar-list")
+                vertical_scroll("agents-sidebar-list")
+                    .aria_label("Projects and conversations")
                     .v_flex()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .vertical_only()
                     .px_1()
                     .pb_1()
                     .gap(px(2.))

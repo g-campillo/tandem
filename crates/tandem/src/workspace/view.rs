@@ -9,7 +9,7 @@ use crate::appearance::{
     compact_button_in, glass_panel, interface_text, navigation_button, palette, path_button,
     path_button_in, row_height, tree_button,
 };
-use crate::scrolling::{VerticalOnly as _, side_scroll};
+use crate::scrolling::{VerticalOnly as _, side_scroll, vertical_scroll};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Editor, Input};
@@ -181,13 +181,15 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .id("file-list")
+                vertical_scroll("file-list")
+                    .aria_label(match self.sidebar {
+                        Sidebar::Search => "Search results",
+                        Sidebar::Files | Sidebar::New => "Files",
+                    })
                     .v_flex()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .vertical_only()
                     .p_1()
                     .when(self.sidebar == Sidebar::Files, |d| d.children(files))
                     .when(self.sidebar == Sidebar::Search, |d| d.children(hits)),
@@ -367,6 +369,8 @@ impl Workspace {
                 // Full height, so a bar for many tabs runs along the bar's bottom edge.
                 side_scroll("tab-list")
                     .bar_over_content()
+                    // Each tab is a Tab stop already.
+                    .keyboard(false)
                     .h_full()
                     .flex_1()
                     .min_w_0()
@@ -688,11 +692,10 @@ impl Workspace {
                 .clone()
                 .map(|terminal| terminal.into_any_element()),
             BottomTab::Problems => Some(
-                div()
-                    .id("bottom-problems-content")
+                vertical_scroll("bottom-problems-content")
+                    .aria_label("Problems")
                     .min_w_0()
                     .max_h(px(240.))
-                    .vertical_only()
                     .p_3()
                     .child(self.problems_panel(cx))
                     .into_any_element(),

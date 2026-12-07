@@ -4,19 +4,234 @@
 //! an area that scrolls one way takes the other axis' delta as its own, so a vertical
 //! wheel over a wide code block scrolled it sideways while the chat around it scrolled
 //! down.
-use gpui_kit::component::StyledExt as _;
+//!
+//! The keyboard reaches them too: each area is a Tab stop with the focus ring, and while
+//! it has the focus the arrows, Page Up/Down, Home and End scroll it.
 use gpui_kit::component::scroll::{ScrollableMask, Scrollbar, ScrollbarMode};
+use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Axis, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RenderOnce, ScrollHandle, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas,
-    div, px,
+    AnyElement, App, Axis, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString, Size, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, point, px,
 };
 
+/// How far one arrow press scrolls, in pixels.
+const LINE: f32 = 40.;
+
+/// Pure: where a scroll area moves for `key` (GPUI's name: "up", "down", "pageup",
+/// "pagedown", "home", "end", "left", "right") along `axis`. `at` is the distance from
+/// the start now, `max` the furthest it can go, `page` the area's length on that axis.
+/// `None` for a key that does not scroll that axis. The result stays in `0..=max`.
+pub fn scroll_for_key(axis: Axis, key: &str, at: f32, max: f32, page: f32) -> Option<f32> {
+    let step = (page - LINE).max(LINE);
+    let next = match (axis, key) {
+        (Axis::Vertical, "up") | (Axis::Horizontal, "left") => at - LINE,
+        (Axis::Vertical, "down") | (Axis::Horizontal, "right") => at + LINE,
+        (Axis::Vertical, "pageup") => at - step,
+        (Axis::Vertical, "pagedown") => at + step,
+        (_, "home") => 0.,
+        (_, "end") => max,
+        _ => return None,
+    };
+    Some(next.clamp(0., max.max(0.)))
+}
+
+/// Pure: the scroll offset a scroll area at `offset` moves to for `key`, along the first
+/// of `axes` that the key scrolls (see [`scroll_for_key`]); the other axis keeps its
+/// offset. `max` is the area's [`ScrollHandle::max_offset`] and `page` its size. GPUI
+/// offsets are negative: the distance from the start is `-offset`. `None` when no axis
+/// takes the key.
+fn offset_for_key(
+    axes: &[Axis],
+    key: &str,
+    offset: Point<Pixels>,
+    max: Point<Pixels>,
+    page: Size<Pixels>,
+) -> Option<Point<Pixels>> {
+    axes.iter().find_map(|&axis| {
+        let (at, max, page) = match axis {
+            Axis::Vertical => (-offset.y, max.y, page.height),
+            Axis::Horizontal => (-offset.x, max.x, page.width),
+        };
+        let at = px(-scroll_for_key(
+            axis,
+            key,
+            f32::from(at),
+            f32::from(max),
+            f32::from(page),
+        )?);
+        Some(match axis {
+            Axis::Vertical => point(offset.x, at),
+            Axis::Horizontal => point(at, offset.y),
+        })
+    })
+}
+
+/// Pure: the axes a box whose content overflows as `overflow` says (taller, wider)
+/// scrolls along from the keyboard, up and down first.
+fn scroll_axes(overflow: (bool, bool)) -> Vec<Axis> {
+    let (tall, wide) = overflow;
+    [(tall, Axis::Vertical), (wide, Axis::Horizontal)]
+        .into_iter()
+        .filter_map(|(overflows, axis)| overflows.then_some(axis))
+        .collect()
+}
+
+/// The focus handle, kept between frames, of the scroll area with `id`: a Tab stop.
+fn area_focus(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        })
+        .read(cx)
+        .clone()
+}
+
+/// Makes `area`, the scroll area of `handle`, a scroll view the keyboard reaches through
+/// `focus`: while the area itself has the focus, an arrow, Page Up/Down, Home or End with
+/// no modifier moves it along the first of `axes` that the key scrolls. The caller draws
+/// the focus ring on a box around the area: on the area, the ring would be clipped by it
+/// and add to how far it scrolls.
+fn keyboard_scroll(
+    area: Stateful<Div>,
+    handle: &ScrollHandle,
+    focus: &FocusHandle,
+    axes: Vec<Axis>,
+) -> Stateful<Div> {
+    let (handle, own) = (handle.clone(), focus.clone());
+    area.track_focus(focus)
+        .role(Role::ScrollView)
+        .on_key_down(move |event, window, cx| {
+            if !own.is_focused(window) || event.keystroke.modifiers.modified() {
+                return;
+            }
+            let Some(offset) = offset_for_key(
+                &axes,
+                &event.keystroke.key,
+                handle.offset(),
+                handle.max_offset(),
+                handle.bounds().size,
+            ) else {
+                return;
+            };
+            handle.set_offset(offset);
+            window.refresh();
+            cx.stop_propagation();
+        })
+}
+
+/// Content that scrolls up and down only, with a scroll bar whenever it is taller than the
+/// area, which the keyboard reaches: Tab stops on it with the focus ring, and the arrows,
+/// Page Up/Down, Home and End scroll it. Style it like the div it replaces: the styles
+/// apply to the outer box, and the children stack in a column with the outer box's gap.
+#[derive(IntoElement)]
+pub struct VerticalScroll {
+    id: ElementId,
+    style: StyleRefinement,
+    children: Vec<AnyElement>,
+    /// Make the area a Tab stop that scrolls from the keyboard.
+    keyboard: bool,
+    /// The area's accessible name.
+    label: Option<SharedString>,
+}
+
+/// A [`VerticalScroll`] with `id`, which keeps its scroll position between frames.
+pub fn vertical_scroll(id: impl Into<ElementId>) -> VerticalScroll {
+    VerticalScroll {
+        id: id.into(),
+        style: StyleRefinement::default(),
+        children: Vec::new(),
+        keyboard: true,
+        label: None,
+    }
+}
+
+impl VerticalScroll {
+    /// Whether the area is a Tab stop that scrolls from the keyboard; on unless turned off,
+    /// as for a popup whose owner keeps the focus.
+    #[expect(dead_code, reason = "no area turns the keyboard off yet")]
+    pub fn keyboard(mut self, on: bool) -> Self {
+        self.keyboard = on;
+        self
+    }
+
+    /// Names the area for assistive technology.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+}
+
+impl Styled for VerticalScroll {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for VerticalScroll {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for VerticalScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::default())
+            .read(cx)
+            .clone();
+        // The bar follows whether the content was taller than the area when last laid out.
+        // The watch compares both ways, so content wider than the area does not ask for
+        // a frame after every frame.
+        let drawn = overflow(&handle);
+        let mut area = div()
+            .id(self.id.clone())
+            .track_scroll(&handle)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .children(self.children);
+        area.style().gap = self.style.gap.clone();
+        let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
+        let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        let area = match &focus {
+            Some(focus) => keyboard_scroll(area, &handle, focus, vec![Axis::Vertical])
+                .when_some(self.label, |area, label| area.aria_label(label)),
+            None => area,
+        };
+        // The box the area fills carries the focus ring, inside the outer box's padding.
+        let frame = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .when(focused, |frame| frame.focus_ring_style(window, cx))
+            .child(area);
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .refine_style(&self.style)
+            .child(frame)
+            .child(overflow_watch(handle.clone(), drawn))
+            .children(overflow_bars(&handle, (drawn.0, false)))
+    }
+}
+
 /// Content that scrolls sideways only, with a scroll bar along its bottom edge whenever
-/// the content is wider than the area. Style it like the `div` it replaces: the styles
-/// apply to the area's outer box, and the children are laid out in a row that grows with
-/// them.
+/// the content is wider than the area, which the keyboard reaches: Tab stops on it with
+/// the focus ring, and the left and right arrows, Home and End scroll it. Style it like the
+/// `div` it replaces: the styles apply to the area's outer box, and the children are laid
+/// out in a row that grows with them.
 #[derive(IntoElement)]
 pub struct SideScroll {
     id: ElementId,
@@ -24,6 +239,8 @@ pub struct SideScroll {
     children: Vec<AnyElement>,
     /// Keep a strip under wide content for the bar, instead of drawing it over the content.
     strip: bool,
+    /// Make the area a Tab stop that scrolls from the keyboard.
+    keyboard: bool,
 }
 
 /// A [`SideScroll`] with `id`, which keeps its scroll position between frames.
@@ -33,6 +250,7 @@ pub fn side_scroll(id: impl Into<ElementId>) -> SideScroll {
         style: StyleRefinement::default(),
         children: Vec::new(),
         strip: true,
+        keyboard: true,
     }
 }
 
@@ -41,6 +259,13 @@ impl SideScroll {
     /// like the tab bar.
     pub fn bar_over_content(mut self) -> Self {
         self.strip = false;
+        self
+    }
+
+    /// Whether the area is a Tab stop that scrolls from the keyboard; on unless turned off,
+    /// as for a row of controls that are Tab stops themselves.
+    pub fn keyboard(mut self, on: bool) -> Self {
+        self.keyboard = on;
         self
     }
 }
@@ -82,6 +307,12 @@ impl RenderOnce for SideScroll {
             .restrict_scroll_to_axis()
             .when(wide && self.strip, |area| area.pb(px(BAR_SPACE)))
             .children(self.children);
+        let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
+        let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        let area = match &focus {
+            Some(focus) => keyboard_scroll(area, &handle, focus, vec![Axis::Horizontal]),
+            None => area,
+        };
         let watched = handle.clone();
         let watch = canvas(
             move |_, window, _| {
@@ -93,19 +324,25 @@ impl RenderOnce for SideScroll {
         )
         .absolute()
         .size_0();
-        div().flex().min_w_0().refine_style(&self.style).child(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(area)
-                .child(watch)
-                .when(wide, |wrapper| {
-                    wrapper.child(Scrollbar::horizontal(&handle).mode(ScrollbarMode::Always))
-                }),
-        )
+        // The outer box, the one its caller styles, carries the focus ring.
+        div()
+            .flex()
+            .min_w_0()
+            .refine_style(&self.style)
+            .when(focused, |outer| outer.focus_ring_style(window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(area)
+                    .child(watch)
+                    .when(wide, |wrapper| {
+                        wrapper.child(Scrollbar::horizontal(&handle).mode(ScrollbarMode::Always))
+                    }),
+            )
     }
 }
 
@@ -113,14 +350,18 @@ impl RenderOnce for SideScroll {
 /// itself when its content is taller and sideways when it is wider. A vertical wheel or
 /// swipe scrolls the box until it reaches its top or bottom, then the area around it (GPUI
 /// would scroll both at once). A scroll bar shows along each edge the content overflows.
-/// Style it like the `div` it replaces: the styles apply to the box, and the children are
-/// stacked inside it at their own width.
+/// The keyboard reaches it: Tab stops on it with the focus ring, the up and down arrows,
+/// Page Up/Down, Home and End scroll it up and down while it is taller, and the left and
+/// right arrows sideways while it is wider. Style it like the `div` it replaces: the
+/// styles apply to the box, and the children are stacked inside it at their own width.
 #[derive(IntoElement)]
 pub struct ScrollBlock {
     id: ElementId,
     max_height: Pixels,
     style: StyleRefinement,
     children: Vec<AnyElement>,
+    /// Make the area a Tab stop that scrolls from the keyboard.
+    keyboard: bool,
 }
 
 /// A [`ScrollBlock`] with `id`, which keeps its scroll position between frames, at most
@@ -131,6 +372,16 @@ pub fn scroll_block(id: impl Into<ElementId>, max_height: Pixels) -> ScrollBlock
         max_height,
         style: StyleRefinement::default(),
         children: Vec::new(),
+        keyboard: true,
+    }
+}
+
+impl ScrollBlock {
+    /// Whether the box is a Tab stop that scrolls from the keyboard; on unless turned off.
+    #[expect(dead_code, reason = "no box turns the keyboard off yet")]
+    pub fn keyboard(mut self, on: bool) -> Self {
+        self.keyboard = on;
+        self
     }
 }
 
@@ -175,13 +426,21 @@ impl RenderOnce for ScrollBlock {
                     .when(wide, |content| content.pb(px(BAR_SPACE)))
                     .children(self.children),
             );
+        let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
+        let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        let area = match &focus {
+            Some(focus) => keyboard_scroll(area, &handle, focus, scroll_axes(drawn)),
+            None => area,
+        };
         let bar = overflow_bars(&handle, drawn);
+        // The box, the one its caller styles, carries the focus ring.
         div()
             .relative()
             .flex()
             .flex_col()
             .min_w_0()
             .refine_style(&self.style)
+            .when(focused, |block| block.focus_ring_style(window, cx))
             .child(area)
             // Takes a vertical wheel or swipe while the box can still move that way, and
             // leaves it to the area around the box once it cannot.
@@ -234,3 +493,154 @@ pub trait VerticalOnly: StatefulInteractiveElement + Sized {
 }
 
 impl<E: StatefulInteractiveElement + Sized> VerticalOnly for E {}
+
+#[cfg(test)]
+mod tests {
+    use super::{offset_for_key, scroll_axes, scroll_for_key};
+    use gpui_kit::{Axis, point, px, size};
+
+    #[test]
+    fn arrows_scroll_a_line_and_stop_at_the_start() {
+        assert_eq!(
+            scroll_for_key(Axis::Vertical, "down", 0., 1000., 300.),
+            Some(40.)
+        );
+        assert_eq!(
+            scroll_for_key(Axis::Vertical, "up", 0., 1000., 300.),
+            Some(0.)
+        );
+    }
+
+    #[test]
+    fn page_keys_scroll_a_page_less_a_line() {
+        assert_eq!(
+            scroll_for_key(Axis::Vertical, "pagedown", 0., 1000., 300.),
+            Some(260.)
+        );
+        assert_eq!(
+            scroll_for_key(Axis::Vertical, "pageup", 100., 1000., 300.),
+            Some(0.)
+        );
+    }
+
+    #[test]
+    fn home_and_end_go_to_the_start_and_the_end() {
+        assert_eq!(
+            scroll_for_key(Axis::Vertical, "end", 0., 1000., 300.),
+            Some(1000.)
+        );
+        assert_eq!(
+            scroll_for_key(Axis::Vertical, "home", 500., 1000., 300.),
+            Some(0.)
+        );
+    }
+
+    #[test]
+    fn scrolling_stops_at_the_end() {
+        assert_eq!(
+            scroll_for_key(Axis::Vertical, "down", 990., 1000., 300.),
+            Some(1000.)
+        );
+    }
+
+    #[test]
+    fn an_area_that_does_not_overflow_stays_at_the_start() {
+        for key in ["up", "down", "pageup", "pagedown", "home", "end"] {
+            assert_eq!(
+                scroll_for_key(Axis::Vertical, key, 0., 0., 300.),
+                Some(0.),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn left_right_home_and_end_scroll_sideways() {
+        assert_eq!(
+            scroll_for_key(Axis::Horizontal, "right", 0., 500., 200.),
+            Some(40.)
+        );
+        assert_eq!(
+            scroll_for_key(Axis::Horizontal, "left", 0., 500., 200.),
+            Some(0.)
+        );
+        assert_eq!(
+            scroll_for_key(Axis::Horizontal, "end", 0., 500., 200.),
+            Some(500.)
+        );
+    }
+
+    #[test]
+    fn keys_that_do_not_scroll_an_axis_give_none() {
+        assert_eq!(scroll_for_key(Axis::Horizontal, "up", 0., 500., 200.), None);
+        assert_eq!(scroll_for_key(Axis::Vertical, "left", 0., 500., 200.), None);
+        assert_eq!(
+            scroll_for_key(Axis::Horizontal, "pagedown", 0., 500., 200.),
+            None
+        );
+        assert_eq!(scroll_for_key(Axis::Vertical, "a", 0., 500., 200.), None);
+        assert_eq!(scroll_for_key(Axis::Horizontal, "a", 0., 500., 200.), None);
+    }
+
+    #[test]
+    fn a_key_moves_the_offset_on_its_axis_and_keeps_the_other() {
+        let max = point(px(500.), px(1000.));
+        let page = size(px(200.), px(300.));
+        assert_eq!(
+            offset_for_key(
+                &[Axis::Vertical],
+                "down",
+                point(px(-20.), px(-100.)),
+                max,
+                page
+            ),
+            Some(point(px(-20.), px(-140.)))
+        );
+        assert_eq!(
+            offset_for_key(
+                &[Axis::Horizontal],
+                "right",
+                point(px(-10.), px(-5.)),
+                max,
+                page
+            ),
+            Some(point(px(-50.), px(-5.)))
+        );
+    }
+
+    #[test]
+    fn a_key_moves_the_first_axis_that_takes_it() {
+        let max = point(px(500.), px(1000.));
+        let page = size(px(200.), px(300.));
+        let offset = point(px(-100.), px(-100.));
+        let both = [Axis::Vertical, Axis::Horizontal];
+        assert_eq!(
+            offset_for_key(&both, "left", offset, max, page),
+            Some(point(px(-60.), px(-100.)))
+        );
+        assert_eq!(
+            offset_for_key(&both, "home", offset, max, page),
+            Some(point(px(-100.), px(0.)))
+        );
+        assert_eq!(
+            offset_for_key(&[Axis::Horizontal], "home", offset, max, page),
+            Some(point(px(0.), px(-100.)))
+        );
+        assert_eq!(
+            offset_for_key(&[Axis::Horizontal], "down", offset, max, page),
+            None
+        );
+        assert_eq!(offset_for_key(&[], "down", offset, max, page), None);
+    }
+
+    #[test]
+    fn a_box_scrolls_along_the_ways_it_overflows_up_and_down_first() {
+        assert_eq!(
+            scroll_axes((true, true)),
+            vec![Axis::Vertical, Axis::Horizontal]
+        );
+        assert_eq!(scroll_axes((true, false)), vec![Axis::Vertical]);
+        assert_eq!(scroll_axes((false, true)), vec![Axis::Horizontal]);
+        assert_eq!(scroll_axes((false, false)), Vec::<Axis>::new());
+    }
+}
