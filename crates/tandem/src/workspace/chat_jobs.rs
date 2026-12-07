@@ -8,7 +8,7 @@ use super::chat_transcript::Transcript;
 use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::*;
-use crate::appearance::{Palette, compact_button, palette, solid_section, ui_fonts};
+use crate::appearance::{Palette, RADIUS_SMALL, compact_button, palette, solid_section, ui_fonts};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::shimmer::ShimmerText;
@@ -286,7 +286,7 @@ impl ConversationView {
             .gap_2()
             .min_w_0()
             .cursor_pointer()
-            .rounded(px(4.))
+            .rounded(px(RADIUS_SMALL))
             .hover(|style| style.bg(p.hover()))
             .role(Role::Button)
             .aria_label(if open {
@@ -326,7 +326,7 @@ impl ConversationView {
             .items_center()
             .gap_2()
             .px_1()
-            .rounded(px(4.))
+            .rounded(px(RADIUS_SMALL))
             .cursor_pointer()
             .when(selected, |area| area.bg(p.selected))
             .when(!selected, |area| area.hover(|style| style.bg(p.hover())))

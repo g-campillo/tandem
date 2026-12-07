@@ -3,7 +3,8 @@ use crate::workspace::fonts::{Face, FaceStyle, Fonts};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::highlighter::ThemeStyle;
 use gpui_kit::component::{
-    Icon, Selectable, Sizable, StyledExt, TITLE_BAR_HEIGHT, Theme, ThemeMode, ThemeTokens,
+    Icon, Selectable, Sizable, StyledExt, TITLE_BAR_HEIGHT, Theme, ThemeMode, ThemeStyled,
+    ThemeTokens,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -312,6 +313,16 @@ pub fn glass_panel(cx: &App) -> Div {
         }])
 }
 
+/// The surface of a card anchored over other content (completion list and its details,
+/// rename box, signature help, hover card, code-part explanation, usage-ring card): the
+/// toolkit's popover fill, ring edge and shadow (`ThemeStyled::popover_style`), with
+/// corners of `radius` pixels.
+pub fn popup_surface<E: Styled>(element: E, radius: f32, cx: &App) -> E {
+    element.popover_style(cx).rounded(px(radius))
+}
+
+/// The corners of chips and of rows inside a card or popup.
+pub const RADIUS_SMALL: f32 = 4.;
 /// The corner radius of controls: buttons, inputs, tooltips and menu rows.
 pub const RADIUS_CONTROL: f32 = 8.;
 /// The corner radius of cards: chat cards, dialogs, the command center's list and menus.

@@ -4,7 +4,8 @@ use super::Workspace;
 use super::complete::{CompletionState, ROW_HEIGHT, VISIBLE_ROWS};
 use super::icons::completion_icon;
 use crate::appearance::{
-    RADIUS_CONTROL, card_line_height, palette, popup_code_size, row_height, ui_fonts,
+    RADIUS_CONTROL, RADIUS_SMALL, card_line_height, palette, popup_code_size, popup_surface,
+    row_height, ui_fonts,
 };
 use crate::scrolling::VerticalOnly as _;
 use crate::workspace::fonts::{Face, FaceStyle as _};
@@ -69,7 +70,7 @@ pub(super) fn completion_list(
                 .items_center()
                 .gap(px(6.))
                 .px(px(6.))
-                .rounded(px(4.))
+                .rounded(px(RADIUS_SMALL))
                 .text_color(text)
                 .when(selected, |row| row.bg(p.selected))
                 .child(
@@ -116,25 +117,24 @@ pub(super) fn completion_list(
                     }),
                 )
         });
-    let card = div()
-        .id(("completion-list", list.serial))
-        .occlude()
-        .w(px(LIST_WIDTH))
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .p(px(4.))
-        .rounded(px(RADIUS_CONTROL))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.surface)
-        .shadow_lg()
-        .face(&interface)
-        .children(rows)
-        .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
-            cx.stop_propagation();
-            view.scroll_completion(event.delta.pixel_delta(px(height)).y, px(height), cx);
-        }));
+    let card = popup_surface(
+        div()
+            .id(("completion-list", list.serial))
+            .occlude()
+            .w(px(LIST_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .p(px(4.)),
+        RADIUS_CONTROL,
+        cx,
+    )
+    .face(&interface)
+    .children(rows)
+    .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+        cx.stop_propagation();
+        view.scroll_completion(event.delta.pixel_delta(px(height)).y, px(height), cx);
+    }));
     let selected = list
         .ranked
         .get(list.selected)
@@ -211,27 +211,25 @@ fn details(
             .selectable(true)
     });
     Some(
-        div()
-            .id(id("details"))
-            .occlude()
-            .w(px(DETAILS_WIDTH))
-            .max_h(px(DETAILS_MAX_HEIGHT))
-            .vertical_only()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p(px(10.))
-            .rounded(px(RADIUS_CONTROL))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .shadow_lg()
-            .face(interface)
-            .line_height(px(card_line_height(interface.size)))
-            .text_color(p.foreground)
-            .children(detail)
-            .children(documentation)
-            .into_any_element(),
+        popup_surface(
+            div()
+                .id(id("details"))
+                .occlude()
+                .w(px(DETAILS_WIDTH))
+                .max_h(px(DETAILS_MAX_HEIGHT))
+                .vertical_only()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(10.)),
+            RADIUS_CONTROL,
+            cx,
+        )
+        .face(interface)
+        .line_height(px(card_line_height(interface.size)))
+        .children(detail)
+        .children(documentation)
+        .into_any_element(),
     )
 }
 

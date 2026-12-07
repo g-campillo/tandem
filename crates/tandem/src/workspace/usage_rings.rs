@@ -6,7 +6,8 @@
 //! nothing is drawn. Where the row is narrow, the rings show without captions.
 
 use crate::appearance::{
-    Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, interface_text, palette, role_size, ui_fonts,
+    Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, interface_text, palette, popup_surface,
+    role_size, ui_fonts,
 };
 use gpui_kit::component::ThemeMode;
 use gpui_kit::component::hover_card::HoverCard;
@@ -380,58 +381,50 @@ fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
         .lines
         .iter()
         .any(|line| matches!(line, CardLine::Part(_)));
-    interface_text(TextRole::Body, cx)
-        .font_features(tabular_figures(&face.features))
-        .id(SharedString::from(format!(
-            "usage-card-{}",
-            ring.kind.key()
-        )))
-        .v_flex()
-        .gap(px(4.))
-        .map(|card| {
-            if wide {
-                card.w(px(breakdown_width(face.size)))
-            } else {
-                card.min_w(px(CARD_MIN_WIDTH)).max_w(px(CARD_MAX_WIDTH))
-            }
-        })
-        .p(px(12.))
-        .line_height(px((face.size * 1.4).round()))
-        .whitespace_normal()
-        .rounded(px(RADIUS_CARD))
-        .border_1()
-        .border_color(p.glass_border)
-        .bg(p.surface)
-        .shadow(vec![BoxShadow {
-            color: p.glass_shadow,
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(16.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .text_color(p.foreground)
-        .child(
-            // A filler rather than `justify_between`, which toolkit rows have not always
-            // honoured.
-            div()
-                .h_flex()
-                .items_center()
-                .gap(px(12.))
-                .child(
+    popup_surface(
+        interface_text(TextRole::Body, cx)
+            .font_features(tabular_figures(&face.features))
+            .id(SharedString::from(format!(
+                "usage-card-{}",
+                ring.kind.key()
+            )))
+            .v_flex()
+            .gap(px(4.))
+            .map(|card| {
+                if wide {
+                    card.w(px(breakdown_width(face.size)))
+                } else {
+                    card.min_w(px(CARD_MIN_WIDTH)).max_w(px(CARD_MAX_WIDTH))
+                }
+            })
+            .p(px(12.))
+            .line_height(px((face.size * 1.4).round()))
+            .whitespace_normal(),
+        RADIUS_CARD,
+        cx,
+    )
+    .child(
+        // A filler rather than `justify_between`, which toolkit rows have not always
+        // honoured.
+        div()
+            .h_flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(ring.title.clone()),
+            )
+            .when_some(ring.aside.clone(), |header, aside| {
+                header.child(div().flex_1()).child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(ring.title.clone()),
+                        .flex_shrink_0()
+                        .text_color(p.secondary_foreground)
+                        .child(aside),
                 )
-                .when_some(ring.aside.clone(), |header, aside| {
-                    header.child(div().flex_1()).child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(p.secondary_foreground)
-                            .child(aside),
-                    )
-                }),
-        )
-        .children(lines)
+            }),
+    )
+    .children(lines)
 }
 
 /// `features` with tabular figures, so a countdown keeps its width as its digits change.

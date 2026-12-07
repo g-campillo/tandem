@@ -5,7 +5,8 @@
 //! with the card open, until the server says the cursor is in no call.
 use super::*;
 use crate::appearance::{
-    RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, ui_fonts,
+    RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, card_line_height, palette, popup_code_size,
+    popup_surface, ui_fonts,
 };
 use crate::scrolling::VerticalOnly as _;
 use crate::workspace::fonts::FaceStyle as _;
@@ -503,7 +504,7 @@ pub(super) fn signature_card(
             .items_center()
             .justify_center()
             .size(px(18.))
-            .rounded(px(4.))
+            .rounded(px(RADIUS_SMALL))
             .text_color(p.secondary_foreground)
             .hover(|arrow| arrow.bg(p.hover()).text_color(p.foreground))
             .child(Icon::new(icon).with_size(px(14.)))
@@ -585,29 +586,27 @@ pub(super) fn signature_card(
             .vertical_only()
             .children(parts)
     });
-    let card = div()
-        .id(("signature-card", serial))
-        .occlude()
-        .max_w(px(CARD_MAX_WIDTH))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p(px(10.))
-        .rounded(px(RADIUS_CARD))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.surface)
-        .shadow_lg()
-        .face(&interface)
-        .line_height(px(card_line_height(interface.size)))
-        .text_color(p.foreground)
-        .child(signature_row)
-        .children(documentation)
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            // A press on the card leaves the focus, and so the card, in the editor.
-            window.prevent_default();
-            cx.stop_propagation();
-        });
+    let card = popup_surface(
+        div()
+            .id(("signature-card", serial))
+            .occlude()
+            .max_w(px(CARD_MAX_WIDTH))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(10.)),
+        RADIUS_CARD,
+        cx,
+    )
+    .face(&interface)
+    .line_height(px(card_line_height(interface.size)))
+    .child(signature_row)
+    .children(documentation)
+    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+        // A press on the card leaves the focus, and so the card, in the editor.
+        window.prevent_default();
+        cx.stop_propagation();
+    });
     Some(
         deferred(
             anchored()

@@ -4,7 +4,7 @@ use super::chat_logic::hover_after;
 use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::*;
-use crate::appearance::{palette, panel_code, ui_fonts};
+use crate::appearance::{RADIUS_CONTROL, palette, panel_code, popup_surface, ui_fonts};
 use crate::scrolling::side_scroll;
 use gpui_kit::component::highlighter::{
     GrammarConfig, HighlightTheme, LanguageRegistry, SyntaxHighlighter,
@@ -353,7 +353,7 @@ impl ConversationView {
             .face(&face)
             .line_height(px(face.line_height()))
             .p_2()
-            .rounded(px(6.))
+            .rounded(px(RADIUS_CONTROL))
             .child(
                 div()
                     .flex_none()
@@ -438,28 +438,23 @@ impl ConversationView {
                     .anchor(Anchor::BottomLeft)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        div()
-                            .v_flex()
-                            .gap_1()
-                            .max_w(px(340.))
-                            .p_2()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.surface)
-                            .shadow_md()
-                            .face(chat)
-                            .line_height(relative(1.4))
-                            .text_color(p.foreground)
-                            .child(
-                                div()
-                                    .face(face)
-                                    .text_color(p.secondary_foreground)
-                                    .child(view::part_label(&part.part)),
-                            )
-                            .child(StyledText::new(explanation).with_highlights(
-                                code.into_iter().map(|range| (range, code_style)),
-                            )),
+                        popup_surface(
+                            div().v_flex().gap_1().max_w(px(340.)).p_2(),
+                            RADIUS_CONTROL,
+                            cx,
+                        )
+                        .face(chat)
+                        .line_height(relative(1.4))
+                        .child(
+                            div()
+                                .face(face)
+                                .text_color(p.secondary_foreground)
+                                .child(view::part_label(&part.part)),
+                        )
+                        .child(
+                            StyledText::new(explanation)
+                                .with_highlights(code.into_iter().map(|range| (range, code_style))),
+                        ),
                     ),
             )
             .with_priority(1)

@@ -10,7 +10,9 @@ use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::ide::{move_selection, scrolled_top, visible_top};
 use super::*;
-use crate::appearance::{Palette, RADIUS_CONTROL, palette, row_height, ui_fonts};
+use crate::appearance::{
+    Palette, RADIUS_CONTROL, RADIUS_SMALL, palette, popup_surface, row_height, ui_fonts,
+};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
@@ -441,25 +443,24 @@ impl ConversationView {
                 .map(|index| list_row(rows, index, index == list.selected, height, &p, cx))
                 .collect(),
         };
-        let card = div()
-            .id("composer-list")
-            .occlude()
-            .w(px(LIST_WIDTH))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .p(px(4.))
-            .rounded(px(RADIUS_CONTROL))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .shadow_lg()
-            .face(&interface)
-            .children(rows)
-            .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
-                cx.stop_propagation();
-                view.scroll_list(event.delta.pixel_delta(px(height)).y, px(height), cx);
-            }));
+        let card = popup_surface(
+            div()
+                .id("composer-list")
+                .occlude()
+                .w(px(LIST_WIDTH))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .p(px(4.)),
+            RADIUS_CONTROL,
+            cx,
+        )
+        .face(&interface)
+        .children(rows)
+        .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+            cx.stop_propagation();
+            view.scroll_list(event.delta.pixel_delta(px(height)).y, px(height), cx);
+        }));
         Some(
             deferred(
                 anchored()
@@ -513,7 +514,7 @@ fn list_row(
         .items_center()
         .gap(px(6.))
         .px(px(6.))
-        .rounded(px(4.))
+        .rounded(px(RADIUS_SMALL))
         .text_color(text)
         .when(selected, |row| row.bg(p.selected))
         .on_mouse_down(

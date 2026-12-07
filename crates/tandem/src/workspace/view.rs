@@ -5,7 +5,7 @@ use super::fonts::FaceStyle;
 use super::pane_logic::{pane_geometry, row_width, terminal_columns};
 use super::*;
 use crate::appearance::{
-    PANEL_CORNER_INSET, PANEL_INSET, RADIUS_PANEL_INNER, TextRole, compact_button,
+    PANEL_CORNER_INSET, PANEL_INSET, RADIUS_CONTROL, RADIUS_PANEL_INNER, TextRole, compact_button,
     compact_button_in, glass_panel, interface_text, navigation_button, palette, path_button,
     path_button_in, row_height, tree_button,
 };
@@ -314,7 +314,7 @@ impl Workspace {
                     .h(px(row_height(26., size)))
                     .px_1()
                     .gap_1()
-                    .rounded(px(6.))
+                    .rounded(px(RADIUS_CONTROL))
                     .when(active, |tab| tab.bg(p.selected))
                     .when(!active, |tab| tab.hover(|style| style.bg(p.hover())))
                     .child(button)

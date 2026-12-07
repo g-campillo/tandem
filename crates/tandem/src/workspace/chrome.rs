@@ -5,7 +5,7 @@ use super::commands::shortcut;
 use super::fonts::FaceStyle as _;
 use super::pane_logic::ACTIVITY_BAR;
 use super::*;
-use crate::appearance::{command_center_size, palette, row_height};
+use crate::appearance::{RADIUS_CONTROL, RADIUS_SMALL, command_center_size, palette, row_height};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
@@ -49,7 +49,7 @@ impl Workspace {
             .w(px(420.))
             .min_w_0()
             .px_2()
-            .rounded(px(8.))
+            .rounded(px(RADIUS_CONTROL))
             .border_1()
             .border_color(p.border)
             .bg(p.surface.alpha(0.6))
@@ -251,7 +251,7 @@ impl Workspace {
                 .xsmall()
                 .h(px(row_height(20., face.size)))
                 .px_1()
-                .rounded(px(4.))
+                .rounded(px(RADIUS_SMALL))
                 .accessibility_label(problems_label(counts))
                 .tooltip(tooltip("Problems", shortcut("Show Problems")))
                 .child(

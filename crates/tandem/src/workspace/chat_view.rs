@@ -19,7 +19,7 @@ use super::panels::code_note;
 use super::tool_icons::tool_icon;
 use super::*;
 use crate::appearance::{
-    Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, compact_button, interface_text,
+    Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, TextRole, compact_button, interface_text,
     navigation_button, palette, panel_error, path_button, role_size, row_height, solid_section,
     truncating_button, ui_fonts,
 };
@@ -1230,7 +1230,7 @@ impl ConversationView {
                 div()
                     .flex_none()
                     .px_1()
-                    .rounded(px(4.))
+                    .rounded(px(RADIUS_SMALL))
                     .border_1()
                     .border_color(colour)
                     .bg(surface)
@@ -1560,7 +1560,7 @@ impl ConversationView {
                                 .max_w_full()
                                 .truncate()
                                 .px_1()
-                                .rounded(px(4.))
+                                .rounded(px(RADIUS_SMALL))
                                 .bg(p.content)
                                 .face(code)
                                 .child(item.part.clone()),

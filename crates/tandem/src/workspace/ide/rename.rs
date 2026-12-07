@@ -2,7 +2,7 @@
 //! asks the language server to rename the symbol everywhere and applies its edits to the
 //! buffers, which stay unsaved; Escape, or leaving the box, cancels.
 use super::*;
-use crate::appearance::{RADIUS_CONTROL, palette, row_height, ui_fonts};
+use crate::appearance::{RADIUS_CONTROL, palette, popup_surface, row_height, ui_fonts};
 use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -364,29 +364,27 @@ pub(super) fn rename_box(
         .h(px(row_height(24., face.size)))
         .line_height(px(face.line_height()))
         .aria_label(format!("New name for {}", rename.old));
-    let card = div()
-        .occlude()
-        .w(px(BOX_WIDTH))
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .p(px(4.))
-        .rounded(px(RADIUS_CONTROL))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.surface)
-        .shadow_lg()
-        .face(&interface)
-        .text_color(p.foreground)
-        .child(input)
-        .child(
-            div()
-                .px(px(4.))
-                .pb(px(2.))
-                .face_sized(&interface, interface.size - 2.)
-                .text_color(p.secondary_foreground)
-                .child("Enter to rename · Escape to cancel"),
-        );
+    let card = popup_surface(
+        div()
+            .occlude()
+            .w(px(BOX_WIDTH))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(4.)),
+        RADIUS_CONTROL,
+        cx,
+    )
+    .face(&interface)
+    .child(input)
+    .child(
+        div()
+            .px(px(4.))
+            .pb(px(2.))
+            .face_sized(&interface, interface.size - 2.)
+            .text_color(p.secondary_foreground)
+            .child("Enter to rename · Escape to cancel"),
+    );
     let placed = anchored()
         .anchor(Anchor::TopLeft)
         .offset(point(px(0.), px(GAP)))

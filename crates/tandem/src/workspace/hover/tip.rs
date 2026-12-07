@@ -6,7 +6,8 @@
 use super::content::{HoverContent, ProblemContent, Tone};
 use super::hit;
 use crate::appearance::{
-    RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, ui_fonts,
+    RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, popup_surface,
+    ui_fonts,
 };
 use crate::scrolling::VerticalOnly as _;
 use crate::workspace::fonts::FaceStyle as _;
@@ -384,18 +385,9 @@ impl Render for HoverTip {
         };
         let tip = cx.entity().downgrade();
         let last_card = shown.card.clone();
-        let card = div()
-            .relative()
-            .occlude()
-            .max_w(max_width)
-            .rounded(px(RADIUS_CARD))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .shadow_lg()
+        let card = popup_surface(div().relative().occlude().max_w(max_width), RADIUS_CARD, cx)
             .face(&interface)
             .line_height(px(card_line_height(interface.size)))
-            .text_color(p.foreground)
             .child(
                 div()
                     .flex()

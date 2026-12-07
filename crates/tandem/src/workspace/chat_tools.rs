@@ -13,7 +13,7 @@ use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::tool_icons::{ToolIcon, call_icon};
 use super::*;
-use crate::appearance::{Palette, RADIUS_CONTROL, palette, ui_fonts};
+use crate::appearance::{Palette, RADIUS_CONTROL, RADIUS_SMALL, palette, ui_fonts};
 use crate::scrolling::{ScrollBlock, scroll_block};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Size as ControlSize;
@@ -567,7 +567,7 @@ impl ConversationView {
             Some(open) => row
                 .id(("chat-tool-summary", item_id as usize))
                 .cursor_pointer()
-                .rounded(px(4.))
+                .rounded(px(RADIUS_SMALL))
                 .hover(|style| style.bg(p.hover()))
                 .role(Role::Button)
                 .aria_label(if open { "Hide details" } else { "Show details" })
