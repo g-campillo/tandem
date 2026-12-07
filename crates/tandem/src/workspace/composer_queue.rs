@@ -1,10 +1,12 @@
 //! The queue above the message box: the messages sent while Claude works, each with its
-//! chips and a button that takes it out. A click on one puts it back in the message box.
+//! chips and a button beside it that takes it out. A click, Enter or Space on one puts it
+//! back in the message box.
 use super::composer_attach::attachment_chip;
 use super::composer_logic::{add_attachments, merge_draft};
 use super::conversation::{ConversationRequest, ConversationView};
 use super::*;
 use crate::appearance::{RADIUS_CONTROL, TextRole, interface_text, palette};
+use crate::pressable::pressable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _};
 use tandem_claude::ChatState;
@@ -62,29 +64,39 @@ impl ConversationView {
                     .ghost()
                     .xsmall()
                     .accessibility_label("Remove from the queue")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        // The row under the button puts the message back in the box.
-                        cx.stop_propagation();
-                        this.send(Command::UnqueueMessage(id));
-                    }));
+                    .on_click(
+                        cx.listener(move |this, _, _, _| this.send(Command::UnqueueMessage(id))),
+                    );
+                let weak = cx.entity().downgrade();
+                let message = pressable(
+                    div()
+                        .id(("chat-queued", id as usize))
+                        .flex_1()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(view::queued_preview(&queued.message)),
+                        )
+                        .children(chips),
+                    format!("chat-queued-{id}"),
+                    "Edit the queued message",
+                    move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.edit_queued(id, window, cx));
+                    },
+                );
+                // The Remove button sits beside the message, never inside it.
                 div()
-                    .id(("chat-queued", id as usize))
                     .h_flex()
                     .items_center()
                     .gap_1()
                     .min_w_0()
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.edit_queued(id, window, cx)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(view::queued_preview(&queued.message)),
-                    )
-                    .children(chips)
-                    .child(div().flex_none().ml_auto().child(remove))
+                    .child(message)
+                    .child(div().flex_none().child(remove))
                     .into_any_element()
             })
             .collect();

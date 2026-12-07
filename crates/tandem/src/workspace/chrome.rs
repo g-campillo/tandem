@@ -9,8 +9,7 @@ use crate::appearance::{
     RADIUS_CONTROL, RADIUS_SMALL, command_center_size, palette, row_height, selected_text,
 };
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_core::layout::{Pane, PaneSide};
@@ -37,43 +36,47 @@ impl Workspace {
             tooltip("Search Files", shortcut("Quick Open")),
             tooltip("Commands", shortcut("Command Palette…"))
         );
-        let center = div()
-            .id("command-center")
-            .role(Role::Button)
-            .aria_label(format!(
-                "Search files in {name}. Type a greater-than sign for commands."
-            ))
-            .h_flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
+        // The toolkit paints a custom button's fill at rest at a fifth of its colour, and its
+        // border on hover and press in that colour. So the colour is the border's, and the
+        // fill at rest is the button's own.
+        let center = Button::new("command-center")
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(p.border)
+                    .hover(p.surface)
+                    .active(p.hover())
+                    .foreground(p.secondary_foreground),
+            )
             .h(px(height))
             .w(px(420.))
+            // In a narrow window it narrows, so the title bar's sides keep their room.
+            .flex_shrink_1()
             .min_w_0()
             .px_2()
             .rounded(px(RADIUS_CONTROL))
             .border_1()
             .border_color(p.border)
             .bg(p.surface.alpha(0.6))
-            .face_sized(&face, text)
-            // The line fills the box inside the border, so the text sits in its middle.
-            .line_height(px(height - 2.))
-            .text_color(p.secondary_foreground)
-            .cursor_pointer()
-            .hover(|style| style.bg(p.surface))
-            // A press here must not start a window drag.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.open_center("", window, cx)))
-            .tooltip({
-                let face = face.clone();
-                move |window, cx| {
-                    Tooltip::new(hint.clone())
-                        .face_family(&face)
-                        .build(window, cx)
-                }
-            })
             .child(Icon::new(IconName::Search).xsmall())
-            .child(div().min_w_0().truncate().child(name));
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .face_sized(&face, text)
+                    .child(name.clone()),
+            )
+            .accessibility_label(format!(
+                "Search files in {name}. Type a greater-than sign for commands."
+            ))
+            .tooltip(hint)
+            .on_click(cx.listener(|this, _, window, cx| this.open_center("", window, cx)));
+        // A press here must not start a window drag.
+        let center = div()
+            .id("command-center-slot")
+            .flex()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(center);
         let (files_icon, chat_icon) = match self.panes.layout.side(Pane::Files) {
             PaneSide::Left => (IconName::PanelLeft, IconName::PanelRight),
             PaneSide::Right => (IconName::PanelRight, IconName::PanelLeft),

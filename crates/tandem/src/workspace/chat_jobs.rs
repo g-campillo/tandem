@@ -8,7 +8,9 @@ use super::chat_transcript::Transcript;
 use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::*;
-use crate::appearance::{Palette, RADIUS_SMALL, compact_button, palette, solid_section, ui_fonts};
+use crate::appearance::{
+    Palette, compact_button, navigation_button, palette, solid_section, ui_fonts,
+};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::shimmer::ShimmerText;
@@ -148,9 +150,9 @@ impl ConversationView {
         lines.extend(agents.iter().map(|agent| self.job_row(agent, p, cx)));
         lines.extend(more_row(more_agents, p));
         if !shells.is_empty() {
-            lines.push(self.shells_row(shells.len(), p, cx));
+            lines.push(self.shells_row(shells.len(), cx));
             if self.jobs.shells_open {
-                lines.extend(shells.iter().map(|shell| self.shell_row(shell, p, cx)));
+                lines.extend(shells.iter().map(|shell| self.shell_row(shell, cx)));
                 lines.extend(
                     self.jobs
                         .shell
@@ -276,27 +278,17 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// "1 shell" or "<n> shells"; a click opens or closes the list of the shells.
-    fn shells_row(&self, count: usize, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// "1 shell" or "<n> shells", a button that opens or closes the list of the shells.
+    fn shells_row(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let open = self.jobs.shells_open;
-        div()
-            .id("chat-jobs-shells")
-            .h_flex()
-            .items_center()
-            .gap_2()
-            .min_w_0()
-            .cursor_pointer()
-            .rounded(px(RADIUS_SMALL))
-            .hover(|style| style.bg(p.hover()))
-            .role(Role::Button)
-            .aria_label(if open {
-                "Hide the shells"
-            } else {
-                "Show the shells"
-            })
-            .text_color(p.secondary_foreground)
-            .child(Icon::new(Lucide::SquareTerminal).xsmall())
-            .child(view::shells_label(count))
+        let (_, small, _) = self.chat_sizes(cx);
+        Button::new("chat-jobs-shells")
+            .ghost()
+            .xsmall()
+            // As wide as its content, at the panel's left.
+            .self_start()
+            .icon(Lucide::SquareTerminal)
+            .child(div().text_size(small).child(view::shells_label(count)))
             .child(
                 Icon::new(if open {
                     Lucide::ChevronDown
@@ -305,6 +297,12 @@ impl ConversationView {
                 })
                 .xsmall(),
             )
+            .accessibility_label(if open {
+                "Hide the shells"
+            } else {
+                "Show the shells"
+            })
+            .toggled(open)
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(state) = this.state() {
                     this.toggle_shells(&state, cx);
@@ -313,35 +311,38 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// A shell in the open list: its command and how long it has run, which a click
-    /// selects, beside its Stop button.
-    fn shell_row(&self, shell: &ShellLine, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// A shell in the open list: a button with its command and how long it has run, which
+    /// selects it, beside its Stop button.
+    fn shell_row(&self, shell: &ShellLine, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.jobs.shell.as_deref() == Some(shell.id.as_str());
         let job = shell.id.clone();
-        let select = div()
-            .id(SharedString::from(format!("chat-job-shell:{}", shell.id)))
-            .flex_1()
-            .min_w_0()
-            .h_flex()
-            .items_center()
-            .gap_2()
-            .px_1()
-            .rounded(px(RADIUS_SMALL))
-            .cursor_pointer()
-            .when(selected, |area| area.bg(p.selected))
-            .when(!selected, |area| area.hover(|style| style.bg(p.hover())))
-            .child(
-                cut(shell.command.clone())
-                    .flex_1()
-                    .face_family(&ui_fonts(cx).chat_code),
-            )
-            .children(
-                shell
-                    .elapsed
-                    .clone()
-                    .map(|elapsed| fixed(elapsed).text_color(p.secondary_foreground)),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.select_shell(job.clone(), cx)));
+        let (_, small, _) = self.chat_sizes(cx);
+        let label = match &shell.elapsed {
+            Some(elapsed) => format!("{}, running for {elapsed}", shell.command),
+            None => shell.command.clone(),
+        };
+        let select = navigation_button(
+            Button::new(SharedString::from(format!("chat-job-shell:{}", shell.id))),
+            selected,
+            cx,
+        )
+        .xsmall()
+        .flex_1()
+        .min_w_0()
+        .accessibility_label(label)
+        .child(
+            cut(shell.command.clone())
+                .flex_1()
+                .text_size(small)
+                .face_family(&ui_fonts(cx).chat_code),
+        )
+        .children(
+            shell
+                .elapsed
+                .clone()
+                .map(|elapsed| fixed(elapsed).text_size(small)),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.select_shell(job.clone(), cx)));
         div()
             .h_flex()
             .items_center()

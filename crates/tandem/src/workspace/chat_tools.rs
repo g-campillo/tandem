@@ -14,6 +14,7 @@ use super::fonts::FaceStyle as _;
 use super::tool_icons::{ToolIcon, call_icon};
 use super::*;
 use crate::appearance::{Palette, RADIUS_CONTROL, RADIUS_SMALL, palette, ui_fonts};
+use crate::pressable::pressable;
 use crate::scrolling::{ScrollBlock, scroll_block};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Size as ControlSize;
@@ -437,9 +438,10 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// The line at the top of a tool call. With `disclosure` (whether it is open) a click
-    /// on it opens or folds the call's hits or subagent calls; `nested` subagent calls are
-    /// counted after it, and `repeats` same calls in a row show as `× N`.
+    /// The line at the top of a tool call. With `disclosure` (whether it is open) a click,
+    /// Enter or Space on its icon and text opens or folds the call's hits or subagent calls;
+    /// `nested` subagent calls are counted after it, and `repeats` same calls in a row show
+    /// as `× N`.
     fn tool_summary(
         &self,
         tool: &PreparedTool,
@@ -545,14 +547,42 @@ impl ConversationView {
                     .text_color(p.secondary_foreground),
                 )
             });
-        let row = div()
+        let summary = div()
+            .id(("chat-tool-summary", item_id as usize))
+            .flex_1()
             .flex()
             .flex_row()
             .items_start()
             .gap_1()
             .min_w_0()
             .child(icon)
-            .child(line.flex_1())
+            .child(line.flex_1());
+        let summary = match disclosure {
+            Some(open) => {
+                let view = cx.entity().downgrade();
+                pressable(
+                    summary
+                        .rounded(px(RADIUS_SMALL))
+                        .hover(|style| style.bg(p.hover()))
+                        .aria_expanded(open),
+                    format!("chat-tool-summary-{item_id}"),
+                    if open { "Hide details" } else { "Show details" },
+                    move |_, cx| {
+                        let _ = view.update(cx, |this, cx| this.toggle_tool(item_id, cx));
+                    },
+                )
+                .into_any_element()
+            }
+            None => summary.into_any_element(),
+        };
+        // The copy button sits beside the part that opens the details, never inside it.
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap_1()
+            .min_w_0()
+            .child(summary)
             .when_some(tool.copy.clone(), |d, text| {
                 d.child(self.copy_button(
                     ("chat-tool-copy", item_id as usize),
@@ -562,19 +592,8 @@ impl ConversationView {
                     CopiedSide::Left,
                     cx,
                 ))
-            });
-        match disclosure {
-            Some(open) => row
-                .id(("chat-tool-summary", item_id as usize))
-                .cursor_pointer()
-                .rounded(px(RADIUS_SMALL))
-                .hover(|style| style.bg(p.hover()))
-                .role(Role::Button)
-                .aria_label(if open { "Hide details" } else { "Show details" })
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(item_id, cx)))
-                .into_any_element(),
-            None => row.into_any_element(),
-        }
+            })
+            .into_any_element()
     }
 
     /// A box of code lines in the chat code font. In a diff, removed lines are tinted red
@@ -692,10 +711,11 @@ impl ConversationView {
                 })
                 .children(tool.output.iter().cloned())
         });
-        // A failed command's output is tinted red. The tint is the box's, so the strips
-        // kept for the scroll bars beside and under the output share it; the command
-        // keeps the content colour.
-        let tinted = failed && output.is_some();
+        // A failed command is tinted red, with or without output. The tint is the box's, so
+        // the strips kept for the scroll bars beside and under the output share it. Above
+        // the red output the command keeps the content colour; alone, it shows on the tint.
+        let tinted = failed;
+        let command_on_content = tinted && output.is_some();
         self.card_frame(("chat-tool-command", item_id as usize), p, cx)
             .when(failed, |d| d.border_color(p.error.alpha(0.4)))
             .when(tinted, |d| d.bg(p.error_surface))
@@ -709,7 +729,7 @@ impl ConversationView {
                             .v_flex()
                             .min_w_full()
                             .py(px(BLOCK_PAD_Y))
-                            .when(tinted, |d| d.bg(p.content))
+                            .when(command_on_content, |d| d.bg(p.content))
                             .children(commands),
                     )
                     .children(output),
