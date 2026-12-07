@@ -227,9 +227,9 @@ const BLINK: Duration = Duration::from_millis(500);
 
 /// Whether the cursor is drawn `elapsed` after its blink last restarted (on focus, a key
 /// press or new output). Without focus it is always drawn; with focus it is on for the
-/// first 500 ms, off for the next 500 ms, and so on.
-fn cursor_on(focused: bool, elapsed: Duration) -> bool {
-    !focused || (elapsed.as_nanos() / BLINK.as_nanos()).is_multiple_of(2)
+/// first 500 ms, off for the next 500 ms, and so on. Under Reduce motion it never blinks.
+fn cursor_on(focused: bool, reduce_motion: bool, elapsed: Duration) -> bool {
+    !focused || reduce_motion || (elapsed.as_nanos() / BLINK.as_nanos()).is_multiple_of(2)
 }
 
 /// How long after `elapsed` a blinking cursor next turns on or off: more than zero and
@@ -913,9 +913,16 @@ impl TerminalView {
     }
 
     /// Shows the cursor at once and blinks it from now on, while the terminal is focused.
-    /// Without focus it does nothing: the cursor is a steady hollow block then.
+    /// Without focus it does nothing: the cursor is a steady hollow block then. Under
+    /// Reduce motion it stops the blink, and the cursor stays on.
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         if !self.focused {
+            return;
+        }
+        // A steady cursor needs no timer.
+        if cx.reduce_motion() {
+            self.blink = None;
+            cx.notify();
             return;
         }
         let origin = Instant::now();
@@ -961,7 +968,11 @@ impl TerminalView {
     fn cursor_overlay(&self, cell_width: f32, line_height: f32, cx: &App) -> Option<Div> {
         let cursor = self.cursor.as_ref()?;
         let look = cursor_look(cursor.shape, self.focused)?;
-        if !cursor_on(self.focused, self.blink_origin.elapsed()) {
+        if !cursor_on(
+            self.focused,
+            cx.reduce_motion(),
+            self.blink_origin.elapsed(),
+        ) {
             return None;
         }
         let rect = cursor_rect(look, cursor, cell_width, line_height);

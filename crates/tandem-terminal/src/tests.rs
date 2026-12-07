@@ -454,16 +454,26 @@ fn a_focused_cursor_is_on_for_500_ms_then_off_for_500_ms() {
         (1500, false),
         (60_250, true),
     ] {
-        assert_eq!(cursor_on(true, ms(elapsed)), on, "{elapsed} ms");
+        assert_eq!(cursor_on(true, false, ms(elapsed)), on, "{elapsed} ms");
     }
-    assert!(cursor_on(true, ms(500) - Duration::from_nanos(1)));
+    assert!(cursor_on(true, false, ms(500) - Duration::from_nanos(1)));
 }
 
 #[test]
 fn an_unfocused_cursor_never_blinks() {
     for elapsed in [0, 499, 500, 999, 1500, 60_750] {
         assert!(
-            cursor_on(false, Duration::from_millis(elapsed)),
+            cursor_on(false, false, Duration::from_millis(elapsed)),
+            "{elapsed} ms"
+        );
+    }
+}
+
+#[test]
+fn a_cursor_is_steady_under_reduce_motion() {
+    for elapsed in [0, 499, 500, 999, 1500, 60_750] {
+        assert!(
+            cursor_on(true, true, Duration::from_millis(elapsed)),
             "{elapsed} ms"
         );
     }
@@ -486,8 +496,8 @@ fn the_next_blink_is_at_the_next_half_second_boundary() {
         let wait = next_blink(now);
         assert!(wait > Duration::ZERO && wait <= BLINK, "{elapsed} ms");
         assert_ne!(
-            cursor_on(true, now),
-            cursor_on(true, now + wait),
+            cursor_on(true, false, now),
+            cursor_on(true, false, now + wait),
             "{elapsed} ms"
         );
     }

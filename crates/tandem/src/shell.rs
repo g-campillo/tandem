@@ -167,6 +167,9 @@ impl Shell {
                 if window.is_window_active() {
                     routing::set_last_active(window.window_handle(), cx);
                     this.retarget_settings(window, cx);
+                    // macOS posts no notification when Reduce motion changes, so read it
+                    // again whenever a Tandem window comes to the front.
+                    gpui_kit::base::apply_system_reduce_motion(cx);
                     refresh_display(cx);
                 }
             }),
