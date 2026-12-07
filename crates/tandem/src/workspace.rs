@@ -546,6 +546,22 @@ impl Workspace {
         self.active.is_some()
     }
 
+    /// Fills in what the menu bar needs from this Workspace (`commands::MenuState`).
+    pub(crate) fn fill_menu_state(&self, state: &mut commands::MenuState) {
+        use commands::Check;
+        state.has_tab = self.has_tab();
+        let on = [
+            (self.chat.visible, Check::Chat),
+            (self.commands.explorer_visible, Check::Explorer),
+            (self.bottom.is_some(), Check::Panel),
+            (self.bottom == Some(BottomTab::Terminal), Check::Terminal),
+            (self.editor_prefs().word_wrap, Check::WordWrap),
+        ];
+        state
+            .on
+            .extend(on.into_iter().filter(|(on, _)| *on).map(|(_, check)| check));
+    }
+
     /// Opens the project at `path`, once, when the Workspace is created: the Shell shows
     /// another project in a Workspace of its own.
     fn open_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {

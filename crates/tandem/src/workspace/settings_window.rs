@@ -24,6 +24,8 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 pub(super) struct SettingsWindow {
     workspace: WeakEntity<Workspace>,
     _workspace_changed: Subscription,
+    /// Shows the menus for Settings when it comes to the front.
+    _activation: Subscription,
 }
 
 /// The view of the Settings window, recorded when the window opens. The window's own root
@@ -91,7 +93,7 @@ fn open(workspace: Entity<Workspace>, cx: &mut App) -> Result<()> {
     };
     let (handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
         let handle = window.window_handle();
-        cx.new(|cx| SettingsWindow::new(workspace, handle, cx))
+        cx.new(|cx| SettingsWindow::new(workspace, handle, window, cx))
     })?;
     routing::set_settings_window(Some(handle), cx);
     cx.set_global(SettingsView(view.downgrade()));
@@ -99,7 +101,12 @@ fn open(workspace: Entity<Workspace>, cx: &mut App) -> Result<()> {
 }
 
 impl SettingsWindow {
-    fn new(workspace: Entity<Workspace>, handle: AnyWindowHandle, cx: &mut Context<Self>) -> Self {
+    fn new(
+        workspace: Entity<Workspace>,
+        handle: AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.on_release(move |this, cx| {
             if routing::settings_window(cx) == Some(handle) {
                 routing::set_settings_window(None, cx);
@@ -111,6 +118,11 @@ impl SettingsWindow {
         Self {
             workspace: workspace.downgrade(),
             _workspace_changed: cx.observe(&workspace, |_, _, cx| cx.notify()),
+            _activation: cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    commands::sync_settings_menus(cx);
+                }
+            }),
         }
     }
 

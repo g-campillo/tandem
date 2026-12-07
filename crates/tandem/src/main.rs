@@ -155,7 +155,8 @@ fn main() -> Result<()> {
             cx.bind_keys(commands::key_bindings());
             // Tab and ⇧Tab go to the shell while the terminal has focus.
             cx.bind_keys(tandem_terminal::key_bindings());
-            cx.set_menus(commands::menus());
+            // The first window's first draw replaces it with the menus of that window.
+            cx.set_menus(commands::menus(&commands::MenuState::default()));
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     shut_down_and_quit(cx);

@@ -1,6 +1,6 @@
 //! What Tandem asks macOS for that GPUI has no call for: the strength of the blur behind the
 //! window, the display settings Tandem follows (Reduce transparency and Increase contrast),
-//! and Window → Bring All to Front. Every foreign call of this crate is in this file and in
+//! Window → Bring All to Front, and menu items that stay dimmed. Every foreign call of this crate is in this file and in
 //! `native_web.rs`, which shows question previews in a WebKit view; the functions are safe to
 //! call from the main thread, which is where GPUI runs views.
 //!
@@ -12,9 +12,9 @@
 //! `CGSSetWindowBackgroundBlurRadius`, as iTerm2, kitty and Alacritty do. The symbol is
 //! looked up when it is needed, so a system without it is reported, not a crash.
 //!
-//! The display settings come from `NSWorkspace`, and Bring All to Front from
-//! `NSApplication`; both classes are looked up by name, so a system without them reports
-//! both settings off and brings nothing to the front.
+//! The display settings come from `NSWorkspace`, and Bring All to Front and the menu bar
+//! from `NSApplication`; both classes are looked up by name, so a system without them reports
+//! both settings off, brings nothing to the front and leaves every menu item enabled.
 use gpui_kit::Window;
 
 /// The macOS display settings Tandem follows (System Settings → Accessibility → Display).
@@ -41,6 +41,13 @@ pub fn set_blur_radius(window: &Window, radius: i32) -> bool {
 /// Bring All to Front).
 pub fn bring_all_to_front() {
     imp::bring_all_to_front()
+}
+
+/// Makes the menu bar show each item's own enabled state: AppKit otherwise asks GPUI, which
+/// enables every item. Call it after each `set_menus`, which builds new menus. Returns
+/// `false` when there is no menu bar to change.
+pub fn stop_menu_autoenable() -> bool {
+    imp::stop_menu_autoenable()
 }
 
 /// GPUI's view in a window: the NSView GPUI draws into. `native_web` puts the preview's
@@ -92,6 +99,56 @@ mod imp {
                 return;
             }
             let _: () = msg_send![app, arrangeInFront: std::ptr::null_mut::<AnyObject>()];
+        }
+    }
+
+    pub fn stop_menu_autoenable() -> bool {
+        // `objc2-app-kit` is built without its `NSApplication` feature, so the class is
+        // found by name.
+        let Some(class) = AnyClass::get(c"NSApplication") else {
+            return false;
+        };
+        // SAFETY: this runs on the main thread. `+[NSApplication sharedApplication]` takes no
+        // arguments and returns the shared instance; `mainMenu` and `servicesMenu` take none
+        // and return an NSMenu or nil.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class, sharedApplication];
+            if app.is_null() {
+                return false;
+            }
+            let menu: *mut AnyObject = msg_send![app, mainMenu];
+            if menu.is_null() {
+                return false;
+            }
+            let services: *mut AnyObject = msg_send![app, servicesMenu];
+            stop_autoenable(menu, services);
+        }
+        true
+    }
+
+    /// Turns off `menu`'s auto-enabling, and that of each of its submenus, except the
+    /// Services menu `services`, whose items AppKit enables for the current selection.
+    ///
+    /// # Safety
+    /// `menu` is a live NSMenu and this runs on the main thread.
+    unsafe fn stop_autoenable(menu: *mut AnyObject, services: *mut AnyObject) {
+        // SAFETY: `menu` is a live NSMenu (the caller's promise). `setAutoenablesItems:`
+        // takes a BOOL and returns nothing, `numberOfItems` returns an NSInteger, `itemAtIndex:`
+        // takes an index below it and returns an NSMenuItem, and `submenu` returns an NSMenu or
+        // nil, which the recursion gets only when it is not nil.
+        unsafe {
+            let _: () = msg_send![menu, setAutoenablesItems: false];
+            let count: isize = msg_send![menu, numberOfItems];
+            for index in 0..count {
+                let item: *mut AnyObject = msg_send![menu, itemAtIndex: index];
+                if item.is_null() {
+                    continue;
+                }
+                let submenu: *mut AnyObject = msg_send![item, submenu];
+                if !submenu.is_null() && submenu != services {
+                    stop_autoenable(submenu, services);
+                }
+            }
         }
     }
 
@@ -166,6 +223,10 @@ mod imp {
     use gpui_kit::Window;
 
     pub fn bring_all_to_front() {}
+
+    pub fn stop_menu_autoenable() -> bool {
+        false
+    }
 
     pub fn display_accessibility() -> DisplayAccessibility {
         DisplayAccessibility::default()

@@ -6,7 +6,9 @@
 use crate::appearance::ui_fonts;
 use crate::conversations::conversations;
 use crate::routing;
-use crate::workspace::commands::{CloseAction, ToggleBottomPanel, close_action, shortcut};
+use crate::workspace::commands::{
+    self, Check, CloseAction, MenuState, ToggleBottomPanel, close_action, shortcut,
+};
 use crate::workspace::fonts::{FaceStyle as _, Fonts};
 use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
@@ -172,6 +174,8 @@ impl Shell {
                     // again whenever a Tandem window comes to the front.
                     gpui_kit::base::apply_system_reduce_motion(cx);
                     refresh_display(cx);
+                    // The window in front draws, and so shows its menus.
+                    cx.notify();
                 }
             }),
         ];
@@ -662,6 +666,36 @@ impl Shell {
         }
     }
 
+    /// What the menu bar shows while this window is in front (`commands::sync_menus`).
+    /// `workspace` is the Workspace the Code view draws.
+    fn menu_state(
+        &self,
+        workspace: Option<&Entity<Workspace>>,
+        window: &Window,
+        cx: &App,
+    ) -> MenuState {
+        let mut state = MenuState {
+            view: Some(self.view),
+            ..Default::default()
+        };
+        match self.view {
+            ViewKind::Code => {
+                if let Some(workspace) = workspace {
+                    workspace.read(cx).fill_menu_state(&mut state);
+                }
+            }
+            // The Agents view's terminal pane is its panel.
+            ViewKind::Agents if self.terminal_open => {
+                state.on.extend([Check::Terminal, Check::Panel]);
+            }
+            ViewKind::Agents => {}
+        }
+        if window.is_fullscreen() {
+            state.on.push(Check::FullScreen);
+        }
+        state
+    }
+
     /// ⌘W: closes the Code view's active file, or the window when no file is open, after
     /// the same checks as its close button (`should_close`).
     pub(crate) fn close_file_or_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -933,6 +967,9 @@ impl Render for Shell {
             ViewKind::Code => self.shown_workspace(),
             ViewKind::Agents => None,
         };
+        if window.is_window_active() {
+            commands::sync_menus(self.menu_state(workspace.as_ref(), window, cx), cx);
+        }
         let content = match (workspace, self.view, &self.selected) {
             // The Workspace draws its own title bar, panes and status bar.
             (Some(workspace), _, _) => workspace.into_any_element(),

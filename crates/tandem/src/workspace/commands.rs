@@ -100,6 +100,54 @@ pub enum KeyScope {
     Editor,
 }
 
+/// What a command needs to do anything. Its menu item is dimmed without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    /// Nothing: app and window commands, and the text commands every input takes.
+    Nothing,
+    /// A Tandem window, in either view.
+    Window,
+    /// The Code view. Those of its commands that need a project refuse without one.
+    CodeView,
+    /// The Code view with a file open.
+    Tab,
+}
+
+/// A toggle whose menu item is checked while it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    Chat,
+    Terminal,
+    Explorer,
+    Panel,
+    WordWrap,
+    FullScreen,
+}
+
+/// What the menu bar depends on, read from the window in front.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuState {
+    /// The view of the Tandem window in front. `None` with no Tandem window in front.
+    pub view: Option<ViewKind>,
+    pub has_tab: bool,
+    /// Settings is in front: ⌘W closes it.
+    pub settings_in_front: bool,
+    /// The toggles that are on.
+    pub on: Vec<Check>,
+}
+
+impl MenuState {
+    /// Whether a command that needs `needs` can do anything now.
+    pub fn allows(&self, needs: Needs) -> bool {
+        match needs {
+            Needs::Nothing => true,
+            Needs::Window => self.view.is_some(),
+            Needs::CodeView => self.view == Some(ViewKind::Code),
+            Needs::Tab => self.view == Some(ViewKind::Code) && self.has_tab,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuId {
     App,
@@ -158,6 +206,10 @@ pub struct CommandSpec {
     pub separated: bool,
     /// The submenu `menus` puts it in; consecutive commands with the same name share one.
     pub submenu: Option<&'static str>,
+    /// What it needs to do anything; `menus` dims its item without it.
+    pub needs: Needs,
+    /// The toggle `menus` checks its item for while it is on.
+    pub check: Option<Check>,
     action: fn() -> Box<dyn Action>,
     bind: fn(&'static str, Option<&'static str>) -> KeyBinding,
 }
@@ -223,6 +275,13 @@ fn spec<A: Action + Default>(
         scope,
         separated: false,
         submenu: None,
+        // Editor commands act on the open file; the others on the Code view. The registry
+        // overrides this for the commands that work elsewhere too.
+        needs: match scope {
+            KeyScope::Editor => Needs::Tab,
+            KeyScope::Global | KeyScope::NotTerminal => Needs::CodeView,
+        },
+        check: None,
         action: || Box::new(A::default()),
         bind: |keys, context| KeyBinding::new(keys, A::default(), context),
     }
@@ -236,6 +295,16 @@ impl CommandSpec {
 
     fn submenu(mut self, name: &'static str) -> Self {
         self.submenu = Some(name);
+        self
+    }
+
+    fn needs(mut self, needs: Needs) -> Self {
+        self.needs = needs;
+        self
+    }
+
+    fn check(mut self, check: Check) -> Self {
+        self.check = Some(check);
         self
     }
 
@@ -275,6 +344,9 @@ pub fn shortcut(title: &str) -> &'static str {
         .map_or("", |spec| spec.shortcut)
 }
 
+/// The title of the ⌘W item while it closes the window.
+const CLOSE_WINDOW: &str = "Close Window";
+
 /// What ⌘W closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseAction {
@@ -296,12 +368,18 @@ fn app() -> Vec<CommandSpec> {
     use KeyScope::Global;
     use MenuId::App;
     vec![
-        spec::<AboutTandem>("About Tandem", App, "", &[], Global),
-        spec::<Settings>("Settings…", App, "⌘,", &[], Global).separated(),
-        spec::<HideTandem>("Hide Tandem", App, "⌘H", &["cmd-h"], Global).separated(),
-        spec::<HideOthers>("Hide Others", App, "⌥⌘H", &["cmd-alt-h"], Global),
-        spec::<ShowAll>("Show All", App, "", &[], Global),
-        spec::<Quit>("Quit Tandem", App, "⌘Q", &[], Global).separated(),
+        spec::<AboutTandem>("About Tandem", App, "", &[], Global).needs(Needs::Nothing),
+        spec::<Settings>("Settings…", App, "⌘,", &[], Global)
+            .separated()
+            .needs(Needs::Nothing),
+        spec::<HideTandem>("Hide Tandem", App, "⌘H", &["cmd-h"], Global)
+            .separated()
+            .needs(Needs::Nothing),
+        spec::<HideOthers>("Hide Others", App, "⌥⌘H", &["cmd-alt-h"], Global).needs(Needs::Nothing),
+        spec::<ShowAll>("Show All", App, "", &[], Global).needs(Needs::Nothing),
+        spec::<Quit>("Quit Tandem", App, "⌘Q", &[], Global)
+            .separated()
+            .needs(Needs::Nothing),
     ]
 }
 
@@ -309,23 +387,26 @@ fn file() -> Vec<CommandSpec> {
     use KeyScope::{Global, NotTerminal};
     use MenuId::File;
     vec![
-        spec::<OpenProject>("Open Folder…", File, "⌘O", &[], Global),
-        spec::<NewWindow>("Show Main Window", File, "⇧⌘N", &["cmd-shift-n"], Global),
+        spec::<OpenProject>("Open Folder…", File, "⌘O", &[], Global).needs(Needs::Window),
+        spec::<NewWindow>("Show Main Window", File, "⇧⌘N", &["cmd-shift-n"], Global)
+            .needs(Needs::Nothing),
         spec::<OpenFolderInNewWindow>(
             "Open Folder in New Window…",
             File,
             "⌥⌘O",
             &["cmd-alt-o"],
             Global,
-        ),
+        )
+        .needs(Needs::Nothing),
         spec::<ShowRecent>("Recent Projects…", File, "⌃R", &["ctrl-r"], NotTerminal),
         spec::<NewFile>("New File…", File, "⌘N", &[], Global),
-        spec::<Save>("Save", File, "⌘S", &[], Global),
+        spec::<Save>("Save", File, "⌘S", &[], Global).needs(Needs::Tab),
         spec::<SaveAll>("Save All", File, "⌥⌘S", &[], Global),
-        spec::<SaveCopy>("Save Copy…", File, "⇧⌘S", &[], Global),
-        spec::<CloseFile>("Close File", File, "⌘W", &[], Global),
+        spec::<SaveCopy>("Save Copy…", File, "⇧⌘S", &[], Global).needs(Needs::Tab),
+        spec::<CloseFile>("Close File", File, "⌘W", &[], Global).needs(Needs::Nothing),
         spec::<CloseAllFiles>("Close All Files", File, "⌘K ⌘W", &["cmd-k cmd-w"], Global)
-            .separated(),
+            .separated()
+            .needs(Needs::Tab),
         spec::<ReopenClosedFile>("Reopen Closed File", File, "⇧⌘T", &["cmd-shift-t"], Global),
         spec::<CopyFilePath>(
             "Copy Path of Active File",
@@ -334,21 +415,24 @@ fn file() -> Vec<CommandSpec> {
             &["cmd-k p"],
             Global,
         )
-        .separated(),
+        .separated()
+        .needs(Needs::Tab),
         spec::<CopyRelativeFilePath>(
             "Copy Relative Path of Active File",
             File,
             "⇧⌥⌘C",
             &["cmd-alt-shift-c"],
             Global,
-        ),
+        )
+        .needs(Needs::Tab),
         spec::<RevealInFinder>(
             "Reveal Active File in Finder",
             File,
             "⌘K R",
             &["cmd-k r"],
             Global,
-        ),
+        )
+        .needs(Needs::Tab),
     ]
 }
 
@@ -357,15 +441,17 @@ fn edit() -> Vec<CommandSpec> {
     use MenuId::Edit;
     use gpui_kit::component::input::{Cut, Indent, Outdent, Paste, Redo, Undo};
     vec![
-        spec::<Undo>("Undo", Edit, "⌘Z", &[], Editor),
-        spec::<Redo>("Redo", Edit, "⇧⌘Z", &[], Editor),
-        spec::<Cut>("Cut", Edit, "⌘X", &[], Editor),
-        spec::<gpui_kit::component::input::Copy>("Copy", Edit, "⌘C", &[], Editor),
-        spec::<Paste>("Paste", Edit, "⌘V", &[], Editor),
-        spec::<FindInFile>("Find in File…", Edit, "⌘F", &[], Global),
-        spec::<ReplaceInFile>("Replace in File…", Edit, "⌥⌘F", &[], Global),
-        spec::<FindNext>("Find Next", Edit, "⌘G", &["cmd-g"], Global),
-        spec::<FindPrevious>("Find Previous", Edit, "⇧⌘G", &["cmd-shift-g"], Global),
+        spec::<Undo>("Undo", Edit, "⌘Z", &[], Editor).needs(Needs::Nothing),
+        spec::<Redo>("Redo", Edit, "⇧⌘Z", &[], Editor).needs(Needs::Nothing),
+        spec::<Cut>("Cut", Edit, "⌘X", &[], Editor).needs(Needs::Nothing),
+        spec::<gpui_kit::component::input::Copy>("Copy", Edit, "⌘C", &[], Editor)
+            .needs(Needs::Nothing),
+        spec::<Paste>("Paste", Edit, "⌘V", &[], Editor).needs(Needs::Nothing),
+        spec::<FindInFile>("Find in File…", Edit, "⌘F", &[], Global).needs(Needs::Tab),
+        spec::<ReplaceInFile>("Replace in File…", Edit, "⌥⌘F", &[], Global).needs(Needs::Tab),
+        spec::<FindNext>("Find Next", Edit, "⌘G", &["cmd-g"], Global).needs(Needs::Tab),
+        spec::<FindPrevious>("Find Previous", Edit, "⇧⌘G", &["cmd-shift-g"], Global)
+            .needs(Needs::Tab),
         spec::<Indent>("Indent Line", Edit, "⌘]", &[], Editor).separated(),
         spec::<Outdent>("Outdent Line", Edit, "⌘[", &[], Editor),
         spec::<ToggleLineComment>("Toggle Line Comment", Edit, "⌘/", &["cmd-/"], Editor)
@@ -415,7 +501,7 @@ fn selection() -> Vec<CommandSpec> {
     use gpui_kit::base::input::{AddCursorAbove, AddCursorBelow};
     use gpui_kit::component::input::SelectAll;
     vec![
-        spec::<SelectAll>("Select All", Selection, "⌘A", &[], Editor),
+        spec::<SelectAll>("Select All", Selection, "⌘A", &[], Editor).needs(Needs::Nothing),
         spec::<ExpandSelection>(
             "Expand Selection",
             Selection,
@@ -465,13 +551,15 @@ fn view() -> Vec<CommandSpec> {
     use KeyScope::{Editor, Global};
     use MenuId::View;
     vec![
-        spec::<ToggleChat>("Toggle Chat", View, "⌥⌘B", &[], Global),
+        spec::<ToggleChat>("Toggle Chat", View, "⌥⌘B", &[], Global).check(Check::Chat),
         spec::<SwapPanes>("Swap File Tree and Chat", View, "", &[], Global),
         spec::<QuickOpen>("Quick Open…", View, "⌘P", &[], Global),
         spec::<ProjectSearch>("Search Project…", View, "⇧⌘F", &[], Global),
-        spec::<Changes>("Compare with Disk", View, "⇧⌘D", &[], Global),
-        spec::<UseDiskVersion>("Use Disk Version", View, "", &[], Global),
-        spec::<ToggleTerminal>("Toggle Terminal", View, "⌃`", &[], Global),
+        spec::<Changes>("Compare with Disk", View, "⇧⌘D", &[], Global).needs(Needs::Tab),
+        spec::<UseDiskVersion>("Use Disk Version", View, "", &[], Global).needs(Needs::Tab),
+        spec::<ToggleTerminal>("Toggle Terminal", View, "⌃`", &[], Global)
+            .needs(Needs::Window)
+            .check(Check::Terminal),
         spec::<ShowProblems>("Show Problems", View, "⇧⌘M", &[], Global),
         spec::<ZoomIn>("Increase Editor Text Size", View, "⌘=", &[], Global),
         spec::<ZoomOut>("Decrease Editor Text Size", View, "⌘-", &[], Global),
@@ -483,14 +571,22 @@ fn view() -> Vec<CommandSpec> {
             Global,
         )
         .separated(),
-        spec::<ToggleView>("Switch Agents and Code", View, "⌘E", &["cmd-e"], Global).separated(),
-        spec::<ShowAgents>("Agents View", View, "", &[], Global),
-        spec::<ShowCode>("Code View", View, "", &[], Global),
-        spec::<ToggleExplorer>("Toggle File Explorer", View, "⌘B", &["cmd-b"], Global).separated(),
+        spec::<ToggleView>("Switch Agents and Code", View, "⌘E", &["cmd-e"], Global)
+            .separated()
+            .needs(Needs::Window),
+        spec::<ShowAgents>("Agents View", View, "", &[], Global).needs(Needs::Window),
+        spec::<ShowCode>("Code View", View, "", &[], Global).needs(Needs::Window),
+        spec::<ToggleExplorer>("Toggle File Explorer", View, "⌘B", &["cmd-b"], Global)
+            .separated()
+            .check(Check::Explorer),
         spec::<ShowExplorer>("Show Explorer", View, "⇧⌘E", &["cmd-shift-e"], Global),
-        spec::<ToggleBottomPanel>("Toggle Panel", View, "⌘J", &["cmd-j"], Global),
-        spec::<ToggleWordWrap>("Toggle Word Wrap", View, "⌥Z", &["alt-z"], Editor),
-        spec::<ToggleFullScreen>("Toggle Full Screen", View, "⌃⌘F", &["ctrl-cmd-f"], Global),
+        spec::<ToggleBottomPanel>("Toggle Panel", View, "⌘J", &["cmd-j"], Global)
+            .needs(Needs::Window)
+            .check(Check::Panel),
+        spec::<ToggleWordWrap>("Toggle Word Wrap", View, "⌥Z", &["alt-z"], Editor)
+            .check(Check::WordWrap),
+        spec::<ToggleFullScreen>("Toggle Full Screen", View, "⌃⌘F", &["ctrl-cmd-f"], Global)
+            .check(Check::FullScreen),
         spec::<Unfold>("Unfold", View, "⌥⌘]", &["cmd-alt-]"], Editor).separated(),
         spec::<UnfoldAll>("Unfold All", View, "⌘K ⌘J", &["cmd-k cmd-j"], Editor),
     ]
@@ -504,7 +600,9 @@ fn go() -> Vec<CommandSpec> {
     vec![
         spec::<GoBack>("Back", Go, "⌃-", &["ctrl--"], NotTerminal),
         spec::<GoForward>("Forward", Go, "⌃⇧-", &["ctrl-_"], NotTerminal),
-        spec::<GoToLine>("Go to Line…", Go, "⌃G", &["ctrl-g"], NotTerminal).separated(),
+        spec::<GoToLine>("Go to Line…", Go, "⌃G", &["ctrl-g"], NotTerminal)
+            .separated()
+            .needs(Needs::Tab),
         spec::<GoToDefinition>("Go to Definition", Go, "F12", &["f12"], Editor),
         spec::<GoToBracket>("Go to Bracket", Go, "⇧⌘\\", &["cmd-|"], Editor),
         spec::<NextProblem>("Next Problem", Go, "F8", &["f8"], Global).separated(),
@@ -516,23 +614,43 @@ fn go() -> Vec<CommandSpec> {
             &["ctrl-tab", "cmd-alt-right", "cmd-}"],
             Global,
         )
-        .separated(),
+        .separated()
+        .needs(Needs::Tab),
         spec::<PreviousTab>(
             "Previous Tab",
             Go,
             "⌃⇧Tab",
             &["ctrl-shift-tab", "cmd-alt-left", "cmd-{"],
             Global,
-        ),
-        spec::<SelectTab1>("Go to Tab 1", Go, "⌘1", &["cmd-1"], Global).submenu(SWITCH_TAB),
-        spec::<SelectTab2>("Go to Tab 2", Go, "⌘2", &["cmd-2"], Global).submenu(SWITCH_TAB),
-        spec::<SelectTab3>("Go to Tab 3", Go, "⌘3", &["cmd-3"], Global).submenu(SWITCH_TAB),
-        spec::<SelectTab4>("Go to Tab 4", Go, "⌘4", &["cmd-4"], Global).submenu(SWITCH_TAB),
-        spec::<SelectTab5>("Go to Tab 5", Go, "⌘5", &["cmd-5"], Global).submenu(SWITCH_TAB),
-        spec::<SelectTab6>("Go to Tab 6", Go, "⌘6", &["cmd-6"], Global).submenu(SWITCH_TAB),
-        spec::<SelectTab7>("Go to Tab 7", Go, "⌘7", &["cmd-7"], Global).submenu(SWITCH_TAB),
-        spec::<SelectTab8>("Go to Tab 8", Go, "⌘8", &["cmd-8"], Global).submenu(SWITCH_TAB),
-        spec::<SelectTab9>("Go to Tab 9", Go, "⌘9", &["cmd-9"], Global).submenu(SWITCH_TAB),
+        )
+        .needs(Needs::Tab),
+        spec::<SelectTab1>("Go to Tab 1", Go, "⌘1", &["cmd-1"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
+        spec::<SelectTab2>("Go to Tab 2", Go, "⌘2", &["cmd-2"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
+        spec::<SelectTab3>("Go to Tab 3", Go, "⌘3", &["cmd-3"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
+        spec::<SelectTab4>("Go to Tab 4", Go, "⌘4", &["cmd-4"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
+        spec::<SelectTab5>("Go to Tab 5", Go, "⌘5", &["cmd-5"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
+        spec::<SelectTab6>("Go to Tab 6", Go, "⌘6", &["cmd-6"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
+        spec::<SelectTab7>("Go to Tab 7", Go, "⌘7", &["cmd-7"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
+        spec::<SelectTab8>("Go to Tab 8", Go, "⌘8", &["cmd-8"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
+        spec::<SelectTab9>("Go to Tab 9", Go, "⌘9", &["cmd-9"], Global)
+            .submenu(SWITCH_TAB)
+            .needs(Needs::Tab),
     ]
 }
 
@@ -541,9 +659,9 @@ fn code() -> Vec<CommandSpec> {
     use MenuId::Code;
     use gpui_kit::component::input::ShowCompletions;
     vec![
-        spec::<FormatFile>("Format Buffer", Code, "⇧⌥F", &[], Global),
-        spec::<References>("References at Cursor", Code, "⇧F12", &[], Global),
-        spec::<Symbols>("Document Symbols…", Code, "⇧⌘O", &[], Global),
+        spec::<FormatFile>("Format Buffer", Code, "⇧⌥F", &[], Global).needs(Needs::Tab),
+        spec::<References>("References at Cursor", Code, "⇧F12", &[], Global).needs(Needs::Tab),
+        spec::<Symbols>("Document Symbols…", Code, "⇧⌘O", &[], Global).needs(Needs::Tab),
         spec::<ShowCompletions>("Trigger Suggest", Code, "⌃Space", &["ctrl-space"], Editor)
             .separated(),
     ]
@@ -553,10 +671,11 @@ fn chat() -> Vec<CommandSpec> {
     use KeyScope::Global;
     use MenuId::Chat;
     vec![
-        spec::<FocusChat>("Focus Chat", Chat, "⌘L", &[], Global),
-        spec::<NewTask>("New Conversation", Chat, "⌥⌘N", &["cmd-alt-n"], Global),
-        spec::<StopClaude>("Stop Claude", Chat, "⌘.", &[], Global),
-        spec::<CheckMyWork>("Check My Work", Chat, "⌥⌘C", &[], Global),
+        spec::<FocusChat>("Focus Chat", Chat, "⌘L", &[], Global).needs(Needs::Window),
+        spec::<NewTask>("New Conversation", Chat, "⌥⌘N", &["cmd-alt-n"], Global)
+            .needs(Needs::Window),
+        spec::<StopClaude>("Stop Claude", Chat, "⌘.", &[], Global).needs(Needs::Window),
+        spec::<CheckMyWork>("Check My Work", Chat, "⌥⌘C", &[], Global).needs(Needs::Window),
     ]
 }
 
@@ -564,9 +683,11 @@ fn window() -> Vec<CommandSpec> {
     use KeyScope::Global;
     use MenuId::Window;
     vec![
-        spec::<Minimize>("Minimize", Window, "⌘M", &["cmd-m"], Global),
-        spec::<Zoom>("Zoom", Window, "", &[], Global),
-        spec::<BringAllToFront>("Bring All to Front", Window, "", &[], Global).separated(),
+        spec::<Minimize>("Minimize", Window, "⌘M", &["cmd-m"], Global).needs(Needs::Nothing),
+        spec::<Zoom>("Zoom", Window, "", &[], Global).needs(Needs::Nothing),
+        spec::<BringAllToFront>("Bring All to Front", Window, "", &[], Global)
+            .separated()
+            .needs(Needs::Nothing),
     ]
 }
 
@@ -602,15 +723,16 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     bindings
 }
 
-/// The menu bar: one menu per `MenuId`, in that order, each listing its registry commands.
-/// A menu with no command is left out. GPUI makes the menu titled "Window" the app's
-/// windows menu, so macOS lists the open windows there.
-pub fn menus() -> Vec<Menu> {
+/// The menu bar for `state`: one menu per `MenuId`, in that order, each listing its registry
+/// commands. A menu with no command is left out. An item is dimmed when its command can do
+/// nothing in `state`, and checked while its toggle is on. GPUI makes the menu titled
+/// "Window" the app's windows menu, so macOS lists the open windows there.
+pub fn menus(state: &MenuState) -> Vec<Menu> {
     let specs = commands();
     MenuId::ALL
         .into_iter()
         .filter_map(|id| {
-            let mut items = menu_items(&specs, id);
+            let mut items = menu_items(&specs, id, state);
             if items.is_empty() {
                 return None;
             }
@@ -635,20 +757,37 @@ pub fn menus() -> Vec<Menu> {
         .collect()
 }
 
-/// The items of the menu `id`: its commands from `specs`, in order, with a separator before
-/// each command that asks for one, and consecutive commands of one submenu in that submenu.
-fn menu_items(specs: &[CommandSpec], id: MenuId) -> Vec<MenuItem> {
+/// The items of the menu `id` for `state`: its commands from `specs`, in order, with a
+/// separator before each command that asks for one, and consecutive commands of one submenu in
+/// that submenu.
+fn menu_items(specs: &[CommandSpec], id: MenuId, state: &MenuState) -> Vec<MenuItem> {
+    // ⌘W closes the window when it closes no file. Its item is the only one whose title
+    // changes.
+    let closes = close_action(
+        if state.settings_in_front {
+            None
+        } else {
+            state.view
+        },
+        state.has_tab,
+    );
     let mut items = Vec::new();
     // The submenu of the previous command, which the next command joins when it names
     // the same one.
     let mut open_submenu = None;
     for spec in specs.iter().filter(|spec| spec.menu == id) {
+        let action = spec.action();
+        let name = if closes == CloseAction::Window && action.partial_eq(&CloseFile) {
+            CLOSE_WINDOW
+        } else {
+            spec.title
+        };
         let item = MenuItem::Action {
-            name: spec.title.into(),
-            action: spec.action(),
+            name: name.into(),
+            action,
             os_action: None,
-            checked: false,
-            disabled: false,
+            checked: spec.check.is_some_and(|check| state.on.contains(&check)),
+            disabled: !state.allows(spec.needs),
         };
         if spec.submenu.is_some()
             && spec.submenu == open_submenu
@@ -670,6 +809,40 @@ fn menu_items(specs: &[CommandSpec], id: MenuId) -> Vec<MenuItem> {
         open_submenu = spec.submenu;
     }
     items
+}
+
+/// The menu bar on screen, so it is rebuilt only when what it shows changed.
+struct MenusShown(MenuState);
+
+impl Global for MenusShown {}
+
+/// Rebuilds the menu bar for `state` when it changed, once the current update is over.
+pub(crate) fn sync_menus(state: MenuState, cx: &mut App) {
+    if cx
+        .try_global::<MenusShown>()
+        .is_some_and(|shown| shown.0 == state)
+    {
+        return;
+    }
+    cx.set_global(MenusShown(state.clone()));
+    cx.defer(move |cx| {
+        cx.set_menus(menus(&state));
+        // GPUI enables every item (it asks `is_action_available`, which is true for global
+        // listeners), so the menus must show the items' own state. If this fails, the items
+        // stay enabled and the commands refuse with an info toast.
+        crate::native_window::stop_menu_autoenable();
+    });
+}
+
+/// Settings came to the front: the menus stay those of the window it shows the settings of
+/// (commands go there, `routing::routed_window`), but ⌘W closes Settings.
+pub(crate) fn sync_settings_menus(cx: &mut App) {
+    let mut state = cx
+        .try_global::<MenusShown>()
+        .map(|shown| shown.0.clone())
+        .unwrap_or_default();
+    state.settings_in_front = true;
+    sync_menus(state, cx);
 }
 
 /// Runs `act` on the window in front, the Settings window included. Dispatch has that
@@ -760,7 +933,8 @@ mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
     use super::{
-        CloseAction, KeyScope, MenuId, close_action, commands, key_bindings, menus, shortcut,
+        Check, CloseAction, KeyScope, MenuId, MenuState, close_action, commands, key_bindings,
+        menus, shortcut,
     };
     use gpui_kit::{Keystroke, Menu, MenuItem, SystemMenuType};
     use std::collections::HashSet;
@@ -816,6 +990,53 @@ mod tests {
 
     fn menu_names(menus: &[Menu]) -> Vec<String> {
         menus.iter().map(|menu| menu.name.to_string()).collect()
+    }
+
+    /// The Code view with a file open: every command is enabled, and ⌘W reads "Close File".
+    fn file_open() -> MenuState {
+        MenuState {
+            view: Some(ViewKind::Code),
+            has_tab: true,
+            ..Default::default()
+        }
+    }
+
+    /// The action item named `name`, in any menu or submenu.
+    fn item<'a>(menus: &'a [Menu], name: &str) -> &'a MenuItem {
+        fn find<'a>(items: &'a [MenuItem], name: &str) -> Option<&'a MenuItem> {
+            items.iter().find_map(|item| match item {
+                MenuItem::Action { name: title, .. } if title.as_ref() == name => Some(item),
+                MenuItem::Submenu(menu) => find(&menu.items, name),
+                _ => None,
+            })
+        }
+        menus
+            .iter()
+            .find_map(|menu| find(&menu.items, name))
+            .unwrap_or_else(|| panic!("there is no {name} item"))
+    }
+
+    /// Whether the item named `name` is enabled.
+    fn enabled(menus: &[Menu], name: &str) -> bool {
+        matches!(
+            item(menus, name),
+            MenuItem::Action {
+                disabled: false,
+                ..
+            }
+        )
+    }
+
+    /// Whether the item named `name` shows a check mark.
+    fn checked(menus: &[Menu], name: &str) -> bool {
+        matches!(item(menus, name), MenuItem::Action { checked: true, .. })
+    }
+
+    /// Whether any menu or submenu has an item named `name`.
+    fn has_item(menus: &[Menu], name: &str) -> bool {
+        menus
+            .iter()
+            .any(|menu| action_names(&menu.items).iter().any(|title| title == name))
     }
 
     #[test]
@@ -918,7 +1139,7 @@ mod tests {
 
     #[test]
     fn menus_list_every_command_once_in_its_own_menu() {
-        let menus = menus();
+        let menus = menus(&file_open());
         assert_eq!(
             menu_names(&menus),
             [
@@ -968,7 +1189,7 @@ mod tests {
 
     #[test]
     fn app_menu_follows_the_mac_layout() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let app = menu(&menus, "Tandem");
         assert_eq!(
             item_labels(&app.items),
@@ -994,7 +1215,7 @@ mod tests {
 
     #[test]
     fn window_and_help_menus() {
-        let menus = menus();
+        let menus = menus(&file_open());
         assert_eq!(
             item_labels(&menu(&menus, "Window").items),
             ["Minimize", "Zoom", "---", "Bring All to Front"]
@@ -1020,7 +1241,7 @@ mod tests {
 
     #[test]
     fn the_view_menu_keeps_its_order() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let names = action_names(&menu(&menus, "View").items);
         assert_eq!(
             names[..17],
@@ -1048,7 +1269,7 @@ mod tests {
 
     #[test]
     fn comment_commands_are_a_separate_group_in_edit() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let edit = menu(&menus, "Edit");
         let position = |title: &str| {
             edit.items
@@ -1068,7 +1289,7 @@ mod tests {
 
     #[test]
     fn line_commands_are_in_edit_and_selection() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let items = |title: &str| action_names(&menu(&menus, title).items);
         assert_eq!(
             items("Selection"),
@@ -1109,7 +1330,7 @@ mod tests {
 
     #[test]
     fn layout_commands_are_in_view() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let view = menu(&menus, "View");
         let names = action_names(&view.items);
         for title in ["Toggle File Explorer", "Toggle Panel", "Unfold All"] {
@@ -1122,7 +1343,7 @@ mod tests {
 
     #[test]
     fn selection_commands_are_in_selection_and_go() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let items = |title: &str| action_names(&menu(&menus, title).items);
         assert!(
             items("Go").iter().any(|name| name == "Go to Bracket"),
@@ -1138,7 +1359,7 @@ mod tests {
 
     #[test]
     fn go_menu_has_tab_commands_and_a_switch_tab_submenu() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let go = menu(&menus, "Go");
         let submenus: Vec<&Menu> = go
             .items
@@ -1176,7 +1397,7 @@ mod tests {
 
     #[test]
     fn go_menu_starts_with_back_forward_and_go_to_line() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let go = menu(&menus, "Go");
         assert_eq!(
             action_names(&go.items)[..3],
@@ -1204,7 +1425,7 @@ mod tests {
 
     #[test]
     fn find_next_and_previous_follow_replace_in_edit() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let labels = item_labels(&menu(&menus, "Edit").items);
         let replace = labels
             .iter()
@@ -1218,7 +1439,7 @@ mod tests {
 
     #[test]
     fn file_commands_follow_close_file_in_two_groups() {
-        let menus = menus();
+        let menus = menus(&file_open());
         let labels = item_labels(&menu(&menus, "File").items);
         let close = labels
             .iter()
@@ -1248,7 +1469,7 @@ mod tests {
         assert_eq!(spec.menu, MenuId::Code);
         assert_eq!(spec.shortcut, "");
         assert!(spec.keys.is_empty());
-        let menus = menus();
+        let menus = menus(&file_open());
         let code = menu(&menus, "Code");
         assert!(
             action_names(&code.items)
@@ -1336,6 +1557,99 @@ mod tests {
         );
         for title in named {
             assert!(titles.contains(title), "{title} is not a registry command");
+        }
+    }
+
+    #[test]
+    fn menus_dim_what_the_view_cannot_do() {
+        let agents = MenuState {
+            view: Some(ViewKind::Agents),
+            ..Default::default()
+        };
+        let code = MenuState {
+            view: Some(ViewKind::Code),
+            ..Default::default()
+        };
+        let file = MenuState {
+            has_tab: true,
+            ..code.clone()
+        };
+
+        let shown = menus(&agents);
+        for title in ["Save", "Quick Open…", "Toggle Line Comment"] {
+            assert!(!enabled(&shown, title), "{title} is enabled in Agents");
+        }
+        for title in [
+            "Undo",
+            "Paste",
+            "Toggle Terminal",
+            "New Conversation",
+            "Quit Tandem",
+        ] {
+            assert!(enabled(&shown, title), "{title} is disabled in Agents");
+        }
+
+        let shown = menus(&code);
+        for title in ["Quick Open…", "Recent Projects…"] {
+            assert!(enabled(&shown, title), "{title} is disabled in Code");
+        }
+        for title in ["Save", "Format Buffer"] {
+            assert!(
+                !enabled(&shown, title),
+                "{title} is enabled in Code without a file"
+            );
+        }
+
+        let shown = menus(&file);
+        for title in ["Save", "Format Buffer", "Toggle Line Comment"] {
+            assert!(
+                enabled(&shown, title),
+                "{title} is disabled with a file open"
+            );
+        }
+
+        let shown = menus(&MenuState::default());
+        for title in ["About Tandem", "Show Main Window", "Quit Tandem"] {
+            assert!(
+                enabled(&shown, title),
+                "{title} is disabled with no window in front"
+            );
+        }
+        assert!(!enabled(&shown, "New Conversation"));
+    }
+
+    #[test]
+    fn menus_check_the_toggles_that_are_on() {
+        let state = MenuState {
+            on: vec![Check::Chat, Check::WordWrap],
+            ..file_open()
+        };
+        let menus = menus(&state);
+        assert!(checked(&menus, "Toggle Chat"));
+        assert!(checked(&menus, "Toggle Word Wrap"));
+        assert!(!checked(&menus, "Toggle Terminal"));
+    }
+
+    #[test]
+    fn close_reads_close_file_only_with_a_file_open() {
+        let file = file_open();
+        let agents = MenuState {
+            view: Some(ViewKind::Agents),
+            ..Default::default()
+        };
+        let menus_with_file = menus(&file);
+        assert!(has_item(&menus_with_file, "Close File"));
+        assert!(!has_item(&menus_with_file, "Close Window"));
+        for state in [
+            agents,
+            MenuState {
+                settings_in_front: true,
+                ..file.clone()
+            },
+        ] {
+            let menus = menus(&state);
+            assert!(has_item(&menus, "Close Window"), "{state:?}");
+            assert!(!has_item(&menus, "Close File"), "{state:?}");
         }
     }
 
