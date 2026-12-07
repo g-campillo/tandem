@@ -644,9 +644,9 @@ impl Shell {
 
     /// Whether the window closes now. While Claude works in a conversation of the window's
     /// projects, or a terminal of the window runs a command, the window stays open and asks
-    /// first, with Cancel as the default: "Stop and Close" stops those conversations, saves
-    /// the window and closes it, which ends its terminals. Else the window saves and closes,
-    /// as `flush_for_close` allows.
+    /// first, with Keep Running as the default (Return): "Stop and Close" stops those
+    /// conversations, saves the window and closes it, which ends its terminals. Else the
+    /// window saves and closes, as `flush_for_close` allows.
     pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing_prompt {
             return false;
@@ -967,6 +967,11 @@ fn initial_window(
     }
 }
 
+/// The safe answer of a native question, which keeps things as they are. NSAlert makes its
+/// first button the default, which Return chooses, unless the button reads "Cancel": AppKit
+/// and gpui-pre give that one Escape instead, and no button answers Return.
+const KEEP_RUNNING: &str = "Keep Running";
+
 /// The question before a window closes (or, when `quitting`, before Quit), and its answers
 /// with the safe one first: Return chooses it. `conversations` counts the conversations
 /// that run a turn, `terminals` the terminals that run a command. With neither there is
@@ -1006,18 +1011,18 @@ pub(crate) fn close_question(
     };
     Some((
         format!("{what}. Stop {them} and {action}?"),
-        ["Cancel", stop],
+        [KEEP_RUNNING, stop],
     ))
 }
 
 /// The question before a project with a running command moves to its own window, and
-/// its answers, the safe one first.
+/// its answers, the safe one first: Return chooses it.
 pub(crate) fn detach_question(name: &str) -> (String, [&'static str; 2]) {
     (
         format!(
             "A command is running in {name}’s terminal. Stop it and open {name} in a new window?"
         ),
-        ["Cancel", "Stop and Open"],
+        [KEEP_RUNNING, "Stop and Open"],
     )
 }
 
@@ -1067,6 +1072,7 @@ mod tests {
     use super::{
         close_question, detach_question, initial_window, shows_project, toggled, window_title,
     };
+    use gpui_kit::PromptButton;
     use std::collections::HashSet;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
 
@@ -1189,7 +1195,8 @@ mod tests {
     fn close_question_counts_conversations_and_terminals() {
         assert_eq!(close_question(0, 0, false), None);
         assert_eq!(close_question(0, 0, true), None);
-        let closing = |question: &str| Some((question.to_owned(), ["Cancel", "Stop and Close"]));
+        let closing =
+            |question: &str| Some((question.to_owned(), ["Keep Running", "Stop and Close"]));
         assert_eq!(
             close_question(1, 0, false),
             closing("Claude is working in 1 conversation. Stop it and close this window?")
@@ -1217,7 +1224,8 @@ mod tests {
 
     #[test]
     fn close_question_before_quit() {
-        let quitting = |question: &str| Some((question.to_owned(), ["Cancel", "Stop and Quit"]));
+        let quitting =
+            |question: &str| Some((question.to_owned(), ["Keep Running", "Stop and Quit"]));
         assert_eq!(
             close_question(1, 0, true),
             quitting("Claude is working in 1 conversation. Stop it and quit?")
@@ -1235,9 +1243,26 @@ mod tests {
             (
                 "A command is running in tandem’s terminal. Stop it and open tandem in a new window?"
                     .to_owned(),
-                ["Cancel", "Stop and Open"]
+                ["Keep Running", "Stop and Open"]
             )
         );
+    }
+
+    #[test]
+    fn the_safe_answer_is_the_return_default_of_each_native_question() {
+        // NSAlert gives its first button Return, unless the button reads "Cancel": AppKit
+        // and gpui-pre give that one Escape, and then no button answers Return.
+        let questions = [
+            close_question(1, 0, false),
+            close_question(0, 2, true),
+            Some(detach_question("tandem")),
+        ];
+        for (_, [safe, _]) in questions.into_iter().flatten() {
+            assert!(
+                !PromptButton::from(safe).is_cancel(),
+                "{safe} would answer Escape"
+            );
+        }
     }
 
     #[test]

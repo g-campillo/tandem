@@ -219,8 +219,8 @@ struct QuitQuestion(bool);
 impl Global for QuitQuestion {}
 
 /// Quit. While Claude works in a conversation or a terminal runs a command, it first asks
-/// in the window that a shortcut reaches, with Cancel as the default, and "Stop and Quit"
-/// quits.
+/// in the window that a shortcut reaches, with Keep Running as the default (Return), and
+/// "Stop and Quit" quits.
 fn ask_to_quit(cx: &mut App) {
     let running = conversations::conversations(cx).read(cx).running_count();
     let question = shell::close_question(running, routing::busy_terminals(cx), true);
