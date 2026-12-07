@@ -1,7 +1,8 @@
-//! The one thing Tandem asks macOS for that GPUI has no call for: the strength of the blur
-//! behind the window. Every foreign call of this crate is in this file and in
-//! `native_web.rs`, which shows question previews in a WebKit view; the functions are safe
-//! to call from the main thread, which is where GPUI runs views.
+//! What Tandem asks macOS for that GPUI has no call for: the strength of the blur behind the
+//! window, and the display settings Tandem follows (Reduce transparency and Increase
+//! contrast). Every foreign call of this crate is in this file and in `native_web.rs`, which
+//! shows question previews in a WebKit view; the functions are safe to call from the main
+//! thread, which is where GPUI runs views.
 //!
 //! Opacity is drawn by Tandem itself, as the alpha of its backgrounds
 //! (`appearance::PaletteLook`): panels and popups let the blur behind the window show
@@ -10,7 +11,23 @@
 //! Blur strength is the window server's background blur radius, set with the private
 //! `CGSSetWindowBackgroundBlurRadius`, as iTerm2, kitty and Alacritty do. The symbol is
 //! looked up when it is needed, so a system without it is reported, not a crash.
+//!
+//! The display settings come from `NSWorkspace`, which is looked up by name: a system
+//! without it reports both settings off.
 use gpui_kit::Window;
+
+/// The macOS display settings Tandem follows (System Settings → Accessibility → Display).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayAccessibility {
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+}
+
+/// Reads the display settings now. Tandem reads them at launch and each time one of its
+/// windows comes to the front, which is when a change made in System Settings arrives.
+pub fn display_accessibility() -> DisplayAccessibility {
+    imp::display_accessibility()
+}
 
 /// Sets the radius of the blur the window server draws behind `window`; 0 turns it off.
 /// The blur shows wherever the window is not opaque. Returns `false` when this system has
@@ -26,9 +43,10 @@ pub(crate) use imp::view as gpui_view;
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use super::DisplayAccessibility;
     use gpui_kit::Window;
     use objc2::msg_send;
-    use objc2::runtime::AnyObject;
+    use objc2::runtime::{AnyClass, AnyObject};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::{CStr, c_void};
     use std::ptr::NonNull;
@@ -50,6 +68,30 @@ mod imp {
         // and this runs on the main thread.
         let window: *mut AnyObject = unsafe { msg_send![view.as_ptr(), window] };
         NonNull::new(window)
+    }
+
+    pub fn display_accessibility() -> DisplayAccessibility {
+        // `objc2-app-kit` is built without its `NSWorkspace` feature, so the class is found
+        // by name.
+        let Some(class) = AnyClass::get(c"NSWorkspace") else {
+            return DisplayAccessibility::default();
+        };
+        // SAFETY: this runs on the main thread. `+[NSWorkspace sharedWorkspace]` takes no
+        // arguments and returns the shared instance; both getters take none and return
+        // `BOOL`, which `msg_send!` turns into `bool`.
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
+            if workspace.is_null() {
+                return DisplayAccessibility::default();
+            }
+            DisplayAccessibility {
+                reduce_transparency: msg_send![
+                    workspace,
+                    accessibilityDisplayShouldReduceTransparency
+                ],
+                increase_contrast: msg_send![workspace, accessibilityDisplayShouldIncreaseContrast],
+            }
+        }
     }
 
     type MainConnection = unsafe extern "C" fn() -> i32;
@@ -95,7 +137,12 @@ mod imp {
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
+    use super::DisplayAccessibility;
     use gpui_kit::Window;
+
+    pub fn display_accessibility() -> DisplayAccessibility {
+        DisplayAccessibility::default()
+    }
 
     pub fn set_blur_radius(_: &Window, _: i32) -> bool {
         false

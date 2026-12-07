@@ -40,7 +40,9 @@ pub(crate) use chrome_logic::tooltip;
 pub(crate) use conversation::{ConversationLayout, ConversationRequest, ConversationView};
 pub(crate) use ide::EditorPrefsVersion;
 use look::LookUi;
-pub(crate) use look::{SharedLook, apply_look_to_window, terminal_font};
+pub(crate) use look::{
+    DisplayGlobal, SharedLook, apply_look_to_window, refresh_display, terminal_font,
+};
 use panes::PaneUi;
 pub(crate) use panes::SharedPanes;
 pub use panes::SwapPanes;

@@ -10,9 +10,9 @@ use crate::workspace::commands::{ToggleBottomPanel, shortcut};
 use crate::workspace::fonts::{FaceStyle as _, Fonts};
 use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
-    CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, FocusChat, NewTask,
-    NoticeKind, OpenProject, Settings, SharedLook, StopClaude, ToggleTerminal, Workspace,
-    WorkspaceEvent, apply_look_to_window, terminal_font, tooltip,
+    CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, DisplayGlobal,
+    FocusChat, NewTask, NoticeKind, OpenProject, Settings, SharedLook, StopClaude, ToggleTerminal,
+    Workspace, WorkspaceEvent, apply_look_to_window, refresh_display, terminal_font, tooltip,
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonGroup};
@@ -150,6 +150,10 @@ impl Shell {
             cx.observe_global_in::<SharedLook>(window, |this, window, cx| {
                 this.apply_look(window, cx)
             }),
+            // Reduce transparency and Increase contrast, as last read from macOS.
+            cx.observe_global_in::<DisplayGlobal>(window, |this, window, cx| {
+                this.apply_look(window, cx)
+            }),
             // The Agents view moves its sidebar to the side chosen in Settings at once.
             cx.observe_global_in::<SidebarSideGlobal>(window, |_, _, cx| cx.notify()),
             // The Agents view's conversation takes the width chosen in Settings at once.
@@ -157,11 +161,13 @@ impl Shell {
             // The terminal pane takes the width dragged in another window at once.
             cx.observe_global_in::<TerminalWidthGlobal>(window, |_, _, cx| cx.notify()),
             // With no window in front, shortcuts and menu commands go to the window that was
-            // in front last, and an open Settings window shows its settings.
+            // in front last, and an open Settings window shows its settings. A change to the
+            // display settings in System Settings arrives when a window comes to the front.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     routing::set_last_active(window.window_handle(), cx);
                     this.retarget_settings(window, cx);
+                    refresh_display(cx);
                 }
             }),
         ];
@@ -728,8 +734,8 @@ impl Shell {
         }
     }
 
-    /// Applies the shared look's opacity and blur to the window, and the terminal font to the
-    /// Agents view's shells.
+    /// Applies the shared look's opacity and blur to the window, as the display settings
+    /// allow, and the terminal font to the Agents view's shells.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = cx.global::<SharedLook>().0.clone();
         apply_look_to_window(&prefs, window, &mut self.look_background, cx);

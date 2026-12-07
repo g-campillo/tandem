@@ -715,7 +715,13 @@ fn appearance_opacity_fades_backgrounds_only() {
             assert_eq!(shown, expected, "{mode:?} {role} at full opacity");
         }
 
-        let half = palette_with(mode, PaletteLook { window_alpha: 0.5 });
+        let half = palette_with(
+            mode,
+            PaletteLook {
+                window_alpha: 0.5,
+                ..PaletteLook::default()
+            },
+        );
         for (shown, expected, role) in [
             (half.content, designed.content, "content"),
             (half.surface, designed.surface, "surface"),
@@ -735,7 +741,13 @@ fn appearance_opacity_fades_backgrounds_only() {
             );
         }
 
-        let faintest = palette_with(mode, PaletteLook { window_alpha: 0.3 });
+        let faintest = palette_with(
+            mode,
+            PaletteLook {
+                window_alpha: 0.3,
+                ..PaletteLook::default()
+            },
+        );
         for (color, role) in [
             (faintest.foreground, "foreground"),
             (faintest.secondary_foreground, "secondary foreground"),
@@ -749,6 +761,107 @@ fn appearance_opacity_fades_backgrounds_only() {
             (faintest.success, "success"),
         ] {
             assert_eq!(color.a, 1., "{mode:?} {role} stays opaque at 30%");
+        }
+    }
+}
+
+#[test]
+fn appearance_reduce_transparency_makes_backgrounds_opaque() {
+    let look = PaletteLook {
+        window_alpha: 0.3,
+        reduce_transparency: true,
+        increase_contrast: false,
+    };
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let p = palette_with(mode, look);
+        for (background, role) in [
+            (p.content, "content"),
+            (p.surface, "surface"),
+            (p.chrome, "chrome"),
+            (p.glass, "glass"),
+        ] {
+            assert_eq!(
+                background.a, 1.,
+                "{mode:?} {role} is opaque under Reduce transparency"
+            );
+        }
+        for (background, role) in [(p.chrome, "chrome"), (p.glass, "glass")] {
+            assert_contrast(
+                p.foreground,
+                background,
+                4.5,
+                &format!("{mode:?} primary text on opaque {role}"),
+            );
+            assert_contrast(
+                p.secondary_foreground,
+                background,
+                4.5,
+                &format!("{mode:?} secondary text on opaque {role}"),
+            );
+            assert_contrast(
+                p.control_edge,
+                background,
+                3.,
+                &format!("{mode:?} control edge on opaque {role}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn appearance_increase_contrast_steps_up() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let hi = palette_with(
+            mode,
+            PaletteLook {
+                increase_contrast: true,
+                ..PaletteLook::default()
+            },
+        );
+        let base = palette_with(mode, PaletteLook::default());
+        assert_eq!(
+            hi.border, hi.control_edge,
+            "{mode:?} borders between areas take the control edge"
+        );
+        assert!(
+            (hi.glass_border.a - 0.30).abs() < 1e-6,
+            "{mode:?} glass border has alpha {}, not 0.30",
+            hi.glass_border.a
+        );
+        let mut backgrounds = vec![
+            (hi.content, "content".to_owned()),
+            (hi.surface, "surface".to_owned()),
+            (hi.selected, "the selected fill".to_owned()),
+            (hi.hover(), "the hover fill".to_owned()),
+            (hi.pressed(), "the pressed fill".to_owned()),
+        ];
+        for (backdrop, name) in [
+            (rgb(0x000000).into(), "black"),
+            (rgb(0xFFFFFF).into(), "white"),
+        ] {
+            // A glass panel is always painted over the window's chrome tint.
+            let chrome = composite(hi.chrome, backdrop);
+            backgrounds.push((chrome, format!("chrome over {name}")));
+            backgrounds.push((
+                composite(hi.glass, chrome),
+                format!("glass over chrome over {name}"),
+            ));
+        }
+        for (background, role) in backgrounds {
+            assert_contrast(
+                hi.secondary_foreground,
+                background,
+                7.,
+                &format!("{mode:?} secondary text on {role} with Increase contrast"),
+            );
+            let (stronger, designed) = (
+                contrast(hi.secondary_foreground, background),
+                contrast(base.secondary_foreground, background),
+            );
+            assert!(
+                stronger > designed,
+                "{mode:?} secondary text on {role}: {stronger:.2}:1 is not above {designed:.2}:1"
+            );
         }
     }
 }

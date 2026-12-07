@@ -32,6 +32,7 @@ const LIGATURES_NOTE: &str = "Draws pairs such as -> and != as one sign in fonts
 const OPACITY_NOTE: &str = "Fades the window’s backgrounds so you can see what is behind it. Text stays opaque. It stops at 30%.";
 const BLUR_NOTE: &str = "Softens what shows through the window. 0 turns it off.";
 const BLUR_SWITCH_NOTE: &str = "This Mac turns the macOS blur on or off; it can’t set a strength.";
+const REDUCE_TRANSPARENCY_NOTE: &str = "Reduce transparency is on in System Settings → Accessibility → Display, so the window is opaque and has no blur. Your opacity and blur come back when you turn it off.";
 const SIDEBAR_NOTE: &str = "The side of the Agents view's list of projects and conversations.";
 const CHAT_WIDTH_NOTE: &str = "How wide the Agents view's conversation is. Narrow, Medium and Wide stop at 640, 760 and 1000 points; Full uses the whole middle of the window.";
 const LAYOUT_NOTE: &str = "View → Swap File Tree and Chat does the same. Drag a divider to resize a pane, and double-click it for the default width.";
@@ -348,8 +349,9 @@ impl LookControls {
 
 impl Workspace {
     /// Settings → Appearance: the window's opacity and background blur (a switch where this
-    /// Mac cannot set its strength), which side the Agents view's sidebar is on and how wide
-    /// its conversation is, and which side the Code view's file tree and chat are on.
+    /// Mac cannot set its strength), under a note while macOS Reduce transparency overrides
+    /// them, which side the Agents view's sidebar is on and how wide its conversation is, and
+    /// which side the Code view's file tree and chat are on.
     pub(super) fn appearance_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let controls = &self.look_controls;
         let (opacity, opacity_value) = (
@@ -382,6 +384,17 @@ impl Workspace {
                 },
             )
         };
+        // macOS Reduce transparency overrides both sliders, which stay usable and saved.
+        let transparency_note = cx
+            .try_global::<DisplayGlobal>()
+            .is_some_and(|display| display.0.reduce_transparency)
+            .then(|| {
+                notice_row(
+                    REDUCE_TRANSPARENCY_NOTE,
+                    false,
+                    &["transparency", "opacity", "blur", "accessibility"],
+                )
+            });
         let window_items = [
             wide_item(
                 "Opacity",
@@ -468,7 +481,7 @@ impl Workspace {
             SettingGroup::new()
                 .title("Window")
                 .description("Applies to every project.")
-                .items(window_items),
+                .items(transparency_note.into_iter().chain(window_items)),
             SettingGroup::new()
                 .title("Agents view")
                 .item(sidebar)

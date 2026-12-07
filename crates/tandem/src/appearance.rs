@@ -386,11 +386,19 @@ pub struct PaletteLook {
     /// The window opacity as an alpha, 0.3 to 1.0 (`tandem_core::appearance::window_alpha`).
     /// Backgrounds take it; text, icons and borders do not.
     pub window_alpha: f32,
+    /// macOS Reduce transparency is on: every background is opaque, whatever `window_alpha`.
+    pub reduce_transparency: bool,
+    /// macOS Increase contrast is on: borders and secondary text are a step stronger.
+    pub increase_contrast: bool,
 }
 
 impl Default for PaletteLook {
     fn default() -> Self {
-        Self { window_alpha: 1. }
+        Self {
+            window_alpha: 1.,
+            reduce_transparency: false,
+            increase_contrast: false,
+        }
     }
 }
 
@@ -410,11 +418,31 @@ pub fn palette(mode: ThemeMode) -> Palette {
 /// backgrounds (`content`, `surface`, `chrome` and `glass`, and so `hover()` and
 /// `pressed()`, which keep `surface`'s alpha); text, icons, borders and the fills drawn
 /// on the backgrounds stay as designed.
+///
+/// Increase contrast gives the hairlines between areas the control edge, makes secondary
+/// text reach 7:1 and the glass panels' border stronger. Reduce transparency makes every
+/// background opaque instead of fading it: the chrome loses its tint's alpha and the glass
+/// is the glass composited over it.
 pub fn palette_with(mode: ThemeMode, look: PaletteLook) -> Palette {
-    let alpha = look.window_alpha.clamp(0., 1.);
     let mut p = designed(mode);
-    for background in [&mut p.content, &mut p.surface, &mut p.chrome, &mut p.glass] {
-        background.a *= alpha;
+    if look.increase_contrast {
+        p.border = p.control_edge;
+        p.secondary_foreground = if mode.is_dark() {
+            rgb(0xC2C2C2)
+        } else {
+            rgb(0x3D3D3D)
+        }
+        .into();
+        p.glass_border = p.glass_border.alpha(0.30);
+    }
+    if look.reduce_transparency {
+        p.chrome = p.chrome.alpha(1.);
+        p.glass = p.chrome.blend(p.glass);
+    } else {
+        let alpha = look.window_alpha.clamp(0., 1.);
+        for background in [&mut p.content, &mut p.surface, &mut p.chrome, &mut p.glass] {
+            background.a *= alpha;
+        }
     }
     p
 }

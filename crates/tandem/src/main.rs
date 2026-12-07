@@ -93,6 +93,8 @@ fn main() -> Result<()> {
         .with_assets(assets::TandemAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // Reduce transparency and Increase contrast, before the first window draws.
+            refresh_display(cx);
             conversations::install(
                 store.clone(),
                 std::env::var_os("TANDEM_CLAUDE_OFFLINE").is_some_and(|value| value == "1"),

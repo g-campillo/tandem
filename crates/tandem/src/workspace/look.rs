@@ -1,9 +1,9 @@
 //! How the window looks: the saved appearance, and applying its opacity to the palette
-//! and its blur to the native window.
+//! and its blur to the native window, as the macOS display settings allow.
 use super::fonts::{FontArea, Fonts};
 use super::*;
 use crate::appearance::{self, PaletteLook};
-use crate::native_window;
+use crate::native_window::{self, DisplayAccessibility};
 use tandem_core::appearance::{
     AppearancePrefs, AreaFont, BLUR_MAX, FONT_SIZE, FontPrefs, OPACITY, blur_radius,
     family_of_label, font_label, window_alpha, zoomed,
@@ -39,6 +39,38 @@ pub(super) struct LookUi {
 pub(crate) struct SharedLook(pub AppearancePrefs);
 
 impl Global for SharedLook {}
+
+/// The macOS display settings as last read; every window applies them.
+pub(crate) struct DisplayGlobal(pub DisplayAccessibility);
+
+impl Global for DisplayGlobal {}
+
+/// Reads the display settings, and publishes them when they changed.
+pub(crate) fn refresh_display(cx: &mut App) {
+    let read = native_window::display_accessibility();
+    if cx.try_global::<DisplayGlobal>().map(|shown| shown.0) != Some(read) {
+        cx.set_global(DisplayGlobal(read));
+    }
+}
+
+/// Pure: the palette look and the blur strength a window shows for `prefs` under
+/// `display`. Reduce transparency means opaque and no blur, whatever `prefs` say.
+pub(crate) fn shown_look(
+    prefs: &AppearancePrefs,
+    display: DisplayAccessibility,
+) -> (PaletteLook, u8) {
+    let (alpha, blur) = if display.reduce_transparency {
+        (1., 0)
+    } else {
+        (window_alpha(prefs.opacity), prefs.blur)
+    };
+    let look = PaletteLook {
+        window_alpha: alpha,
+        reduce_transparency: display.reduce_transparency,
+        increase_contrast: display.increase_contrast,
+    };
+    (look, blur)
+}
 
 /// The appearance a Workspace showing `current` takes on when `shared` is published:
 /// `None` when they are equal, so nothing changes.
@@ -82,22 +114,22 @@ pub(super) fn window_background(backend: BlurBackend, blur: u8) -> WindowBackgro
     }
 }
 
-/// Applies the window opacity of `prefs` to the palette, which every window draws its
-/// backgrounds with, and its blur to `window`; returns the blur backend used. `background`
-/// remembers the last background set, so it is set only on change.
+/// Applies the window opacity of `prefs` and the display settings last read
+/// (`DisplayGlobal`) to the palette, which every window draws its backgrounds with, and the
+/// blur they leave to `window`; returns the blur backend used. `background` remembers the
+/// last background set, so it is set only on change.
 pub(crate) fn apply_look_to_window(
     prefs: &AppearancePrefs,
     window: &mut Window,
     background: &mut Option<WindowBackgroundAppearance>,
     cx: &mut App,
 ) -> BlurBackend {
-    let (opacity, blur) = (prefs.opacity, prefs.blur);
-    appearance::set_palette_look(
-        PaletteLook {
-            window_alpha: window_alpha(opacity),
-        },
-        cx,
-    );
+    let display = cx
+        .try_global::<DisplayGlobal>()
+        .map(|display| display.0)
+        .unwrap_or_default();
+    let (look, blur) = shown_look(prefs, display);
+    appearance::set_palette_look(look, cx);
     let backend = if native_window::set_blur_radius(window, blur_radius(blur)) {
         BlurBackend::WindowServer
     } else {
@@ -405,9 +437,11 @@ mod tests {
     use super::{
         AreaFieldChange, BlurBackend, FieldChange, FontChange, adopted, area_family_entry,
         area_family_of_entry, area_ligature_choices, area_size_choices, blur_label, default_entry,
-        default_size_choices, font_size_label, look_needs_save, opacity_label, terminal_font,
-        window_background, with_font_change, zoom_change,
+        default_size_choices, font_size_label, look_needs_save, opacity_label, shown_look,
+        terminal_font, window_background, with_font_change, zoom_change,
     };
+    use crate::appearance::PaletteLook;
+    use crate::native_window::DisplayAccessibility;
     use crate::workspace::fonts::{FontArea, Fonts, features};
     use gpui_kit::WindowBackgroundAppearance;
     use tandem_core::appearance::{AppearancePrefs, AreaFont, DefaultFont, SYSTEM_FONT};
@@ -738,6 +772,53 @@ mod tests {
         shared.fonts.terminal.size = Some(16.);
         assert_eq!(adopted(&current, &shared), Some(shared.clone()));
         assert_eq!(adopted(&shared, &current), Some(current));
+    }
+
+    #[test]
+    fn shown_look_follows_the_display_settings() {
+        let prefs = AppearancePrefs {
+            opacity: 40,
+            blur: 80,
+            ..AppearancePrefs::default()
+        };
+        assert_eq!(
+            shown_look(&prefs, DisplayAccessibility::default()),
+            (
+                PaletteLook {
+                    window_alpha: 0.4,
+                    reduce_transparency: false,
+                    increase_contrast: false,
+                },
+                80
+            )
+        );
+
+        let (look, blur) = shown_look(
+            &prefs,
+            DisplayAccessibility {
+                reduce_transparency: true,
+                increase_contrast: false,
+            },
+        );
+        assert_eq!(look.window_alpha, 1., "Reduce transparency: opaque");
+        assert!(look.reduce_transparency);
+        assert!(!look.increase_contrast);
+        assert_eq!(blur, 0, "Reduce transparency: no blur");
+
+        let (look, blur) = shown_look(
+            &prefs,
+            DisplayAccessibility {
+                reduce_transparency: false,
+                increase_contrast: true,
+            },
+        );
+        assert_eq!(
+            look.window_alpha, 0.4,
+            "Increase contrast keeps the opacity"
+        );
+        assert!(look.increase_contrast);
+        assert!(!look.reduce_transparency);
+        assert_eq!(blur, 80, "Increase contrast keeps the blur");
     }
 
     #[test]
