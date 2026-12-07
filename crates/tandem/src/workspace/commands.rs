@@ -150,6 +150,8 @@ pub struct CommandSpec {
 pub struct CommandsUi {
     /// The palette's state, created the first time the palette opens.
     palette: Option<Entity<CommandState>>,
+    /// The Recent Projects dialog's state, created the first time it opens (⌃R).
+    recent: Option<Entity<CommandState>>,
     /// Whether the file explorer is shown (⌘B).
     pub(super) explorer_visible: bool,
     /// The bottom panel's tab when ⌘J last hid it, so ⌘J reopens that tab.
@@ -174,6 +176,7 @@ impl Default for CommandsUi {
     fn default() -> Self {
         Self {
             palette: None,
+            recent: None,
             explorer_visible: true,
             last_bottom: BottomTab::Terminal,
             occurrences: None,
@@ -451,6 +454,7 @@ fn view() -> Vec<CommandSpec> {
         spec::<QuickOpen>("Quick Open", View, "⌘P", &[], Global).existing(),
         spec::<ProjectSearch>("Search Project", View, "⇧⌘F", &[], Global).existing(),
         spec::<Changes>("Compare with Disk", View, "⇧⌘D", &[], Global).existing(),
+        spec::<UseDiskVersion>("Use Disk Version", View, "", &[], Global),
         spec::<ToggleTerminal>("Toggle Terminal", View, "⌃`", &[], Global).existing(),
         spec::<ShowProblems>("Show Problems", View, "⇧⌘M", &[], Global).existing(),
         spec::<ZoomIn>("Increase Text Size", View, "⌘=", &[], Global).existing(),

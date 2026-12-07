@@ -48,8 +48,10 @@ use settings::SettingsUi;
 pub use settings::runtime_status;
 use tools::Development;
 
+use crate::confirm::{Confirm, open_confirm};
 use crate::routing::{self, Target};
 use anyhow::{Context as _, Result, anyhow};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{
     EditorState, InputEditsEvent, InputEvent, InputState, Position, TabSize,
 };
@@ -81,6 +83,7 @@ actions!(
         CloseFile,
         ToggleTerminal,
         Changes,
+        UseDiskVersion,
         ZoomIn,
         ZoomOut,
         FormatFile,
@@ -124,10 +127,7 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 /// temporarily absent from the view tree (for example while showing a diff). The Shell
 /// installs the commands that also work in the Agents view (`shell::install_actions`).
 pub fn install_actions(cx: &mut App) {
-    routing::on_workspace::<ShowRecent>(cx, |v, _, c| {
-        v.show_recent = !v.show_recent;
-        c.notify();
-    });
+    routing::on_workspace::<ShowRecent>(cx, |v, w, c| v.open_recent(w, c));
     routing::on_workspace::<Save>(cx, |v, w, c| v.save_formatted(w, c));
     routing::on_workspace::<SaveAll>(cx, |v, _, c| v.save_all(c));
     routing::on_workspace::<SaveCopy>(cx, |v, w, c| v.save_copy(w, c));
@@ -147,6 +147,7 @@ pub fn install_actions(cx: &mut App) {
         Target::Nothing => {}
     });
     routing::on_workspace::<Changes>(cx, |v, w, c| v.show_diff(w, c));
+    routing::on_workspace::<UseDiskVersion>(cx, |v, w, c| v.use_disk(w, c));
     routing::on_workspace::<ZoomIn>(cx, |v, w, c| v.zoom(1.0, w, c));
     routing::on_workspace::<ZoomOut>(cx, |v, w, c| v.zoom(-1.0, w, c));
     routing::on_workspace::<ToggleChat>(cx, |v, _, c| {
@@ -207,7 +208,6 @@ pub struct Workspace {
     status: String,
     error: bool,
     recent: Vec<String>,
-    show_recent: bool,
     panes: PaneUi,
     look: LookUi,
     look_controls: settings_look::LookControls,
@@ -230,7 +230,6 @@ pub struct Workspace {
     /// The visible tab of the panel below the editor; `None` hides the panel.
     bottom: Option<BottomTab>,
     diff: Option<Entity<EditorState>>,
-    close_pending: bool,
     hover: Entity<hover::HoverTip>,
     ide: ide::IdeUi,
     dev: Development,
@@ -311,7 +310,6 @@ impl Workspace {
             status: "Open a folder to start. Editing works without AI.".into(),
             error: false,
             recent,
-            show_recent: false,
             panes,
             look,
             look_controls,
@@ -332,7 +330,6 @@ impl Workspace {
             terminal: None,
             bottom: None,
             diff: None,
-            close_pending: false,
             hover: cx.new(hover::HoverTip::new),
             ide: ide::IdeUi::default(),
         };
@@ -594,7 +591,7 @@ impl Workspace {
                     Err(error) => view.message(format!("Cannot open project: {error:#}"), true, cx),
                     Ok(loaded) => {
                         if view.project.as_ref().is_some_and(|current| current.root == loaded.project.root) {
-                            view.index = loaded.index; view.show_recent = false;
+                            view.index = loaded.index;
                             view.go_to_line(None, window, cx);
                             view.message("Project already open; existing tabs and undo history kept.", false, cx);
                             return;
@@ -607,9 +604,9 @@ impl Workspace {
                         }
                         view.stop_language(cx);
                         view.clear_chat_host(cx);
-                        view.tabs.clear(); view.active = None; view.diff = None; view.close_pending = false; view.branch = None;
+                        view.tabs.clear(); view.active = None; view.diff = None; view.branch = None;
                         view.terminal = None; view.bottom = None; view._watcher = None;
-                        view.project = Some(loaded.project.clone()); view.index = loaded.index; view.show_recent = false;
+                        view.project = Some(loaded.project.clone()); view.index = loaded.index;
                         view.dev.reset(loaded.tools, window, cx);
                         view.host_conversations(cx);
                         view.expanded.clear(); view.search_hits.clear();
@@ -681,7 +678,6 @@ impl Workspace {
         self.attach_ide(&editor, language, unit, window, cx);
         self.active = Some(self.tabs.len() - 1);
         self.diff = None;
-        self.close_pending = false;
         self.changed(cx);
         self.sync_language(cx);
     }
@@ -751,7 +747,6 @@ impl Workspace {
         self.active = Some(index);
         self.invalidate_language(cx);
         self.diff = None;
-        self.close_pending = false;
         self.go_to_line(None, window, cx);
         self.changed(cx);
     }
@@ -914,8 +909,7 @@ impl Workspace {
         }
         self.snapshot_live(cx);
         if self.tabs[index].document.dirty() && !keep_draft {
-            self.close_pending = true;
-            cx.notify();
+            self.ask_to_close(index, window, cx);
             return;
         }
         if let Err(error) = self.flush(cx) {
@@ -927,7 +921,6 @@ impl Workspace {
         self.invalidate_language(cx);
         self.active =
             (!self.tabs.is_empty()).then_some(index.min(self.tabs.len().saturating_sub(1)));
-        self.close_pending = false;
         self.diff = None;
         if self.active.is_some() {
             self.go_to_line(None, window, cx);
@@ -936,6 +929,45 @@ impl Workspace {
         }
         self.changed(cx);
     }
+
+    /// Asks before the tab at `index`, which has unsaved changes, closes. Enter and Escape
+    /// keep editing; **Close and keep draft** closes it and keeps its draft.
+    fn ask_to_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A second ⌘W while a dialog shows does not ask again on top of it.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let paths: Vec<&str> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.document.path.as_str())
+            .collect();
+        let Some(name) = chrome_logic::tab_labels(&paths).into_iter().nth(index) else {
+            return;
+        };
+        let instance = self.tabs[index].instance.clone();
+        let workspace = cx.entity().downgrade();
+        open_confirm(
+            Confirm {
+                title: format!("Close “{name}”?").into(),
+                detail: "It has unsaved changes. They stay as a draft, which comes back when you open the file again.".into(),
+                keep: "Keep editing".into(),
+                act: "Close and keep draft".into(),
+            },
+            move |window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    // Only the file the question named closes.
+                    let asked = workspace.active.and_then(|i| workspace.tabs.get(i));
+                    if asked.is_some_and(|tab| tab.instance == instance) {
+                        workspace.close_file(true, window, cx);
+                    }
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
     fn show_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.diff.is_some() {
             self.diff = None;
@@ -987,6 +1019,10 @@ impl Workspace {
     }
 
     fn use_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.and_then(|i| self.tabs.get(i)).is_none() {
+            self.message("Open a file first.", false, cx);
+            return;
+        }
         if let Err(error) = self.flush(cx) {
             self.message(
                 format!("Cannot preserve current draft: {error:#}"),

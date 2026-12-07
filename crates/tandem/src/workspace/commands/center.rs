@@ -137,6 +137,15 @@ pub fn center_rows(query: &str, files: &[String], specs: &[CommandSpec]) -> Vec<
         .collect()
 }
 
+/// The row of the recent project at `root`: its folder's name, then the whole path.
+pub fn recent_row(root: &str) -> (String, String) {
+    let name = Path::new(root)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.to_owned());
+    (name, root.to_owned())
+}
+
 impl Workspace {
     /// Opens the command center with `prefix` as its query: `""` finds files (⌘P), `">"`
     /// lists the commands (⇧⌘P), `"#"` finds the symbols of the project (⌘T). Closes it
@@ -243,6 +252,91 @@ impl Workspace {
         });
     }
 
+    /// Opens Recent Projects (⌃R): the last projects opened, to search and pick from with
+    /// the keyboard. Closes it instead when a dialog is already open.
+    pub(in crate::workspace) fn open_recent(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            return;
+        }
+        let state = self
+            .commands
+            .recent
+            .get_or_insert_with(|| cx.new(|cx| CommandState::new(window, cx)))
+            .clone();
+        state.update(cx, |state, cx| state.set_query("", window, cx));
+        let weak = cx.entity().downgrade();
+        let first = Cell::new(true);
+        // Dialogs are drawn outside the workspace, so they do not inherit its font features.
+        let face = self.look.fonts.interface.clone();
+        let roots: Rc<Vec<String>> = Rc::new(self.recent.iter().take(12).cloned().collect());
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                let focus = state.read(cx).focus_handle(cx);
+                focus.focus(window, cx);
+            }
+            let items = roots.iter().map(|root| {
+                let (name, path) = recent_row(root);
+                let (label, detail) = (name.clone(), path.clone());
+                CommandItem::new()
+                    .label(name)
+                    // The search also finds a project by its path.
+                    .keywords([path])
+                    .icon(Lucide::Folder)
+                    .child(move |_, cx| {
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_between()
+                            .gap_4()
+                            .child(label.clone())
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(detail.clone()),
+                            )
+                    })
+            });
+            let none_saved = roots.is_empty();
+            let (weak, roots) = (weak.clone(), roots.clone());
+            dialog.close_button(false).w(px(560.)).p_0().child(
+                Palette::new(&state)
+                    .face_family(&face)
+                    .bordered(false)
+                    .filterable(true)
+                    .placeholder("Search recent projects")
+                    .items(items)
+                    .empty(move |_, _, cx| {
+                        div()
+                            .py_6()
+                            .w_full()
+                            .text_center()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if none_saved {
+                                "No recent projects"
+                            } else {
+                                "No matching projects"
+                            })
+                    })
+                    .on_confirm(move |index, window, cx| {
+                        // The toolkit filters the rows but gives each one's index in `roots`.
+                        let Some(root) = roots.get(index.row).cloned() else {
+                            return;
+                        };
+                        window.close_dialog(cx);
+                        let _ = weak.update(cx, |_, cx| {
+                            cx.emit(WorkspaceEvent::OpenFolder(PathBuf::from(root)))
+                        });
+                    }),
+            )
+        });
+    }
+
     /// Runs the registry command at `index`. `close_dialog` has already put the focus back
     /// where it was before the command center opened, and `dispatch_action` targets the
     /// focused element, so toolkit actions reach the editor and Tandem actions their
@@ -275,7 +369,7 @@ mod tests {
     use super::super::commands;
     use super::{
         CenterEntry, CenterRow, MAX_FILE_ROWS, center_rows, is_command_query, is_symbol_query,
-        symbol_rows,
+        recent_row, symbol_rows,
     };
     use std::path::{Path, PathBuf};
     use tandem_lsp::features::symbols::SymbolHit;
@@ -459,5 +553,14 @@ mod tests {
         let selection = center_rows(">selection", &[], &specs);
         assert!(selection.iter().any(|row| row.label == "Select Line"));
         assert!(center_rows(">no such command", &[], &specs).is_empty());
+    }
+
+    #[test]
+    fn recent_row_names_the_folder() {
+        assert_eq!(
+            recent_row("/Users/a/code/tandem"),
+            ("tandem".into(), "/Users/a/code/tandem".into())
+        );
+        assert_eq!(recent_row("/"), ("/".into(), "/".into()));
     }
 }

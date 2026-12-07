@@ -405,7 +405,6 @@ impl Workspace {
                 (!self.tabs.is_empty()).then(|| old_active.min(self.tabs.len().saturating_sub(1)))
             });
         self.invalidate_language(cx);
-        self.close_pending = false;
         self.diff = None;
         if self.active.is_some() {
             self.go_to_line(None, window, cx);

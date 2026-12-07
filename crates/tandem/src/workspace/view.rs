@@ -526,38 +526,6 @@ impl Workspace {
                         ),
                 )
             })
-            .when(self.close_pending, |d| {
-                d.child(
-                    div()
-                        .h_flex()
-                        .flex_wrap()
-                        .p_2()
-                        .gap_2()
-                        .bg(p.warning_surface)
-                        .text_color(p.warning)
-                        .face(&self.look.fonts.interface)
-                        .child("Unsaved changes")
-                        .child(
-                            compact_button(
-                                Button::new("keep-draft-close"),
-                                "Keep Draft & Close",
-                                cx,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.close_file(true, window, cx)
-                                }),
-                            ),
-                        )
-                        .child(
-                            compact_button(Button::new("cancel-close"), "Keep Editing", cx)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_pending = false;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
             .child(
                 div()
                     .flex_1()
@@ -794,42 +762,6 @@ impl Render for Workspace {
             // Everything inside inherits the interface font unless it sets its own.
             .face(&self.look.fonts.interface)
             .child(self.title_bar(cx))
-            .when(self.show_recent, |d| {
-                d.child(
-                    vertical_scroll("recent-projects-list")
-                        .aria_label("Recent projects")
-                        .v_flex()
-                        .min_w_0()
-                        .min_h_0()
-                        .max_h(relative(0.25))
-                        .flex_shrink_0()
-                        .p_2()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(p.border)
-                        .bg(p.surface)
-                        .child(
-                            interface_text(TextRole::Title, cx)
-                                .font_semibold()
-                                .child("Recent projects"),
-                        )
-                        .children(self.recent.iter().take(8).enumerate().map(|(index, root)| {
-                            let path = PathBuf::from(root);
-                            navigation_button(
-                                path_button(Button::new(("recent-list", index)), root.clone(), cx),
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.show_recent = false;
-                                    cx.emit(WorkspaceEvent::OpenFolder(path.clone()));
-                                    cx.notify();
-                                },
-                            ))
-                        })),
-                )
-            })
             .child(
                 div()
                     .h_flex()

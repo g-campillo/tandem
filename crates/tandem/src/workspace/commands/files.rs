@@ -72,7 +72,6 @@ impl Workspace {
         self.active = active
             .and_then(|path| self.tabs.iter().position(|tab| tab.document.path == path))
             .or_else(|| (!self.tabs.is_empty()).then_some(0));
-        self.close_pending = false;
         self.diff = None;
         if self.active.is_some() {
             self.go_to_line(None, window, cx);
