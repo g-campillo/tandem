@@ -1074,6 +1074,11 @@ impl Render for TerminalView {
             )
         });
         let cursor = self.cursor_overlay(cell, line, cx);
+        let ring = if self.focus.is_focused(window) {
+            cx.theme().ring
+        } else {
+            Hsla::transparent_black()
+        };
         div()
             .id("human-terminal")
             .role(Role::Group)
@@ -1100,7 +1105,14 @@ impl Render for TerminalView {
                 root.h(px(view_height(&self.font))).flex_shrink_0()
             })
             .overflow_hidden()
-            .p_2()
+            // The view clips what lies outside it, so the toolkit's focus ring, drawn outside
+            // the edge, would not show. A border inside the edge carries the focus instead,
+            // transparent without it so nothing moves. The padding gives up the border's
+            // pixel, so the content keeps the inset the panel's sizing counts on.
+            .border_1()
+            .border_color(ring)
+            .rounded(cx.theme().radius_lg)
+            .p(window.rem_size() * 0.5 - px(1.))
             .text_color(cx.theme().foreground)
             .child(
                 div()

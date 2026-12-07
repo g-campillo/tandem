@@ -68,6 +68,11 @@ fn offset_for_key(
     })
 }
 
+/// Pure: the child to scroll into view now: `now` when it is not the one revealed last.
+pub fn reveal_needed(last: Option<usize>, now: Option<usize>) -> Option<usize> {
+    now.filter(|now| Some(*now) != last)
+}
+
 /// Pure: the axes a box whose content overflows as `overflow` says (taller, wider)
 /// scrolls along from the keyboard, up and down first.
 fn scroll_axes(overflow: (bool, bool)) -> Vec<Axis> {
@@ -264,6 +269,10 @@ pub struct SideScroll {
     strip: bool,
     /// Make the area a Tab stop that scrolls from the keyboard.
     keyboard: bool,
+    /// The child to scroll into view when it is not the one revealed last.
+    reveal: Option<usize>,
+    /// Centre the children on the row's cross axis.
+    center: bool,
 }
 
 /// A [`SideScroll`] with `id`, which keeps its scroll position between frames.
@@ -274,6 +283,8 @@ pub fn side_scroll(id: impl Into<ElementId>) -> SideScroll {
         children: Vec::new(),
         strip: true,
         keyboard: true,
+        reveal: None,
+        center: false,
     }
 }
 
@@ -289,6 +300,20 @@ impl SideScroll {
     /// as for a row of controls that are Tab stops themselves.
     pub fn keyboard(mut self, on: bool) -> Self {
         self.keyboard = on;
+        self
+    }
+
+    /// Scrolls the child at this index into view when it differs from the one revealed
+    /// last, as for the active tab of a tab bar. Only the area's own children count, so
+    /// add the items directly, without a wrapper.
+    pub fn reveal(mut self, index: Option<usize>) -> Self {
+        self.reveal = index;
+        self
+    }
+
+    /// Centres the children vertically in the area.
+    pub fn center_children(mut self) -> Self {
+        self.center = true;
         self
     }
 }
@@ -319,6 +344,16 @@ impl RenderOnce for SideScroll {
         // strip follow it (the toolkit's always-shown bar shows even when nothing
         // overflows); the canvas below asks for another frame when it changes.
         let wide = handle.max_offset().x > px(0.);
+        // The handle scrolls to the child at the next layout, once it knows where it is.
+        let revealed = window.use_keyed_state(
+            SharedString::from(format!("{}-revealed", self.id)),
+            cx,
+            |_, _| None::<usize>,
+        );
+        if let Some(index) = reveal_needed(*revealed.read(cx), self.reveal) {
+            handle.scroll_to_item(index);
+            revealed.update(cx, |last, _| *last = Some(index));
+        }
         let area = div()
             .id(self.id.clone())
             .track_scroll(&handle)
@@ -326,6 +361,7 @@ impl RenderOnce for SideScroll {
             .flex_row()
             .flex_1()
             .min_w_0()
+            .when(self.center, |area| area.items_center())
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .when(wide && self.strip, |area| area.pb(px(BAR_SPACE)))
@@ -510,7 +546,7 @@ pub fn overflow_watch(handle: ScrollHandle, drawn: (bool, bool)) -> impl IntoEle
 
 #[cfg(test)]
 mod tests {
-    use super::{bar_room, offset_for_key, scroll_axes, scroll_for_key};
+    use super::{bar_room, offset_for_key, reveal_needed, scroll_axes, scroll_for_key};
     use gpui_kit::component::scroll::Scrollbar;
     use gpui_kit::{Axis, point, px, size};
 
@@ -646,6 +682,13 @@ mod tests {
             None
         );
         assert_eq!(offset_for_key(&[], "down", offset, max, page), None);
+    }
+
+    #[test]
+    fn reveal_only_a_new_index() {
+        assert_eq!(reveal_needed(None, Some(2)), Some(2));
+        assert_eq!(reveal_needed(Some(2), Some(2)), None);
+        assert_eq!(reveal_needed(Some(2), None), None);
     }
 
     #[test]

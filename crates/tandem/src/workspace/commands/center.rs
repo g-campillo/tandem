@@ -137,6 +137,26 @@ pub fn center_rows(query: &str, files: &[String], specs: &[CommandSpec]) -> Vec<
         .collect()
 }
 
+/// What the command center lists when no row answers `query`: the symbol search's
+/// progress or why it cannot search, else that nothing matches.
+pub fn center_empty_text(
+    query: &str,
+    searching: bool,
+    refusal: Option<&'static str>,
+) -> &'static str {
+    if is_symbol_query(query) {
+        match (searching, refusal) {
+            (true, _) => "Searching symbols…",
+            (false, Some(refusal)) => refusal,
+            (false, None) => "No symbols match.",
+        }
+    } else if is_command_query(query) {
+        "No commands match."
+    } else {
+        "No files match."
+    }
+}
+
 /// The row of the recent project at `root`: its folder's name, then the whole path.
 pub fn recent_row(root: &str) -> (String, String) {
     let name = Path::new(root)
@@ -181,22 +201,35 @@ impl Workspace {
             // The dialog is drawn again whenever the query changes, so the rows always
             // answer the query on screen. The toolkit's own filter is off.
             let query = state.read(cx).query(cx);
-            let rows = if is_symbol_query(&query) {
+            let (rows, pending, refusal) = if is_symbol_query(&query) {
                 // The language server answers later; the search redraws the dialog then.
                 let rest = query.trim_start()[1..].trim();
                 weak.update(cx, |view, cx| {
                     view.request_workspace_symbols(rest, window, cx);
-                    view.project
+                    let rows = view
+                        .project
                         .as_ref()
                         .map(|project| symbol_rows(view.workspace_symbol_hits(), &project.root))
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    (
+                        rows,
+                        view.workspace_symbols_pending(),
+                        view.workspace_symbols_refusal(),
+                    )
                 })
                 .unwrap_or_default()
             } else {
-                weak.upgrade()
+                let rows = weak
+                    .upgrade()
                     .map(|view| center_rows(&query, &view.read(cx).index.files, &commands()))
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                (rows, false, None)
             };
+            // The search field spins while the server searches; the toolkit hides the empty
+            // text meanwhile.
+            if state.read(cx).is_loading() != pending {
+                state.update(cx, |state, cx| state.set_loading(pending, window, cx));
+            }
             *shown.borrow_mut() = rows.iter().map(|row| row.entry.clone()).collect();
             let items = rows.into_iter().map(|row| {
                 let icon = match row.entry {
@@ -232,6 +265,15 @@ impl Workspace {
                     .filterable(false)
                     .placeholder("Search files by name · > commands · # symbols")
                     .items(items)
+                    .empty(move |_, _, cx| {
+                        div()
+                            .py_6()
+                            .w_full()
+                            .text_center()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(center_empty_text(&query, pending, refusal))
+                    })
                     .on_confirm(move |index, window, cx| {
                         let entry = shown.borrow().get(index.row).cloned();
                         window.close_dialog(cx);
@@ -368,8 +410,8 @@ mod tests {
     // and shadow Rust's `#[test]`.
     use super::super::commands;
     use super::{
-        CenterEntry, CenterRow, MAX_FILE_ROWS, center_rows, is_command_query, is_symbol_query,
-        recent_row, symbol_rows,
+        CenterEntry, CenterRow, MAX_FILE_ROWS, center_empty_text, center_rows, is_command_query,
+        is_symbol_query, recent_row, symbol_rows,
     };
     use std::path::{Path, PathBuf};
     use tandem_lsp::features::symbols::SymbolHit;
@@ -553,6 +595,16 @@ mod tests {
         let selection = center_rows(">selection", &[], &specs);
         assert!(selection.iter().any(|row| row.label == "Select Line"));
         assert!(center_rows(">no such command", &[], &specs).is_empty());
+    }
+
+    #[test]
+    fn center_empty_text_explains_an_empty_list() {
+        assert_eq!(center_empty_text("#foo", true, None), "Searching symbols…");
+        let refusal = "Workspace symbols need the language tools of the open file.";
+        assert_eq!(center_empty_text("#foo", false, Some(refusal)), refusal);
+        assert_eq!(center_empty_text("#foo", false, None), "No symbols match.");
+        assert_eq!(center_empty_text(">x", false, None), "No commands match.");
+        assert_eq!(center_empty_text("x", false, None), "No files match.");
     }
 
     #[test]

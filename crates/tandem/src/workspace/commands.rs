@@ -168,6 +168,8 @@ pub struct CommandsUi {
     history_paused: bool,
     /// The Go to Line dialog's input, created the first time the dialog opens.
     line_input: Option<Entity<InputState>>,
+    /// Whether the Go to Line dialog was given an entry it cannot use since it opened.
+    line_error: bool,
     /// Paths of closed tabs, most recent last (⇧⌘T).
     closed: Vec<String>,
 }
@@ -185,6 +187,7 @@ impl Default for CommandsUi {
             history_epoch: 0,
             history_paused: false,
             line_input: None,
+            line_error: false,
             closed: Vec::new(),
         }
     }

@@ -130,9 +130,9 @@ impl Workspace {
                             .font_semibold()
                             .text_color(p.secondary_foreground)
                             .child(match self.sidebar {
-                                Sidebar::Files => "EXPLORER",
-                                Sidebar::Search => "SEARCH",
-                                Sidebar::New => "NEW FILE",
+                                Sidebar::Files => "Explorer",
+                                Sidebar::Search => "Search",
+                                Sidebar::New => "New file",
                             }),
                     )
                     .child(
@@ -325,6 +325,7 @@ impl Workspace {
                     .items_center()
                     .flex_none()
                     .h(px(row_height(26., size)))
+                    .when(index > 0, |tab| tab.ml_1())
                     .px_1()
                     .gap_1()
                     .rounded(px(RADIUS_CONTROL))
@@ -379,22 +380,19 @@ impl Workspace {
             .min_w_0()
             .child(
                 // Full height, so a bar for many tabs runs along the bar's bottom edge.
+                // The tabs are the area's own children, so the active one can be scrolled
+                // into view.
                 side_scroll("tab-list")
                     .bar_over_content()
                     // Each tab is a Tab stop already.
                     .keyboard(false)
+                    .center_children()
+                    .reveal(self.active)
                     .h_full()
                     .flex_1()
                     .min_w_0()
                     .px_2()
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_1()
-                            .flex_none()
-                            .children(tabs),
-                    ),
+                    .children(tabs),
             )
             .child(actions)
             .into_any_element()
@@ -485,7 +483,9 @@ impl Workspace {
                                 }),
                         )
                     })
-                    .child("⌘P opens files · ⌘N creates a file · ⌘S saves")
+                    .when(self.project.is_some(), |d| {
+                        d.child("⌘P opens files · ⌘N creates a file · ⌘S saves")
+                    })
                     .children(recent),
             );
         let ide = editor

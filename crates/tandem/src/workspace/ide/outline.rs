@@ -69,7 +69,7 @@ impl Workspace {
                         .face_sized(face, face.size - 2.)
                         .font_semibold()
                         .text_color(p.secondary_foreground)
-                        .child("OUTLINE"),
+                        .child("Outline"),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.ide.outline_collapsed = !this.ide.outline_collapsed;

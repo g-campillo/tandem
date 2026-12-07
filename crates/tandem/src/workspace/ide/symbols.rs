@@ -24,6 +24,12 @@ pub(super) struct SymbolSearch {
     hits: Vec<SymbolHit>,
     /// The search waiting or in flight; dropping it cancels it.
     task: Option<Task<()>>,
+    /// Whether a search is waiting or in flight: from when one is scheduled until the
+    /// server's reply, or the refusal, arrives.
+    pending: bool,
+    /// Why the latest search could not ask a server, for the command center to show; None
+    /// once a server is asked.
+    refusal: Option<&'static str>,
 }
 
 /// The language server's symbols for a query, or `None` when the code changed before the
@@ -31,7 +37,7 @@ pub(super) struct SymbolSearch {
 type SymbolReply = Result<Option<Vec<SymbolHit>>>;
 
 /// The active tab and its language server when the server is ready and finds workspace
-/// symbols; otherwise what the status line says instead.
+/// symbols; otherwise why it cannot search, which the command center shows instead.
 fn symbol_target(target: Option<IdeTarget>) -> Result<(IdeTarget, LanguageManager), &'static str> {
     let target = target.ok_or("Open a file to search workspace symbols.")?;
     let manager = target
@@ -51,8 +57,7 @@ impl Workspace {
     /// Searches the workspace symbols matching `query` after [`DELAY`], replacing a
     /// search still waiting or in flight; a query already searched for asks nothing. The
     /// command center calls this while it draws its dialog, so nothing here notifies the
-    /// workspace at once: the search updates the status line and redraws the window when it
-    /// runs.
+    /// workspace at once: the search redraws the window when it runs.
     pub(in crate::workspace) fn request_workspace_symbols(
         &mut self,
         query: &str,
@@ -65,6 +70,7 @@ impl Workspace {
         }
         search.query = Some(query.to_owned());
         search.epoch += 1;
+        search.pending = true;
         let (epoch, query) = (search.epoch, query.to_owned());
         search.task = Some(cx.spawn_in(window, async move |view, cx| {
             smol::Timer::after(DELAY).await;
@@ -87,6 +93,16 @@ impl Workspace {
         &self.ide.symbols.hits
     }
 
+    /// Whether the command center's symbol search is waiting or in flight.
+    pub(in crate::workspace) fn workspace_symbols_pending(&self) -> bool {
+        self.ide.symbols.pending
+    }
+
+    /// Why the command center's latest symbol search could not ask a language server.
+    pub(in crate::workspace) fn workspace_symbols_refusal(&self) -> Option<&'static str> {
+        self.ide.symbols.refusal
+    }
+
     /// Forgets the last search and cancels it, so that a command center opened again asks
     /// the server afresh even for the same query.
     pub(in crate::workspace) fn reset_workspace_symbols(&mut self) {
@@ -99,7 +115,8 @@ impl Workspace {
 
     /// Asks the language server of the active tab's file for the symbols matching
     /// `query`, once it has the open files' text. Without a server that is ready and finds
-    /// workspace symbols, the hits are cleared and the status line says why.
+    /// workspace symbols, the hits are cleared and the refusal kept, for the command center
+    /// to say why.
     fn symbol_request(
         &mut self,
         query: String,
@@ -111,12 +128,15 @@ impl Workspace {
         let (target, manager) = match symbol_target(self.active_ide_target()) {
             Ok(found) => found,
             Err(refusal) => {
-                self.ide.symbols.hits.clear();
-                self.message(refusal, false, cx);
+                let search = &mut self.ide.symbols;
+                search.hits.clear();
+                search.pending = false;
+                search.refusal = Some(refusal);
                 window.refresh();
                 return None;
             }
         };
+        self.ide.symbols.refusal = None;
         let text = target.editor.read(cx).text().to_string();
         self.sync_language(cx);
         let (file, instance) = (target.file, target.instance);
@@ -150,6 +170,7 @@ impl Workspace {
         if search.epoch != epoch {
             return;
         }
+        search.pending = false;
         match reply {
             Ok(Some(hits)) => search.hits = hits,
             Ok(None) => search.query = None,
