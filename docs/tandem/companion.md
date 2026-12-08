@@ -290,7 +290,7 @@ The message box has a **+** button at its left and Send at its bottom right, wit
 
 **The @ list.** An `@` at the start of a word opens a list of files to attach:
 
-- A bare word, such as `@cli`, searches the project's files and ranks them as Quick Open does. The project's file index is read in the background (`Listing the project's files…`) and used again for 30 seconds.
+- A bare word, such as `@cli`, searches the project's files and ranks them as Quick Open does. The project's file index is read in the background (`Listing the project’s files…`) and used again for 30 seconds.
 - A path that starts with `/` or `~`, such as `@~/Desktop/` or `@/tmp/`, lists that folder, read in the background: the entries whose name starts with what follows the last `/` (case ignored), folders first, then by name, at most 200. Hidden entries show only when that part starts with `.`. Picking a folder writes it into the message with a `/` after it and keeps the list open on its contents, so a path is built one folder at a time. Such a path may hold spaces.
 - Picking a file attaches it and takes its `@…` word out of the message.
 
