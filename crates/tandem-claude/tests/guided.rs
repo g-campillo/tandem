@@ -1220,9 +1220,9 @@ fn a_restart_shows_the_same_step_and_guidance_without_a_turn() {
     harness.finish();
 }
 
-// ----- Finishing a task: Commit, Commit & push, Close task -----
+// ----- Finishing a task: Commit, Commit & push, Close conversation -----
 
-const TASK_CLOSED: &str = "Task closed.";
+const TASK_CLOSED: &str = "Conversation closed.";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
 const NO_PLAN_TO_COMMIT: &str = "Can’t commit: this conversation has no plan.";
 

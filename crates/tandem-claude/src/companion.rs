@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use tandem_core::attachment::{MAX_ATTACHMENTS, TOO_MANY};
 use tandem_core::chat::{
     ActivityKind, Builder, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode,
-    NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult, WhileWorking,
+    PermissionMode, Phase, Plan, TaskSummary, ToolResult, WhileWorking, is_untitled,
 };
 use tandem_core::{Project, Store, new_id, normalized_relative, now_ms};
 
@@ -78,11 +78,10 @@ const COMMIT: &str = "Commit the changes";
 const COMMIT_AND_PUSH: &str = "Commit and push the changes";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
 const NO_PLAN_TO_COMMIT: &str = "Can’t commit: this conversation has no plan.";
-const TASK_CLOSED: &str = "Task closed.";
+const TASK_CLOSED: &str = "Conversation closed.";
 /// The banner for a guided command (a step's guidance, "Check my work", a takeover) in a
 /// conversation where Claude builds.
-pub(crate) const CLAUDE_BUILDS: &str =
-    "Claude builds in this conversation. Set Who builds to Me to use the plan and its steps.";
+pub(crate) const CLAUDE_BUILDS: &str = "Claude builds in this conversation. Choose I build under Who builds to use the plan and its steps.";
 /// The answer to `propose_plan` during an agent turn.
 const AGENT_NO_PLAN: &str =
     "Claude builds in this conversation, so there is no plan to propose. Do the work directly.";
@@ -1685,7 +1684,7 @@ impl Controller {
         let problem = if !matches!(state.connection, Connection::Ready { .. }) {
             Some(NOT_CONNECTED)
         } else if state.task.is_none() {
-            Some("There is no task to send this to.")
+            Some("There is no conversation to send this to.")
         } else if text.is_empty() && message.attachments.is_empty() {
             Some("Type a message.")
         } else if text.chars().count() > MAX_MESSAGE_CHARS {
@@ -1745,7 +1744,7 @@ impl Controller {
         });
         let mut naming = None;
         // Files sent alone leave the task to be named by the first message with text.
-        if task.title == NEW_TASK_TITLE && !text.is_empty() {
+        if is_untitled(&task.title) && !text.is_empty() {
             task.title = title_from(text.lines().next().unwrap_or(text));
             naming = Some(PendingName {
                 task: task.id.clone(),
@@ -1943,8 +1942,8 @@ impl Controller {
         self.start_turn(TurnKind::Chat, prompt, Policy::Guided);
     }
 
-    /// "Close task" on the Task complete card: marks the finished task closed, which takes
-    /// the card away. The task stays selected and its chat usable. Works without Claude.
+    /// "Close conversation" on the Task complete card: marks the finished task closed, which
+    /// takes the card away. The task stays selected and its chat usable. Works without Claude.
     fn close_task(&mut self) {
         let state = self.snapshot();
         let Some(task) = state

@@ -147,12 +147,12 @@ pub fn help_languages<'a>(saved: impl IntoIterator<Item = &'a str>) -> Vec<(Stri
     rows
 }
 
-/// The title of a check card: Claude's verdict on one step or on the whole task.
+/// The title of a check card: Claude's verdict on one step or on the whole plan.
 pub fn check_title(result: &CheckResult) -> String {
     match (result.step, result.passed) {
         (Some(step), true) => format!("Step {} looks right", step + 1),
         (Some(step), false) => format!("Step {} needs changes", step + 1),
-        (None, true) => "The task meets its \"done when\" criteria".into(),
+        (None, true) => "The plan’s “done when” criteria are met".into(),
         (None, false) => "Not done yet".into(),
     }
 }
@@ -481,8 +481,8 @@ mod tests {
     fn task_menu_name_names_the_menu_the_task_and_its_phase() {
         let cases = [
             (
-                Some(("New task", Phase::Discuss, false)),
-                "Task menu: New task (Discuss)",
+                Some(("New conversation", Phase::Discuss, false)),
+                "Task menu: New conversation (Discuss)",
             ),
             (
                 Some(("Add a --json flag to the CLI", Phase::Plan, false)),
@@ -994,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn check_title_names_the_step_or_the_task_and_the_verdict() {
+    fn check_title_names_the_step_or_the_plan_and_the_verdict() {
         let result = |step, passed| CheckResult {
             step,
             passed,
@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(check_title(&result(Some(2), false)), "Step 3 needs changes");
         assert_eq!(
             check_title(&result(None, true)),
-            "The task meets its \"done when\" criteria"
+            "The plan’s “done when” criteria are met"
         );
         assert_eq!(check_title(&result(None, false)), "Not done yet");
     }

@@ -15,8 +15,7 @@ use tandem_claude::prompts::AGENT_LINE;
 use tandem_claude::{ChatState, Command, Connection, TakeoverRequest, TurnKind};
 use tandem_core::chat::{Builder, ChatPrefs, ChatTask, ItemKind, Phase, Plan, PlanStep, StepKind};
 
-const CLAUDE_BUILDS: &str =
-    "Claude builds in this conversation. Set Who builds to Me to use the plan and its steps.";
+const CLAUDE_BUILDS: &str = "Claude builds in this conversation. Choose I build under Who builds to use the plan and its steps.";
 const AGENT_NO_PLAN: &str =
     "Claude builds in this conversation, so there is no plan to propose. Do the work directly.";
 /// The banner for an empty message, which no guided command sets.

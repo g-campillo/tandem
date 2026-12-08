@@ -9,7 +9,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const DEFAULT_MODEL: &str = "default";
-pub const NEW_TASK_TITLE: &str = "New task";
+pub const NEW_TASK_TITLE: &str = "New conversation";
+/// The title new conversations had before this build. A conversation still titled so
+/// is untitled too.
+const LEGACY_NEW_TASK_TITLE: &str = "New task";
+
+/// Whether `title` is the title of a conversation that has not been named yet.
+pub fn is_untitled(title: &str) -> bool {
+    title == NEW_TASK_TITLE || title == LEGACY_NEW_TASK_TITLE
+}
 
 const MAX_GOAL_CHARS: usize = 500;
 const MAX_DONE_WHEN: usize = 10;
@@ -205,10 +213,11 @@ pub enum Builder {
 impl Builder {
     pub const ALL: [Builder; 2] = [Builder::Claude, Builder::Me];
 
-    pub fn label(self) -> &'static str {
+    /// Its name in the Who builds picker, the picker's menu and the Who builds card.
+    pub const fn label(self) -> &'static str {
         match self {
-            Builder::Claude => "Claude",
-            Builder::Me => "Me",
+            Builder::Claude => "Claude builds",
+            Builder::Me => "I build",
         }
     }
 }
@@ -991,8 +1000,8 @@ pub struct ChatTask {
     pub session_started: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    /// The user closed the finished task with "Close task": its Task complete card is gone
-    /// and the task menu lists it as Closed. Its chat stays usable. Tasks saved before
+    /// The user closed the finished task with "Close conversation": its Task complete card
+    /// is gone and the task menu lists it as Closed. Its chat stays usable. Tasks saved before
     /// tasks could be closed read as open.
     #[serde(default)]
     pub closed: bool,
@@ -1264,6 +1273,19 @@ mod tests {
         for (wire, expected) in cases {
             assert_eq!(ActivityKind::from_wire(wire), expected, "{wire}");
         }
+    }
+
+    #[test]
+    fn untitled_covers_the_old_title() {
+        assert!(is_untitled("New conversation"));
+        assert!(is_untitled("New task"));
+        assert!(!is_untitled("Fix the parser"));
+    }
+
+    #[test]
+    fn builder_labels_say_who_builds() {
+        assert_eq!(Builder::Claude.label(), "Claude builds");
+        assert_eq!(Builder::Me.label(), "I build");
     }
 
     #[test]

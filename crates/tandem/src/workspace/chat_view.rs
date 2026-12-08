@@ -52,9 +52,9 @@ use tandem_core::chat::{
     HelpLevel, ItemKind, Plan, StepKind,
 };
 
-const NO_PROJECT: &str = "Open a folder to start a task with Claude.";
+const NO_PROJECT: &str = "Open a folder to start a conversation with Claude.";
 const IGNORED_NOT_TRACKED: &str = "Files in ignored folders (like target/ or node_modules/) aren't tracked, so Undo can't restore them.";
-const WHO_BUILDS: &str = "Claude builds: Claude edits the project's files directly. Me: you write the code with Claude's guidance.";
+const WHO_BUILDS: &str = "Claude builds: Claude edits the project’s files directly. I build: you write the code with Claude’s guidance.";
 
 /// A menu item handler that sends `command` to the companion.
 fn on_command(
@@ -1833,8 +1833,8 @@ impl ConversationView {
     }
 
     /// The task passed its final check: the goal, what the task took, and Commit and Commit
-    /// & push (in a git project), which Claude carries out, and Close task. It sits on the
-    /// timeline with a green dot, like the cards in the transcript.
+    /// & push (in a git project), which Claude carries out, and Close conversation. It sits on
+    /// the timeline with a green dot, like the cards in the transcript.
     fn done_card(&self, card: DoneCard, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
@@ -1849,9 +1849,9 @@ impl ConversationView {
                 .disabled(!card.can_act)
                 .on_click(cx.listener(move |this, _, _, _| this.send(Command::CommitWork { push })))
         };
-        let close = compact_button(Button::new("chat-close-task"), "Close task", cx)
+        let close = compact_button(Button::new("chat-close-task"), "Close conversation", cx)
             .icon(Lucide::CircleCheckBig)
-            .tooltip("Mark the task closed. Its chat stays open.")
+            .tooltip("Mark the conversation closed. Its chat stays open.")
             .disabled(!card.can_close)
             .on_click(cx.listener(|this, _, _, _| this.send(Command::CloseTask)));
         let buttons = div()
@@ -1865,7 +1865,7 @@ impl ConversationView {
                         "chat-commit",
                         "Commit",
                         false,
-                        "Claude commits this task's changes",
+                        "Claude commits this conversation’s changes",
                     )
                     .primary(),
                 )
@@ -1873,7 +1873,7 @@ impl ConversationView {
                     "chat-commit-push",
                     "Commit & push",
                     true,
-                    "Claude commits this task's changes and pushes the branch",
+                    "Claude commits this conversation’s changes and pushes the branch",
                 ))
             })
             .child(if card.git { close } else { close.primary() });
@@ -2276,8 +2276,8 @@ fn model_menu(
         .into_any_element()
 }
 
-/// The Who builds picker: Claude, who edits the project's files directly, or Me, the guided
-/// flow.
+/// The Who builds picker: "Claude builds", where Claude edits the project's files directly,
+/// or "I build", the guided flow.
 fn builder_menu(
     state: &ChatState,
     text: &PickerText,

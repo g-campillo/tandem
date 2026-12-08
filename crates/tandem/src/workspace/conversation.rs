@@ -38,18 +38,19 @@ use tandem_core::chat::{Attachment, Builder, Mode, Phase};
 /// up to this many lines; a longer message scrolls inside the box.
 const COMPOSER_MAX_LINES: usize = 8;
 
-/// The choices of the Who builds card: the builder, its icon, its name and what it means.
+/// The choices of the Who builds card: the builder, its icon, its name (the Who builds
+/// picker's, so the two can't drift) and what it means.
 const BUILDER_CHOICES: [(Builder, Lucide, &str, &str); 2] = [
     (
         Builder::Claude,
         Lucide::Bot,
-        "Claude builds",
+        Builder::Claude.label(),
         "Claude does the work and edits the files directly.",
     ),
     (
         Builder::Me,
         Lucide::Hammer,
-        "I build",
+        Builder::Me.label(),
         "Claude guides you step by step; you write the code.",
     ),
 ];

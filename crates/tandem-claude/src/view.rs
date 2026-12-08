@@ -299,7 +299,7 @@ pub struct DoneCard {
     pub git: bool,
     /// Claude is connected and no turn runs: Commit and Commit & push work.
     pub can_act: bool,
-    /// No turn runs: Close task works, also without Claude.
+    /// No turn runs: Close conversation works, also without Claude.
     pub can_close: bool,
 }
 

@@ -496,7 +496,7 @@ pub enum Command {
     CommitWork {
         push: bool,
     },
-    /// "Close task" on the Task complete card: mark the finished task closed.
+    /// "Close conversation" on the Task complete card: mark the finished task closed.
     CloseTask,
     Reconnect,
     /// Closes the session and the helper when the conversation is idle.

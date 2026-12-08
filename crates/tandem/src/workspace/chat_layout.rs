@@ -25,7 +25,7 @@ pub enum FooterFit {
     /// Every picker with its name ("Permissions: Ask"), every ring with its caption.
     #[default]
     Full,
-    /// Permissions and Who builds show their value only ("Ask", "Me").
+    /// Permissions shows its value only, as Who builds always does ("Ask", "I build").
     Short,
     /// As `Short`, and the rings show no captions.
     NoCaptions,
@@ -136,7 +136,14 @@ pub fn picker_texts(state: &ChatState, efforts: bool) -> PickerTexts {
         },
         effort,
         permissions: shortening(format!("Permissions: {mode}"), mode),
-        builder: shortening(format!("Who builds: {builder}"), builder),
+        // The value says who builds, so the picker shows it alone; its name keeps the
+        // question.
+        builder: PickerText {
+            name: format!("Who builds: {builder}"),
+            full: builder.to_owned(),
+            short: builder.to_owned(),
+            icon_from: FooterFit::ModelText,
+        },
     }
 }
 
@@ -390,8 +397,19 @@ mod tests {
         }
     }
 
+    /// The Who builds picker's text: it shows its value `value` at every length, and its
+    /// name keeps the question.
+    fn who_builds(value: &str) -> PickerText {
+        PickerText {
+            name: format!("Who builds: {value}"),
+            full: value.into(),
+            short: value.into(),
+            icon_from: FooterFit::ModelText,
+        }
+    }
+
     #[test]
-    fn picker_texts_name_each_picker_and_shorten_permissions_and_who_builds() {
+    fn picker_texts_name_each_picker_and_shorten_permissions() {
         let texts = picker_texts(&ChatState::starting(), true);
         let model = PickerText {
             name: "Model: Default".into(),
@@ -401,7 +419,7 @@ mod tests {
         };
         let effort = same("Effort: Default", FooterFit::ModelText);
         let permissions = shortened("Permissions: Ask", "Ask");
-        let builder = shortened("Who builds: Me", "Me");
+        let builder = who_builds("I build");
         assert_eq!(texts.model, model);
         assert_eq!(texts.effort, Some(effort.clone()));
         assert_eq!(texts.permissions, permissions);
@@ -430,7 +448,7 @@ mod tests {
             texts.permissions,
             shortened("Permissions: Bypass", "Bypass")
         );
-        assert_eq!(texts.builder, shortened("Who builds: Claude", "Claude"));
+        assert_eq!(texts.builder, who_builds("Claude builds"));
     }
 
     #[test]
