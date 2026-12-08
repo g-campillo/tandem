@@ -37,6 +37,10 @@ const SIDEBAR_NOTE: &str = "The side of the Agents view’s list of projects and
 const CHAT_WIDTH_NOTE: &str = "How wide the Agents view’s conversation is. Narrow, Medium and Wide stop at 640, 760 and 1000 points; Full uses the whole middle of the window.";
 const LAYOUT_NOTE: &str = "View → Swap File Tree and Chat does the same. Drag a divider to resize a pane, and double-click it for the default width.";
 
+/// The button under an area's card that makes its font, size and ligatures follow the
+/// defaults again (`FontChange::ResetArea`).
+const RESET_AREA: &str = "Reset font, size and ligatures";
+
 /// The width of a font list or a slider in a row beside its title.
 const WIDE_CONTROL: f32 = 260.;
 
@@ -146,6 +150,12 @@ fn area_note(area: FontArea) -> &'static str {
             "The file tree, the outline and the file search. Follows the Text font."
         }
     }
+}
+
+/// Pure: the visible label and the accessible name of an area's reset button. The name
+/// starts with the label, so speech commands that say the label find it.
+fn reset_area_label(area_title: &str) -> (&'static str, String) {
+    (RESET_AREA, format!("{RESET_AREA} for {area_title}"))
 }
 
 /// The slider `slider`, named `name`, with `value` shown after it.
@@ -669,15 +679,16 @@ impl Workspace {
                 return group;
             }
             let weak = weak.clone();
+            let (label, name) = reset_area_label(title);
             group.footer(move |_, _| {
                 let weak = weak.clone();
                 h_flex().justify_end().child(
-                    Button::new("use-defaults")
-                        .label("Use Defaults")
+                    Button::new("reset-area")
+                        .label(label)
                         .icon(Icon::new(Lucide::RotateCcw))
                         .ghost()
                         .small()
-                        .accessibility_label(format!("{title}: use the default font"))
+                        .accessibility_label(name.clone())
                         .on_click(move |_, window, cx| {
                             change_font(&weak, FontChange::ResetArea(area), window, cx)
                         }),
@@ -743,7 +754,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{AreaListSync, ListSelection, area_list_sync};
+    use super::{AreaListSync, ListSelection, area_list_sync, reset_area_label};
     use crate::workspace::fonts::FontArea;
     use gpui_kit::SharedString;
     use tandem_core::appearance::{FontPrefs, SYSTEM_FONT};
@@ -887,5 +898,18 @@ mod tests {
             }
         );
         assert_eq!(sync(&fonts, FontArea::Editor, EDITOR_DEFAULT, None), keep());
+    }
+
+    #[test]
+    fn reset_area_label_starts_with_what_it_shows() {
+        let (label, name) = reset_area_label("Editor");
+        assert_eq!(
+            (label, name.clone()),
+            (
+                "Reset font, size and ligatures",
+                "Reset font, size and ligatures for Editor".to_owned()
+            )
+        );
+        assert!(name.starts_with(label));
     }
 }

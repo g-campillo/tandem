@@ -152,7 +152,7 @@ impl Workspace {
             SettingItem::new(
                 "Your snippets",
                 action_field(
-                    "Reveal Snippets Folder",
+                    "Reveal snippets folder",
                     Some(IconName::FolderOpen),
                     &weak,
                     |view, _, cx| view.reveal_snippets_folder(cx),

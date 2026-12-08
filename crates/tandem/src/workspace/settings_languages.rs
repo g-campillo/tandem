@@ -138,7 +138,7 @@ impl Workspace {
             SettingItem::new(
                 "Installed tools",
                 action_field(
-                    "Recheck Installed Tools",
+                    "Recheck installed tools",
                     Some(Lucide::RefreshCw),
                     weak,
                     |view, _, cx| view.discover_tools(cx),
@@ -182,9 +182,9 @@ impl Workspace {
             match &self.dev.rust {
                 Some(_) => action_field(
                     if enabled {
-                        "Disable Rust Tools"
+                        "Disable Rust tools"
                     } else {
-                        "Trust Project & Enable Rust"
+                        "Trust project and enable Rust"
                     },
                     None,
                     weak,
@@ -219,7 +219,7 @@ impl Workspace {
                 SettingItem::new(
                     "Language server",
                     action_field(
-                        "Restart Language Server",
+                        "Restart language server",
                         Some(Lucide::RotateCw),
                         weak,
                         |view, _, cx| {
@@ -258,9 +258,9 @@ impl Workspace {
                 match &self.dev.python {
                     Some(_) => busy_action_field(
                         if enabled {
-                            "Disable Python Tools"
+                            "Disable Python tools"
                         } else {
-                            "Trust Project & Enable Python"
+                            "Trust project and enable Python"
                         },
                         None,
                         weak,
@@ -343,7 +343,7 @@ impl Workspace {
                             )
                             .child(action_button(
                                 "select-python",
-                                "Select Interpreter",
+                                "Select interpreter",
                                 None,
                                 &options.with_disabled(discovering),
                                 &weak,
@@ -390,9 +390,9 @@ impl Workspace {
                 format!("{label} tools"),
                 action_field(
                     if trusted {
-                        format!("Disable {label} Tools")
+                        format!("Disable {label} tools")
                     } else {
-                        format!("Trust Project & Enable {label}")
+                        format!("Trust project and enable {label}")
                     },
                     None,
                     weak,
@@ -432,7 +432,7 @@ impl Workspace {
                 SettingItem::new(
                     "Language servers",
                     action_field(
-                        format!("Restart {label} Tools"),
+                        format!("Restart {label} tools"),
                         Some(Lucide::RotateCw),
                         weak,
                         move |view, _, cx| view.restart_kind(kind, cx),

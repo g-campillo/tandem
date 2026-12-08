@@ -272,7 +272,7 @@ Settings (⌘,) → **Claude** has a switch, **Use my Claude Code setup**, on by
 - **On:** Claude Code loads your user settings (`~/.claude/settings.json`), the project's `.claude/settings.json` and `.claude/settings.local.json`, `CLAUDE.md` files, MCP servers, skills and plugins, as running `claude` in the project folder would.
 - **Off:** Claude Code loads no settings files and no `CLAUDE.md`, and uses no MCP server but Tandem's own tools.
 
-Turn it off for projects you do not trust. A project's `.claude` folder and `.mcp.json` can add hooks that run shell commands, MCP servers, and permission rules that let commands run without a card, and its `CLAUDE.md` steers what Claude does. Changing the switch reopens the task's Claude session; it is disabled while Claude is working.
+It applies to every project, so turn it off before you open a project you don’t trust. A project's `.claude` folder and `.mcp.json` can add hooks that run shell commands, MCP servers, and permission rules that let commands run without a card, and its `CLAUDE.md` steers what Claude does. Changing the switch reopens the task's Claude session; it is disabled while Claude is working.
 
 ## Model and effort
 
