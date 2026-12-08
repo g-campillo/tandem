@@ -51,7 +51,7 @@ fn lookup_manager(
     let manager = target
         .manager
         .as_ref()
-        .ok_or("Turn on language tools for this file's language in Settings → Language tools.")?;
+        .ok_or("Turn on language tools for this file’s language in Settings → Language tools.")?;
     if manager.health().state != "ready" {
         return Err(format!(
             "Finding the {title} needs a running language server for this file."
@@ -59,7 +59,7 @@ fn lookup_manager(
     }
     if !manager.capabilities().has(capability) {
         return Err(format!(
-            "This file's language server does not find {title}s."
+            "This file’s language server does not find {title}s."
         ));
     }
     Ok(manager.clone())
@@ -71,12 +71,12 @@ fn hover_manager(target: &IdeTarget) -> Result<LanguageManager, &'static str> {
     let manager = target
         .manager
         .as_ref()
-        .ok_or("Turn on language tools for this file's language in Settings → Language tools.")?;
+        .ok_or("Turn on language tools for this file’s language in Settings → Language tools.")?;
     if manager.health().state != "ready" {
         return Err("Hover information needs a running language server for this file.");
     }
     if !manager.capabilities().has("hoverProvider") {
-        return Err("This file's language server does not offer hover information.");
+        return Err("This file’s language server does not offer hover information.");
     }
     Ok(manager.clone())
 }

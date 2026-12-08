@@ -72,12 +72,12 @@ fn call_manager(target: &IdeTarget) -> Result<LanguageManager, &'static str> {
     let manager = target
         .manager
         .as_ref()
-        .ok_or("Turn on language tools for this file's language in Settings → Language tools.")?;
+        .ok_or("Turn on language tools for this file’s language in Settings → Language tools.")?;
     if manager.health().state != "ready" {
         return Err("The call hierarchy needs a running language server for this file.");
     }
     if !manager.capabilities().has(CALL_HIERARCHY_PROVIDER) {
-        return Err("This file's language server does not show call hierarchies.");
+        return Err("This file’s language server does not show call hierarchies.");
     }
     Ok(manager.clone())
 }

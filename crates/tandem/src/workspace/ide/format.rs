@@ -99,13 +99,13 @@ impl Workspace {
         } else {
             match &target.manager {
                 None => {
-                    "Turn on language tools for this file's language in Settings → Language tools."
+                    "Turn on language tools for this file’s language in Settings → Language tools."
                 }
                 Some(manager) if manager.health().state != "ready" => {
                     "Format Document needs a running language server for this file."
                 }
                 Some(manager) if !manager.capabilities().has(FORMATTING_PROVIDER) => {
-                    "This file's language server does not format files."
+                    "This file’s language server does not format files."
                 }
                 Some(manager) => return Some(manager.clone()),
             }
@@ -169,7 +169,7 @@ impl Workspace {
                 if self.ide_replace(&editor, &edit, window, cx) {
                     self.message(format!("Formatted {name}."), false, cx);
                 } else {
-                    let message = format!("{name} can't be changed now, so it was not formatted.");
+                    let message = format!("{name} can’t be changed now, so it wasn’t formatted.");
                     self.message(message, false, cx);
                 }
             }

@@ -127,7 +127,7 @@ impl Workspace {
         };
         if !offers_signatures(manager) {
             self.message(
-                "This file's language server does not offer parameter hints.",
+                "This file’s language server does not offer parameter hints.",
                 false,
                 cx,
             );

@@ -156,7 +156,7 @@ pub(crate) fn discover(project: &Path, roots: &ToolRoots) -> Result<KindTools, M
             needs.push("TypeScript 6 or older, which this project does not install");
             install.push("npm install --save-dev typescript@6".into());
         } else {
-            needs.push("the project's own TypeScript (run npm install in the project folder)");
+            needs.push("the project’s own TypeScript (run npm install in the project folder)");
             install.push("npm install".into());
         }
     }
@@ -166,7 +166,7 @@ pub(crate) fn discover(project: &Path, roots: &ToolRoots) -> Result<KindTools, M
     }
     if let ProjectTypeScript::TooNew(version) = &typescript {
         problems.push(format!(
-            "Vue's TypeScript plugin needs TypeScript 6 or older; this project uses TypeScript {version}."
+            "Vue’s TypeScript plugin needs TypeScript 6 or older; this project uses TypeScript {version}."
         ));
     }
     let (
@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(
             missing,
             MissingTools {
-                message: "Vue tools need: @vue/language-server, typescript-language-server, the project's own TypeScript (run npm install in the project folder).".into(),
+                message: "Vue tools need: @vue/language-server, typescript-language-server, the project’s own TypeScript (run npm install in the project folder).".into(),
                 install: vec![
                     "npm install -g @vue/language-server".into(),
                     "npm install -g typescript-language-server".into(),
@@ -536,7 +536,7 @@ mod tests {
         assert_eq!(
             missing,
             MissingTools {
-                message: "Vue tools need: @vue/language-server. Vue's TypeScript plugin needs TypeScript 6 or older; this project uses TypeScript 7.0.2.".into(),
+                message: "Vue tools need: @vue/language-server. Vue’s TypeScript plugin needs TypeScript 6 or older; this project uses TypeScript 7.0.2.".into(),
                 install: vec!["npm install -g @vue/language-server".into()],
             }
         );
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(
             missing,
             MissingTools {
-                message: "Vue's TypeScript plugin needs TypeScript 6 or older; this project uses TypeScript 7.0.2.".into(),
+                message: "Vue’s TypeScript plugin needs TypeScript 6 or older; this project uses TypeScript 7.0.2.".into(),
                 install: vec![],
             }
         );

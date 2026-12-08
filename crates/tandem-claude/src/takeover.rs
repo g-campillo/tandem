@@ -672,7 +672,7 @@ impl Controller {
         for file in set.files.iter_mut().filter(|file| targeted(file, path)) {
             if dirty.contains(&file.path) {
                 self.set_banner(format!(
-                    "Save or close {} before undoing Claude's change.",
+                    "Save or close {} before undoing Claude’s change.",
                     file.path
                 ));
                 continue;
@@ -732,7 +732,7 @@ impl Controller {
         self.save_task(task);
         self.append_item(ItemKind::Notice {
             text: format!(
-                "Claude's changes were undone. The plan is back at step {}.",
+                "Claude’s changes were undone. The plan is back at step {}.",
                 start + 1
             ),
         });

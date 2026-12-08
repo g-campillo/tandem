@@ -224,7 +224,7 @@ impl Snapshot {
         };
         ensure!(
             current.as_deref() == expected_after_hash,
-            "{path} changed after Claude's edit, so it was not restored."
+            "{path} changed after Claude’s edit, so it was not restored."
         );
         let target = project.root.join(path);
         match self.manifest.entries.get(path) {

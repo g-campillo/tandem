@@ -53,7 +53,7 @@ use tandem_core::chat::{
 };
 
 const NO_PROJECT: &str = "Open a folder to start a conversation with Claude.";
-const IGNORED_NOT_TRACKED: &str = "Files in ignored folders (like target/ or node_modules/) aren't tracked, so Undo can't restore them.";
+const IGNORED_NOT_TRACKED: &str = "Files in ignored folders (like target/ or node_modules/) aren’t tracked, so Undo can’t restore them.";
 const WHO_BUILDS: &str = "Claude builds: Claude edits the project’s files directly. I build: you write the code with Claude’s guidance.";
 
 /// A menu item handler that sends `command` to the companion.
@@ -1064,7 +1064,7 @@ impl ConversationView {
                         .child(
                             compact_button(
                                 Button::new(("chat-write-it", item_id as usize)),
-                                "I'll write it",
+                                "I’ll write it",
                                 cx,
                             )
                             .icon(Lucide::Pencil)
@@ -1804,7 +1804,7 @@ impl ConversationView {
                     .flex_shrink_0()
                     .text_size(small)
                     .text_color(p.secondary_foreground)
-                    .child("Claude checks the \"done when\" criteria."),
+                    .child("Claude checks the “done when” criteria."),
             )
             .child(
                 div()

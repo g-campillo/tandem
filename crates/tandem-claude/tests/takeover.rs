@@ -30,7 +30,7 @@ const NO_CHECK: &str = "No check is running.";
 const VERDICT_SHOWN: &str = "The verdict is on screen. Finish with one short sentence.";
 const EARLIER_KEPT: &str = "Earlier changes from Claude were kept.";
 const CLOSED_DURING: &str = "Tandem closed during a takeover. Review what Claude changed.";
-const ROLLED_BACK: &str = "Claude's changes were undone. The plan is back at step 1.";
+const ROLLED_BACK: &str = "Claude’s changes were undone. The plan is back at step 1.";
 const TASK_COMPLETE: &str = "Task complete.";
 
 fn step(kind: StepKind, target: &str, summary: &str) -> PlanStep {
@@ -537,7 +537,7 @@ fn undo_refuses_a_file_changed_again_or_unsaved_in_the_editor() {
     });
     let state = harness.wait_for("the refusal", |state| {
         state.banner.as_deref()
-            == Some("src/cli.rs changed after Claude's edit, so it was not restored.")
+            == Some("src/cli.rs changed after Claude’s edit, so it was not restored.")
     });
     assert_eq!(
         read(&harness, "src/cli.rs").as_deref(),
@@ -560,7 +560,7 @@ fn undo_refuses_a_file_changed_again_or_unsaved_in_the_editor() {
         path: Some("src/main.rs".into()),
     });
     let state = harness.wait_for("the unsaved refusal", |state| {
-        state.banner.as_deref() == Some("Save or close src/main.rs before undoing Claude's change.")
+        state.banner.as_deref() == Some("Save or close src/main.rs before undoing Claude’s change.")
     });
     assert_eq!(read(&harness, "src/main.rs").as_deref(), Some(claude_main));
     assert_eq!(

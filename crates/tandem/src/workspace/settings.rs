@@ -26,7 +26,7 @@ use tandem_claude::{Connection, HelperInstall, view};
 use tandem_core::chat::{ChatPrefs, HelpLevel, PermissionMode, WhileWorking};
 
 const SUBSCRIPTION_NOTE: &str = "Tandem uses your Claude subscription through Claude Code. It never asks for or stores an API key.";
-const USE_MY_SETUP_NOTE: &str = "Loads your Claude Code settings, CLAUDE.md files, MCP servers, skills, plugins and this project's .claude folder, as running claude here would. Turn it off for projects you do not trust.";
+const USE_MY_SETUP_NOTE: &str = "Loads your Claude Code settings, CLAUDE.md files, MCP servers, skills, plugins and this project’s .claude folder, as running claude here would. Turn it off for projects you do not trust.";
 const PERMISSIONS_NOTE: &str = "Ask asks before commands Tandem does not allow, Auto asks only about risky ones, and Bypass never asks and lets Claude edit files outside a takeover. Undo cannot reverse what runs outside a takeover. Switching to or from Bypass reopens the session and waits until Claude is idle.";
 const WHILE_WORKING_NOTE: &str = "What Send does while Claude works. Steer gives Claude your message at its next step, in the same turn; Queue sends it as the next turn once Claude finishes. Guided steps, checks, takeovers and messages that start with / always queue.";
 const HELP_LEVEL_NOTE: &str = "Every level explains why. Beginner shows the full code, Intermediate pseudocode, and Expert a short description.";

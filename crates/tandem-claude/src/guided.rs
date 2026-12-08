@@ -26,8 +26,8 @@ const NO_EXPLANATION: &str = "Explain the verdict in explanation.";
 const VERDICT_SHOWN: &str = "The verdict is on screen. Finish with one short sentence.";
 const TASK_COMPLETE: &str = "Task complete.";
 const NO_GUIDANCE: &str =
-    "Claude did not show guidance for this step. Use \"Guide me through this step\" to try again.";
-const NO_VERDICT: &str = "Claude did not give a verdict. Use \"Check my work\" again.";
+    "Claude did not show guidance for this step. Use “Guide me through this step” to try again.";
+const NO_VERDICT: &str = "Claude did not give a verdict. Use “Check my work” again.";
 
 /// What the running turn achieved, and the turn Tandem starts by itself when it completes.
 #[derive(Default)]

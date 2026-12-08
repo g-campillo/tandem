@@ -16,7 +16,7 @@ const BOX_WIDTH: f32 = 280.;
 const GAP: f32 = 2.;
 /// The box keeps this far from the window's edges.
 const EDGE: f32 = 8.;
-const CANT_RENAME: &str = "This symbol can't be renamed.";
+const CANT_RENAME: &str = "This symbol can’t be renamed.";
 const NO_SYMBOL: &str = "Put the cursor on a symbol to rename it.";
 const STALE: &str = "The code changed before the language server answered. Try again.";
 
@@ -107,13 +107,13 @@ impl Workspace {
         } else {
             match &target.manager {
                 None => {
-                    "Turn on language tools for this file's language in Settings → Language tools."
+                    "Turn on language tools for this file’s language in Settings → Language tools."
                 }
                 Some(manager) if manager.health().state != "ready" => {
                     "Rename Symbol needs a running language server for this file."
                 }
                 Some(manager) if !manager.capabilities().has("renameProvider") => {
-                    "This file's language server does not offer Rename Symbol."
+                    "This file’s language server does not offer Rename Symbol."
                 }
                 Some(manager) => return Some(manager.clone()),
             }

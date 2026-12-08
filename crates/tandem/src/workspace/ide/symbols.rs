@@ -48,7 +48,7 @@ fn symbol_target(target: Option<IdeTarget>) -> Result<(IdeTarget, LanguageManage
         return Err("Workspace symbols need a running language server for the open file.");
     }
     if !manager.capabilities().has(WORKSPACE_SYMBOL_PROVIDER) {
-        return Err("The open file's language server does not search workspace symbols.");
+        return Err("The open file’s language server does not search workspace symbols.");
     }
     Ok((target, manager))
 }

@@ -234,7 +234,7 @@ impl ConversationView {
             },
             cx,
         );
-        ListRows::Note("Listing the project's files…".to_owned())
+        ListRows::Note("Listing the project’s files…".to_owned())
     }
 
     /// Runs `read` in the background, unless the read of `target` already runs, then hands

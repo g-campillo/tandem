@@ -177,7 +177,7 @@ fn select(
                     Launch::Tsgo { server: native },
                     vec![ToolNote {
                         text: format!(
-                            "Answers come from TypeScript {}, not the project's {}. Install typescript-language-server to use the project's TypeScript.",
+                            "Answers come from TypeScript {}, not the project’s {}. Install typescript-language-server to use the project’s TypeScript.",
                             global.version, project_ts.version
                         ),
                         command: Some(INSTALL_TS_LS.into()),
@@ -186,7 +186,7 @@ fn select(
             }
             return Err(MissingTools {
                 message: format!(
-                    "This project's TypeScript {} needs typescript-language-server.",
+                    "This project’s TypeScript {} needs typescript-language-server.",
                     project_ts.version
                 ),
                 install: vec![INSTALL_TS_LS.into()],
@@ -439,7 +439,7 @@ mod tests {
         assert_eq!(
             tools.notes,
             vec![ToolNote {
-                text: "Answers come from TypeScript 7.0.2, not the project's 5.9.3. Install typescript-language-server to use the project's TypeScript.".into(),
+                text: "Answers come from TypeScript 7.0.2, not the project’s 5.9.3. Install typescript-language-server to use the project’s TypeScript.".into(),
                 command: Some("npm install -g typescript-language-server".into()),
             }]
         );
@@ -448,7 +448,7 @@ mod tests {
         let missing = discover(&project, &roots).unwrap_err();
         assert_eq!(
             missing.message,
-            "This project's TypeScript 5.9.3 needs typescript-language-server."
+            "This project’s TypeScript 5.9.3 needs typescript-language-server."
         );
         assert_eq!(
             missing.install,

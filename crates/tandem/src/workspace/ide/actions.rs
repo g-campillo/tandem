@@ -140,13 +140,13 @@ impl Workspace {
         } else {
             match &target.manager {
                 None => {
-                    "Turn on language tools for this file's language in Settings → Language tools."
+                    "Turn on language tools for this file’s language in Settings → Language tools."
                 }
                 Some(manager) if manager.health().state != "ready" => {
                     "Code actions need a running language server for this file."
                 }
                 Some(manager) if !manager.capabilities().has("codeActionProvider") => {
-                    "This file's language server does not offer code actions."
+                    "This file’s language server does not offer code actions."
                 }
                 Some(manager) => return Some(manager.clone()),
             }

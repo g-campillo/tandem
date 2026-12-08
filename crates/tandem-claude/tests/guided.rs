@@ -22,8 +22,8 @@ const NO_CHECK: &str = "No check is running.";
 const ALREADY_REPORTED: &str = "A verdict was already reported for this turn.";
 const BUILDING: &str = "You are building this. Claude guides each step.";
 const NO_GUIDANCE: &str =
-    "Claude did not show guidance for this step. Use \"Guide me through this step\" to try again.";
-const NO_VERDICT: &str = "Claude did not give a verdict. Use \"Check my work\" again.";
+    "Claude did not show guidance for this step. Use “Guide me through this step” to try again.";
+const NO_VERDICT: &str = "Claude did not give a verdict. Use “Check my work” again.";
 const TASK_COMPLETE: &str = "Task complete.";
 /// `src/cli.rs` before step 1, 7 lines: line 4 is `pub struct Args {`, line 6
 /// `    pub name: String,`.

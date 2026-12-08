@@ -33,8 +33,8 @@ const OPACITY_NOTE: &str = "Fades the window’s backgrounds so you can see what
 const BLUR_NOTE: &str = "Softens what shows through the window. 0 turns it off.";
 const BLUR_SWITCH_NOTE: &str = "This Mac turns the macOS blur on or off; it can’t set a strength.";
 const REDUCE_TRANSPARENCY_NOTE: &str = "Reduce transparency is on in System Settings → Accessibility → Display, so the window is opaque and has no blur. Your opacity and blur come back when you turn it off.";
-const SIDEBAR_NOTE: &str = "The side of the Agents view's list of projects and conversations.";
-const CHAT_WIDTH_NOTE: &str = "How wide the Agents view's conversation is. Narrow, Medium and Wide stop at 640, 760 and 1000 points; Full uses the whole middle of the window.";
+const SIDEBAR_NOTE: &str = "The side of the Agents view’s list of projects and conversations.";
+const CHAT_WIDTH_NOTE: &str = "How wide the Agents view’s conversation is. Narrow, Medium and Wide stop at 640, 760 and 1000 points; Full uses the whole middle of the window.";
 const LAYOUT_NOTE: &str = "View → Swap File Tree and Chat does the same. Drag a divider to resize a pane, and double-click it for the default width.";
 
 /// The width of a font list or a slider in a row beside its title.
@@ -136,7 +136,7 @@ fn area_note(area: FontArea) -> &'static str {
         }
         FontArea::Editor => "Follows the Code font. ⌘= and ⌘− change the editor size.",
         FontArea::Terminal => {
-            "Follows the Code font. With a Nerd Font it uses the font's Mono variant, so icons fit one cell."
+            "Follows the Code font. With a Nerd Font it uses the font’s Mono variant, so icons fit one cell."
         }
         FontArea::Chat => "Messages and cards in the chat. Follows the Text font.",
         FontArea::ChatCode => {

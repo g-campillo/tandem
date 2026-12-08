@@ -9,7 +9,7 @@ const WORD_WRAP_NOTE: &str =
     "Off: long lines scroll sideways. ⌥Z turns it on or off from the editor.";
 const FORMAT_ON_SAVE_NOTE: &str =
     "⌘S formats the file with its language server first. Save All does not format.";
-const SNIPPETS_NOTE: &str = "VS Code's format: one file per language id, such as rust.json, or all.json for every language.";
+const SNIPPETS_NOTE: &str = "VS Code’s format: one file per language id, such as rust.json, or all.json for every language.";
 
 /// Counts the saved changes to the editor settings. Each Workspace observes it and reads
 /// the settings from the store again, so a change made in one project holds in all of them.
@@ -145,7 +145,7 @@ impl Workspace {
                 switch("Parameter names", prefs.parameter_hints, |prefs, on| {
                     prefs.parameter_hints = on
                 })
-                .description("The names of the parameters the line's arguments go to.")
+                .description("The names of the parameters the line’s arguments go to.")
                 .keywords(["inlay hints", "parameter hints", "arguments"]),
             ]);
         let snippets = SettingGroup::new().title("Snippets").item(

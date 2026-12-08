@@ -88,7 +88,7 @@ pub fn permission_picker(state: &ChatState) -> PermissionPicker {
             "Claude asks before it runs a command that Tandem does not allow by itself."
         }
         PermissionMode::Auto => {
-            "Claude Code's safety check lets routine commands run and asks only about risky ones. A command that runs outside a takeover has no snapshot, so Undo cannot reverse what it changes."
+            "Claude Code’s safety check lets routine commands run and asks only about risky ones. A command that runs outside a takeover has no snapshot, so Undo cannot reverse what it changes."
         }
         PermissionMode::Bypass => {
             "Nothing asks: every command runs, and Claude may edit project files in any turn. Outside a takeover there is no snapshot, so there is no Keep or Undo for what Claude changes."
