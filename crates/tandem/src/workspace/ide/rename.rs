@@ -3,6 +3,7 @@
 //! buffers, which stay unsaved; Escape, or leaving the box, cancels.
 use super::*;
 use crate::appearance::{RADIUS_CONTROL, palette, popup_surface, row_height, ui_fonts};
+use crate::workspace::chrome_logic::count;
 use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -276,7 +277,8 @@ impl Workspace {
                 self.apply_file_edits(files, window, cx, move |view, applied, cx| match applied {
                     Ok(changed) => view.message(
                         format!(
-                            "Renamed to {name} in {changed} file(s). Review and save the changes."
+                            "Renamed to {name} in {}. Review and save the changes.",
+                            count(changed, "file", "files")
                         ),
                         false,
                         cx,

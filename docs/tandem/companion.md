@@ -123,7 +123,7 @@ A takeover lets Claude do the work itself, by editing files and running commands
 
 A note appears in the transcript as Claude finishes each step (`Step <n> done: …`). Before Claude starts, Tandem saves your unsaved buffers, because Claude edits the files on disk. It closes new tabs that were never saved and are still empty, so no empty files are created. It does not start when a save is still running, when an unsaved buffer's file changed on disk, or when an unsaved buffer is read-only. A note in the chat lists the files Tandem saved. While Claude works, the editor is read-only, saving is paused, and the title bar shows `Claude is editing files · ⌘. stops`.
 
-When the takeover turn ends, a card `Claude changed <n> file(s)` lists every file that differs from before, each marked `Created`, `Modified` or `Deleted`:
+When the takeover turn ends, a card `Claude changed <n> files` (`1 file` for one) lists every file that differs from before, each marked `Created`, `Modified` or `Deleted`:
 
 - **Keep** accepts Claude's version of that file. **Undo** restores the file as it was before the takeover: a modified file gets its old content and permissions back, a deleted file returns, a created file is removed. **Keep all** and **Undo all** act on every file you have not decided yet.
 - Keep and Undo work even when Claude is not connected, but not while Claude is working.

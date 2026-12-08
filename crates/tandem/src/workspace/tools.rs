@@ -1,5 +1,5 @@
 use super::breadcrumbs::OutlineSymbol;
-use super::chrome_logic::{ProblemCounts, problem_counts};
+use super::chrome_logic::{ProblemCounts, count, problem_counts};
 use super::*;
 
 use serde_json::{Value, json};
@@ -809,7 +809,7 @@ impl Workspace {
                 _=>{
                     view.dev.navigation=navigation_results(&reply.value,&relative,&view.project.as_ref().unwrap().root);
                     view.dev.navigation_stamp=Some(reply.stamp);view.bottom=Some(BottomTab::Problems);
-                    view.progress(format!("{} language navigation result(s)",view.dev.navigation.len()),cx);
+                    view.progress(count(view.dev.navigation.len(),"navigation result","navigation results"),cx);
                 }
             }Ok(())})();if let Err(e)=applied{view.message(e.to_string(),true,cx);}cx.notify();
         });}).detach();

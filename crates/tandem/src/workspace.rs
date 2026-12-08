@@ -663,7 +663,7 @@ impl Workspace {
                         view.recent.retain(|root| root != loaded.project.key()); view.recent.insert(0, loaded.project.key().into()); view.recent.truncate(12);
                         let recovered = view.tabs.iter().filter(|t| t.document.recovered).count();
                         view.last_index = Instant::now(); view.go_to_line(None, window, cx); view.changed(cx);
-                        if !loaded.warnings.is_empty() { view.message(loaded.warnings.join(" · "), true, cx); } else if recovered > 0 { view.message(format!("Recovered {recovered} unsaved draft(s). Project files were not changed."), false, cx); } else { view.progress(format!("{} file{} · local editing ready", view.index.files.len(), if view.index.files.len() == 1 { "" } else { "s" }), cx); }
+                        if !loaded.warnings.is_empty() { view.message(loaded.warnings.join(" · "), true, cx); } else if recovered > 0 { view.message(format!("Recovered {}. Project files were not changed.", chrome_logic::count(recovered, "unsaved draft", "unsaved drafts")), false, cx); } else { view.progress(format!("{} file{} · local editing ready", view.index.files.len(), if view.index.files.len() == 1 { "" } else { "s" }), cx); }
                         view.discover_tools(cx);
                     }
                 }
@@ -905,7 +905,7 @@ impl Workspace {
                 let Ok(Ok(Some(path))) = selected.await else {
                     let _ = weak.update(cx, |view, cx| {
                         view.copy_inflight = false;
-                        view.message("Copy cancelled; the draft is preserved.", false, cx);
+                        view.message("Copy canceled. Your draft is kept.", false, cx);
                     });
                     return;
                 };

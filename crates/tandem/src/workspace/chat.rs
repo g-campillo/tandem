@@ -2,6 +2,7 @@
 //! what the editor does for the project's conversations.
 use super::chat_logic::{Reveal, SavePlan, TabFacts, reveal_plan, takeover_save_plan};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
+use super::chrome_logic::count;
 use super::conversation::ConversationView;
 use super::*;
 use crate::conversations::{ConversationEvent, conversations};
@@ -362,8 +363,8 @@ impl Workspace {
                 if !save.is_empty() {
                     self.progress(
                         format!(
-                            "Saving {} file(s) before Claude takes over: {}",
-                            save.len(),
+                            "Saving {} before Claude takes over: {}",
+                            count(save.len(), "file", "files"),
                             save.join(", ")
                         ),
                         cx,

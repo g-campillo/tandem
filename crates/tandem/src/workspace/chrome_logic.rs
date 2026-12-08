@@ -289,6 +289,11 @@ pub fn count_text(count: Option<usize>) -> String {
     count.map_or_else(|| "–".to_owned(), |count| count.to_string())
 }
 
+/// `n` and the noun that agrees with it: "1 file", "3 files".
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// `count` and `word`, with an s when the count is not one: `1 error`, `2 errors`.
 fn plural(count: usize, word: &str) -> String {
     if count == 1 {
@@ -652,6 +657,13 @@ mod tests {
         assert_eq!(shown_counts(Some(&checked), Some("src/b.rs")), None);
         assert_eq!(shown_counts(Some(&checked), None), None);
         assert_eq!(shown_counts(None, Some("src/a.rs")), None);
+    }
+
+    #[test]
+    fn count_agrees_with_its_number() {
+        assert_eq!(count(1, "file", "files"), "1 file");
+        assert_eq!(count(0, "file", "files"), "0 files");
+        assert_eq!(count(3, "file", "files"), "3 files");
     }
 
     #[test]

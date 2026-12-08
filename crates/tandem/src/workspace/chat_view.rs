@@ -12,7 +12,7 @@ use super::chat_timeline::{
     fence_label, in_running_turn, timeline,
 };
 use super::chat_tools::{SPARK, claude_header, marked_row, spark, timeline_row};
-use super::chrome_logic::tooltip;
+use super::chrome_logic::{count, tooltip};
 use super::commands::shortcut;
 use super::composer_attach::attachment_chip;
 use super::conversation::{ConversationRequest, ConversationView};
@@ -1138,11 +1138,10 @@ impl ConversationView {
             .p_3()
             .border_1()
             .when(card.undecided > 0, |d| d.border_color(p.warning))
-            .child(
-                div()
-                    .font_semibold()
-                    .child(format!("Claude changed {} file(s)", card.rows.len())),
-            )
+            .child(div().font_semibold().child(format!(
+                "Claude changed {}",
+                count(card.rows.len(), "file", "files")
+            )))
             .children(rows)
             .children(footer)
             .child(

@@ -869,7 +869,7 @@ impl Workspace {
         let account = SettingGroup::new()
             .title("Account")
             .description(SUBSCRIPTION_NOTE);
-        let behaviour = SettingGroup::new().title("Behaviour");
+        let behaviour = SettingGroup::new().title("Behavior");
         let help = SettingGroup::new()
             .title("Help level")
             .description(HELP_LEVEL_NOTE);
