@@ -1,7 +1,9 @@
 //! The Agents view's terminal pane: the Shell's shell of each project, the title bar button
 //! that shows or hides the pane, the pane's drawing and the drag of its edge.
 
-use super::terminal_pane::{TOGGLE_TERMINAL, dragged_width, pane_width, terminal_unavailable};
+use super::terminal_pane::{
+    TOGGLE_TERMINAL, TOGGLE_TERMINAL_LABEL, dragged_width, pane_width, terminal_unavailable,
+};
 use super::{Shell, SidebarSideGlobal, TerminalWidthGlobal, agents_view};
 use crate::appearance::{glass_panel, palette, ui_fonts};
 use crate::confirm::{Confirm, open_confirm};
@@ -26,7 +28,7 @@ const TERMINAL: &str = "Terminal";
 /// The header button that ends the shell.
 const STOP_TERMINAL: &str = "Stop terminal";
 /// The header button that hides the pane.
-const HIDE_TERMINAL: &str = "Hide Terminal";
+const HIDE_TERMINAL: &str = "Hide terminal";
 
 /// The drag of the terminal pane's left edge.
 #[derive(Clone)]
@@ -204,14 +206,14 @@ impl Shell {
             .selected(self.terminal_open)
             .toggled(self.terminal_open)
             .disabled(unavailable.is_some())
-            .accessibility_label(TOGGLE_TERMINAL)
+            .accessibility_label(TOGGLE_TERMINAL_LABEL)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal_pane(window, cx)));
         let wrapper = div()
             .id("agents-terminal-button")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match unavailable {
             None => wrapper
-                .child(button.tooltip(tooltip(TOGGLE_TERMINAL, shortcut(TOGGLE_TERMINAL))))
+                .child(button.tooltip(tooltip(TOGGLE_TERMINAL_LABEL, shortcut(TOGGLE_TERMINAL))))
                 .into_any_element(),
             // A disabled button shows no tooltip, so the wrapper shows the reason.
             Some(reason) => {

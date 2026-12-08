@@ -102,7 +102,7 @@ impl Workspace {
                     "Turn on language tools for this file’s language in Settings → Language tools."
                 }
                 Some(manager) if manager.health().state != "ready" => {
-                    "Format Document needs a running language server for this file."
+                    "Format Buffer needs a running language server for this file."
                 }
                 Some(manager) if !manager.capabilities().has(FORMATTING_PROVIDER) => {
                     "This file’s language server does not format files."

@@ -70,6 +70,16 @@ fn open_in_window_label(name: &str) -> String {
     format!("Open {name} in a new window")
 }
 
+/// Pure: the tooltip of Open folder…, which in a project's own window opens the folder in
+/// the main window.
+fn open_folder_tip(main: bool) -> &'static str {
+    if main {
+        "Open folder…"
+    } else {
+        "Open a folder in the main window…"
+    }
+}
+
 /// What Tandem says about a project whose folder is gone, with where it looked.
 pub(super) fn missing_folder_text(root: &str) -> String {
     format!("Can’t find {root}. It may have been moved or deleted.")
@@ -320,7 +330,7 @@ impl Shell {
     }
 
     /// The middle of the Agents view with no conversation selected: what to do and what a
-    /// conversation needs, the **Open Folder…** button and the recent projects.
+    /// conversation needs, the **Open folder…** button and the recent projects.
     fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let recent = self
@@ -363,10 +373,13 @@ impl Shell {
                     ),
             )
             .child(
-                compact_button(Button::new("agents-open-folder"), "Open Folder…", cx)
+                compact_button(Button::new("agents-open-folder"), "Open folder…", cx)
                     .icon(Lucide::FolderOpen)
                     .primary()
-                    .tooltip(tooltip("Open Folder…", shortcut("Open Folder…")))
+                    .tooltip(tooltip(
+                        open_folder_tip(self.kind == WindowKind::Main),
+                        shortcut("Open Folder…"),
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             )
             .when(!recent.is_empty(), |d| {
@@ -390,10 +403,11 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The sidebar: "Projects" and **Open Folder…**, then each project with its
+    /// The sidebar: "Projects" and **Open folder…**, then each project with its
     /// conversations under it, newest first.
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let size = ui_fonts(cx).interface.size;
+        let open_tip = open_folder_tip(self.kind == WindowKind::Main);
         let header = div()
             .h_flex()
             .items_center()
@@ -414,8 +428,8 @@ impl Shell {
                     .icon(Lucide::FolderPlus)
                     .ghost()
                     .xsmall()
-                    .accessibility_label("Open Folder…")
-                    .tooltip(tooltip("Open Folder…", shortcut("Open Folder…")))
+                    .accessibility_label(open_tip)
+                    .tooltip(tooltip(open_tip, shortcut("Open Folder…")))
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             );
         // Only the main window marks the projects that have a window of their own.
@@ -754,8 +768,8 @@ impl Shell {
 mod tests {
     // Not `super::*`: it brings GPUI's `test` attribute in place of the standard one.
     use super::{
-        Dot, dot, missing_folder_text, new_conversation_label, next_project, open_in_window_label,
-        prerequisites, row_label, sidebar_width, visible_conversations,
+        Dot, dot, missing_folder_text, new_conversation_label, next_project, open_folder_tip,
+        open_in_window_label, prerequisites, row_label, sidebar_width, visible_conversations,
     };
     use crate::conversations::ConversationActivity;
     use std::collections::HashSet;
@@ -866,6 +880,12 @@ mod tests {
             open_in_window_label("tandem"),
             "Open tandem in a new window"
         );
+    }
+
+    #[test]
+    fn open_folder_tip_says_where_the_folder_opens() {
+        assert_eq!(open_folder_tip(true), "Open folder…");
+        assert_eq!(open_folder_tip(false), "Open a folder in the main window…");
     }
 
     #[test]

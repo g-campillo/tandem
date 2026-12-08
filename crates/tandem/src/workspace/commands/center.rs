@@ -395,7 +395,7 @@ impl Workspace {
                 .flatten()
                 .map(|tab| tab.editor.clone());
             let Some(editor) = editor else {
-                self.message("Open a file to use this command.", false, cx);
+                self.message("Open a file first.", false, cx);
                 return;
             };
             editor.update(cx, |editor, cx| editor.focus(window, cx));

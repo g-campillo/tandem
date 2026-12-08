@@ -30,7 +30,7 @@ Tandem keeps its state (open tabs, drafts, chat tasks) in `~/Library/Application
 
 Tandem opens in the Agents view. Your projects are on the left, each with its conversations, newest first. The selected conversation is in the middle.
 
-- **Open Folder…** (the folder icon above the projects, or ⌘O) opens a project and shows its conversation. The **+** beside a project starts a new conversation in that project.
+- **Open folder…** (the folder icon above the projects, or ⌘O) opens a project and shows its conversation. The **+** beside a project starts a new conversation in that project.
 - A new conversation asks who builds: **Claude builds** or **I build**. Your last choice is selected.
 - A project lists its newest eight conversations. **Show all** lists the others, and **Show fewer** hides them again.
 - A spinner after a conversation shows that Claude works in it; a dot in the warning colour shows that it waits for you, on a permission card or Claude's questions.

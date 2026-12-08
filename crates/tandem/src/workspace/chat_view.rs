@@ -1698,7 +1698,7 @@ impl ConversationView {
                     .child(
                         compact_button(
                             Button::new(("chat-step-terminal", index)),
-                            "Open Terminal",
+                            "Open terminal",
                             cx,
                         )
                         .icon(IconName::SquareTerminal)

@@ -35,7 +35,7 @@ impl Workspace {
             );
         let hint = format!(
             "{}  ·  {}",
-            tooltip("Search Files", shortcut("Quick Open…")),
+            tooltip("Search files", shortcut("Quick Open…")),
             tooltip("Commands", shortcut("Command Palette…"))
         );
         // The toolkit paints a custom button's fill at rest at a fifth of its colour, and its
@@ -103,9 +103,9 @@ impl Workspace {
                     .xsmall()
                     .selected(explorer)
                     .toggled(explorer)
-                    .accessibility_label("Toggle File Explorer")
+                    .accessibility_label("Toggle file explorer")
                     .tooltip(tooltip(
-                        "Toggle File Explorer",
+                        "Toggle file explorer",
                         shortcut("Toggle File Explorer"),
                     ))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx))),
@@ -117,8 +117,8 @@ impl Workspace {
                     .xsmall()
                     .selected(panel)
                     .toggled(panel)
-                    .accessibility_label("Toggle Panel")
-                    .tooltip(tooltip("Toggle Panel", shortcut("Toggle Panel")))
+                    .accessibility_label("Toggle panel")
+                    .tooltip(tooltip("Toggle panel", shortcut("Toggle Panel")))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.toggle_bottom_panel(window, cx)),
                     ),
@@ -130,8 +130,8 @@ impl Workspace {
                     .xsmall()
                     .selected(chat)
                     .toggled(chat)
-                    .accessibility_label("Toggle Chat")
-                    .tooltip(tooltip("Toggle Chat", shortcut("Toggle Chat")))
+                    .accessibility_label("Toggle chat")
+                    .tooltip(tooltip("Toggle chat", shortcut("Toggle Chat")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.chat.visible = !this.chat.visible;
                         cx.notify();

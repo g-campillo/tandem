@@ -3,8 +3,10 @@
 use crate::appearance::PANEL_INSET;
 use tandem_core::windows::{SidebarSide, TerminalPaneWidth};
 
-/// The registry title of ⌃`, also the title bar button's name.
+/// The registry title of ⌃`, whose shortcut the title bar button's tooltip shows.
 pub(super) const TOGGLE_TERMINAL: &str = "Toggle Terminal";
+/// The title bar button's accessible name and tooltip label.
+pub(super) const TOGGLE_TERMINAL_LABEL: &str = "Toggle terminal";
 /// Why the pane cannot show with no conversation selected.
 pub(super) const NO_PROJECT: &str = "Open a folder to use the terminal";
 /// Why the pane cannot show for a project whose folder is gone.

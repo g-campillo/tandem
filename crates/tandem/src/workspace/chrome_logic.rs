@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn tooltip_joins_the_label_and_the_shortcut() {
         assert_eq!(tooltip("Explorer", "⇧⌘E"), "Explorer  ⇧⌘E");
-        assert_eq!(tooltip("Refresh Files", ""), "Refresh Files");
+        assert_eq!(tooltip("Refresh files", ""), "Refresh files");
     }
 
     #[test]

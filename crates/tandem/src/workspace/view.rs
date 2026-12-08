@@ -140,8 +140,8 @@ impl Workspace {
                             .icon(Lucide::FilePlus)
                             .ghost()
                             .xsmall()
-                            .accessibility_label("New File")
-                            .tooltip(tooltip("New File", shortcut("New File…")))
+                            .accessibility_label("New file…")
+                            .tooltip(tooltip("New file…", shortcut("New File…")))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_sidebar(Sidebar::New, window, cx)
                             })),
@@ -151,8 +151,8 @@ impl Workspace {
                             .icon(Lucide::RefreshCw)
                             .ghost()
                             .xsmall()
-                            .accessibility_label("Refresh Files")
-                            .tooltip("Refresh Files")
+                            .accessibility_label("Refresh files")
+                            .tooltip("Refresh files")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.disk_events.store(true, Ordering::Relaxed);
                                 this.progress("Refreshing project files…", cx);
@@ -179,7 +179,7 @@ impl Workspace {
                         compact_button_in(
                             Button::new("submit-query"),
                             if self.sidebar == Sidebar::New {
-                                "Create File"
+                                "Create file"
                             } else {
                                 "Search"
                             },
@@ -339,9 +339,9 @@ impl Workspace {
         let open = self.active.is_some();
         let comparing = self.diff.is_some();
         let compare_label = if comparing {
-            "Back to Code"
+            "Back to code"
         } else {
-            "Compare with Disk"
+            "Compare with disk"
         };
         let actions = div()
             .h_flex()
@@ -417,9 +417,9 @@ impl Workspace {
         // Claude edits the files on disk during a takeover, so no buffer may change meanwhile.
         let takeover_running = self.takeover_running();
         let notice = if conflict {
-            "Disk changed · Your draft is preserved. Use Changes to compare or Save Copy (⇧⌘S)."
+            "Disk changed · Your draft is kept. Compare with disk (⇧⌘D), use the disk version, or Save copy… (⇧⌘S)."
         } else if read_only {
-            "Read-only file · Save Copy (⇧⌘S) keeps your changes."
+            "Read-only file · Save copy… (⇧⌘S) keeps your changes."
         } else {
             "Recovered unsaved draft · Review before saving."
         };
@@ -474,7 +474,7 @@ impl Workspace {
                     )
                     .when(self.project.is_none(), |d| {
                         d.child(
-                            compact_button(Button::new("welcome-open-folder"), "Open Folder…", cx)
+                            compact_button(Button::new("welcome-open-folder"), "Open folder…", cx)
                                 .icon(IconName::FolderOpen)
                                 .primary()
                                 .disabled(self.loading)
@@ -520,20 +520,16 @@ impl Workspace {
                         .px_2()
                         .pb_2()
                         .child(
-                            compact_button(Button::new("use-disk"), "Use Disk Version", cx)
+                            compact_button(Button::new("use-disk"), "Use disk version", cx)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.use_disk(window, cx)),
                                 ),
                         )
                         .child(
-                            compact_button(
-                                Button::new("save-conflict-copy"),
-                                "Save Draft Copy…",
-                                cx,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.save_copy(window, cx)),
-                            ),
+                            compact_button(Button::new("save-conflict-copy"), "Save copy…", cx)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.save_copy(window, cx)),
+                                ),
                         ),
                 )
             })
@@ -693,8 +689,8 @@ impl Workspace {
                     .icon(IconName::Close)
                     .ghost()
                     .xsmall()
-                    .accessibility_label("Hide Panel")
-                    .tooltip(tooltip("Hide Panel", shortcut("Toggle Panel")))
+                    .accessibility_label("Hide panel")
+                    .tooltip(tooltip("Hide panel", shortcut("Toggle Panel")))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.toggle_bottom_panel(window, cx)),
                     ),
