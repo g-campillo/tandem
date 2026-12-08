@@ -77,7 +77,7 @@ const OUTPUT_UNREADABLE: &str = "The output could not be read.";
 const COMMIT: &str = "Commit the changes";
 const COMMIT_AND_PUSH: &str = "Commit and push the changes";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
-const NO_PLAN_TO_COMMIT: &str = "Cannot commit: this task has no plan.";
+const NO_PLAN_TO_COMMIT: &str = "Can’t commit: this conversation has no plan.";
 const TASK_CLOSED: &str = "Task closed.";
 /// The banner for a guided command (a step's guidance, "Check my work", a takeover) in a
 /// conversation where Claude builds.
@@ -459,6 +459,11 @@ pub(crate) struct Controller {
     standing: Option<(Policy, PermissionMode)>,
     /// The id of the next message queued while Claude works.
     next_queued: u64,
+}
+
+/// A banner for a failure: what didn't happen, then the error and its causes.
+pub(crate) fn failure(summary: &str, error: impl std::fmt::Display) -> String {
+    format!("{summary} Details: {error:#}")
 }
 
 impl Controller {
@@ -1335,7 +1340,10 @@ impl Controller {
         };
         *slot = Some(result);
         if let Err(error) = self.with_store(|store| store.update_chat_item(item_id, &kind)) {
-            self.set_banner(format!("Could not save the chat: {error:#}"));
+            self.set_banner(failure(
+                "Couldn’t save the chat, so its latest messages may be missing after a restart.",
+                &error,
+            ));
         }
         self.update(|state| {
             if let Some(item) = state.items.iter_mut().find(|item| item.id == item_id) {
@@ -1606,7 +1614,10 @@ impl Controller {
         if let Some(kind) = &decided
             && let Err(error) = self.with_store(|store| store.update_chat_item(item_id, kind))
         {
-            self.set_banner(format!("Could not save the chat: {error:#}"));
+            self.set_banner(failure(
+                "Couldn’t save the chat, so its latest messages may be missing after a restart.",
+                &error,
+            ));
         }
         self.update(|state| {
             if let Some(kind) = decided
@@ -1891,7 +1902,10 @@ impl Controller {
         match renamed {
             Ok(Some(tasks)) => self.update(|state| state.tasks = tasks),
             Ok(None) => {}
-            Err(error) => self.set_banner(format!("Could not save the task: {error:#}")),
+            Err(error) => self.set_banner(failure(
+                "Couldn’t save this conversation’s progress.",
+                &error,
+            )),
         }
     }
 
@@ -2065,7 +2079,7 @@ impl Controller {
         });
         match created {
             Ok((task, tasks)) => self.switch_task(task, Vec::new(), tasks),
-            Err(error) => self.set_banner(format!("Could not create a task: {error:#}")),
+            Err(error) => self.set_banner(failure("Couldn’t start a new conversation.", &error)),
         }
     }
 
@@ -2082,7 +2096,7 @@ impl Controller {
         });
         match loaded {
             Ok((task, items, tasks)) => self.switch_task(task, items, tasks),
-            Err(error) => self.set_banner(format!("Could not open that task: {error:#}")),
+            Err(error) => self.set_banner(failure("Couldn’t open that conversation.", &error)),
         }
     }
 
@@ -2335,7 +2349,12 @@ impl Controller {
         self.update(|state| {
             match saved {
                 Ok(tasks) => state.tasks = tasks,
-                Err(error) => state.banner = Some(format!("Could not save the task: {error:#}")),
+                Err(error) => {
+                    state.banner = Some(failure(
+                        "Couldn’t save this conversation’s progress.",
+                        &error,
+                    ))
+                }
             }
             state.task = Some(task);
         });
@@ -2343,7 +2362,10 @@ impl Controller {
 
     pub(crate) fn save_prefs(&self, prefs: &ChatPrefs) {
         if let Err(error) = self.with_store(|store| store.save_chat_prefs(prefs)) {
-            self.set_banner(format!("Could not save the preferences: {error:#}"));
+            self.set_banner(failure(
+                "Couldn’t save the chat settings, so they reset at the next launch.",
+                &error,
+            ));
         }
     }
 
@@ -2353,7 +2375,10 @@ impl Controller {
         match self.with_store(|store| store.append_chat_item(&task_id, &kind)) {
             Ok(item) => Some(item),
             Err(error) => {
-                self.set_banner(format!("Could not save the chat: {error:#}"));
+                self.set_banner(failure(
+                    "Couldn’t save the chat, so its latest messages may be missing after a restart.",
+                    &error,
+                ));
                 None
             }
         }
@@ -2428,5 +2453,20 @@ mod tests {
         for (builder, policy) in cases {
             assert_eq!(standing_policy(builder), policy, "{builder:?}");
         }
+    }
+
+    #[test]
+    fn failure_banners_put_the_summary_first() {
+        assert_eq!(
+            failure("Couldn’t save the chat.", anyhow::anyhow!("disk full")),
+            "Couldn’t save the chat. Details: disk full"
+        );
+        assert_eq!(
+            failure(
+                "Couldn’t save the chat.",
+                anyhow::anyhow!("disk full").context("write failed")
+            ),
+            "Couldn’t save the chat. Details: write failed: disk full"
+        );
     }
 }

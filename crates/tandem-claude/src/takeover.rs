@@ -4,7 +4,7 @@
 //! or undoes each file. These are methods of the companion controller; `companion.rs`
 //! routes the commands, the `step_done` tool and every ending takeover turn here.
 
-use crate::companion::{CLAUDE_BUILDS, Controller, lock};
+use crate::companion::{CLAUDE_BUILDS, Controller, failure, lock};
 use crate::guided::FollowUp;
 use crate::prompts;
 use crate::protocol::{Policy, TurnStatus};
@@ -125,15 +125,21 @@ pub(crate) fn recover(project: &Project, store: &Mutex<Store>) -> Option<String>
     let open = match open {
         Ok(open) => open,
         Err(error) => {
-            return Some(format!(
-                "Could not check for an unfinished takeover: {error:#}"
+            return Some(failure(
+                "Couldn’t check for a takeover left unfinished.",
+                &error,
             ));
         }
     };
     let problems: Vec<String> = open
         .into_iter()
         .filter_map(|mut set| recover_set(project, store, &state_dir, &mut set).err())
-        .map(|error| format!("Could not recover a takeover: {error:#}"))
+        .map(|error| {
+            failure(
+                "Couldn’t recover a takeover left unfinished. Check the files Claude was editing before you go on.",
+                &error,
+            )
+        })
         .collect();
     (!problems.is_empty()).then(|| problems.join(" "))
 }
@@ -211,7 +217,10 @@ impl Controller {
         self.update(|state| match sets {
             Ok(sets) => state.change_sets = sets,
             Err(error) => {
-                state.banner = Some(format!("Could not load Claude's changes: {error:#}"))
+                state.banner = Some(failure(
+                    "Couldn’t load the list of Claude’s changes.",
+                    &error,
+                ))
             }
         });
     }
@@ -222,7 +231,10 @@ impl Controller {
         match self.with_store(|store| store.change_sets(&task_id)) {
             Ok(sets) => sets.into_iter().find(|set| set.id == id),
             Err(error) => {
-                self.set_banner(format!("Could not load Claude's changes: {error:#}"));
+                self.set_banner(failure(
+                    "Couldn’t load the list of Claude’s changes.",
+                    &error,
+                ));
                 None
             }
         }
@@ -232,7 +244,10 @@ impl Controller {
         match self.with_store(|store| store.save_change_set(set)) {
             Ok(()) => true,
             Err(error) => {
-                self.set_banner(format!("Could not save Claude's changes: {error:#}"));
+                self.set_banner(failure(
+                    "Couldn’t save the list of Claude’s changes.",
+                    &error,
+                ));
                 false
             }
         }
@@ -251,7 +266,10 @@ impl Controller {
             .and_then(|dir| diff(&self.project, &dir))
         {
             Ok(changes) => merge(set, changes),
-            Err(error) => self.set_banner(format!("Could not list Claude's changes: {error:#}")),
+            Err(error) => self.set_banner(failure(
+                "Couldn’t compare the files with how they were before Claude’s changes.",
+                &error,
+            )),
         }
     }
 
@@ -359,7 +377,10 @@ impl Controller {
                 .rev()
                 .find(|set| set.status == ChangeSetStatus::Open),
             Err(error) => {
-                return self.set_banner(format!("Could not load Claude's changes: {error:#}"));
+                return self.set_banner(failure(
+                    "Couldn’t load the list of Claude’s changes.",
+                    &error,
+                ));
             }
         };
         // A refused handover adds nothing to the transcript.
@@ -386,7 +407,10 @@ impl Controller {
         let sets = match self.with_store(|store| store.change_sets(task_id)) {
             Ok(sets) => sets,
             Err(error) => {
-                return self.set_banner(format!("Could not load Claude's changes: {error:#}"));
+                return self.set_banner(failure(
+                    "Couldn’t load the list of Claude’s changes.",
+                    &error,
+                ));
             }
         };
         let mut kept = false;
