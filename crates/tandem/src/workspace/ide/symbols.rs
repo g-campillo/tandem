@@ -176,11 +176,7 @@ impl Workspace {
             Ok(None) => search.query = None,
             Err(error) => {
                 search.hits.clear();
-                self.message(
-                    format!("Could not search workspace symbols: {error:#}"),
-                    true,
-                    cx,
-                );
+                self.fail(failures::SEARCH_SYMBOLS, error, cx);
             }
         }
         window.refresh();

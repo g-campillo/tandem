@@ -184,11 +184,7 @@ impl Workspace {
             view.update(cx, |view, cx| match shown {
                 Ok(true) => {}
                 Ok(false) => view.message("No information for this symbol.", false, cx),
-                Err(error) => view.message(
-                    format!("Could not get information for this symbol: {error:#}"),
-                    true,
-                    cx,
-                ),
+                Err(error) => view.fail(failures::SYMBOL_INFO, error, cx),
             })
             .ok();
         })
@@ -219,7 +215,7 @@ impl Workspace {
         };
         let title = lookup.title;
         match reply {
-            Err(error) => self.message(format!("Could not find the {title}: {error:#}"), true, cx),
+            Err(error) => self.fail(&failures::find_failed(title), error, cx),
             Ok(None) => self.message(STALE, false, cx),
             Ok(Some((stamp, places))) => {
                 let mut rows = navigation_rows(&places, &root, title);

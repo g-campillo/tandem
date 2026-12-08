@@ -154,9 +154,7 @@ impl Workspace {
         let value = match reply {
             Ok(Some(value)) => value,
             Ok(None) => return self.message(STALE, false, cx),
-            Err(error) => {
-                return self.message(format!("Could not format {name}: {error:#}"), true, cx);
-            }
+            Err(error) => return self.fail(&failures::format_failed(name), error, cx),
         };
         let cursor = {
             let state = editor.read(cx);
@@ -175,10 +173,7 @@ impl Workspace {
                     self.message(message, false, cx);
                 }
             }
-            Err(error) => {
-                let message = format!("Could not format {name}: {error:#}");
-                self.message(message, true, cx);
-            }
+            Err(error) => self.fail(&failures::format_failed(name), error, cx),
         }
     }
 

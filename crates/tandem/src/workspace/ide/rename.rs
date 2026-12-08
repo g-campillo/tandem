@@ -265,7 +265,7 @@ impl Workspace {
         let files = match reply {
             Ok(Some(value)) => workspace_edit(&value).map_err(|refusal| refusal.to_string()),
             Ok(None) => Err(STALE.to_string()),
-            Err(error) => Err(format!("Could not rename: {error:#}")),
+            Err(error) => return self.fail(failures::RENAME, error, cx),
         };
         match files {
             Err(message) => self.message(message, true, cx),

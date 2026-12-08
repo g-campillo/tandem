@@ -65,6 +65,26 @@ pub(crate) const SAVE_TOOL_TRUST: &str =
 /// The message box's + button: the system's file picker didn't open. It gives no error.
 pub(crate) const FILE_PICKER: &str =
     "Couldn’t open the file picker. Drag the files onto the message box instead.";
+/// Show Hover: the language server failed to describe the symbol at the cursor.
+pub(crate) const SYMBOL_INFO: &str = "Couldn’t get information for this symbol.";
+/// The command center's symbol search (#) failed in the language server.
+pub(crate) const SEARCH_SYMBOLS: &str = "Couldn’t search the project’s symbols.";
+/// The language server failed to list the code actions at the cursor.
+pub(crate) const QUICK_FIXES: &str = "Couldn’t get the quick fixes.";
+/// Organize Imports failed in the language server.
+pub(crate) const ORGANIZE_IMPORTS: &str = "Couldn’t organize the imports.";
+/// The language server failed to fill in the code action the user chose.
+pub(crate) const APPLY_FIX: &str = "Couldn’t apply the fix.";
+/// A code action's edit from the language server didn't read as an edit.
+pub(crate) const READ_SERVER_CHANGE: &str = "Couldn’t read the change the language server sent.";
+/// The completion the user chose didn't fit into the text.
+pub(crate) const INSERT_COMPLETION: &str = "Couldn’t insert the completion.";
+/// A file of the user's own snippets didn't read; said once per distinct error.
+pub(crate) const READ_SNIPPETS: &str = "Couldn’t read your snippets. Check the snippet files in the snippets folder (Settings → Editor).";
+/// The language server failed to find the function at the cursor for the call hierarchy.
+pub(crate) const CALL_HIERARCHY: &str = "Couldn’t show the call hierarchy.";
+/// Rename Symbol failed in the language server.
+pub(crate) const RENAME: &str = "Couldn’t rename the symbol.";
 
 /// Every summary above, for the test that pins their shape.
 #[cfg(test)]
@@ -95,11 +115,37 @@ pub(crate) const ALL: &[&str] = &[
     SHOW_IN_FINDER,
     SAVE_TOOL_TRUST,
     FILE_PICKER,
+    SYMBOL_INFO,
+    SEARCH_SYMBOLS,
+    QUICK_FIXES,
+    ORGANIZE_IMPORTS,
+    APPLY_FIX,
+    READ_SERVER_CHANGE,
+    INSERT_COMPLETION,
+    READ_SNIPPETS,
+    CALL_HIERARCHY,
+    RENAME,
 ];
 
 /// A file of the last session that didn't open again when its project opened.
 pub(crate) fn restore_failed(path: &str) -> String {
     format!("Couldn’t reopen {path} from the last session.")
+}
+
+/// A lookup (Go to Definition and the like) failed in the language server. `what` is the
+/// lookup's title, such as "definition".
+pub(crate) fn find_failed(what: &str) -> String {
+    format!("Couldn’t find the {what}.")
+}
+
+/// Format Document failed for the file `name`.
+pub(crate) fn format_failed(name: &str) -> String {
+    format!("Couldn’t format {name}.")
+}
+
+/// Expanding a function `name` in the call hierarchy failed in the language server.
+pub(crate) fn calls_failed(name: &str) -> String {
+    format!("Couldn’t list the calls of {name}.")
 }
 
 /// A notification's title and body. With a `detail` (the error), `text` is the title
@@ -113,7 +159,7 @@ pub(crate) fn note_parts(text: &str, detail: Option<&str>) -> (Option<String>, S
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL, note_parts, restore_failed};
+    use super::{ALL, calls_failed, find_failed, format_failed, note_parts, restore_failed};
     use std::collections::HashSet;
 
     #[test]
@@ -142,6 +188,13 @@ mod tests {
             note_parts("Open a file first.", None),
             (None, "Open a file first.".into())
         );
+    }
+
+    #[test]
+    fn named_failures_name_their_subject() {
+        assert_eq!(find_failed("definition"), "Couldn’t find the definition.");
+        assert_eq!(format_failed("main.rs"), "Couldn’t format main.rs.");
+        assert_eq!(calls_failed("run"), "Couldn’t list the calls of run.");
     }
 
     #[test]

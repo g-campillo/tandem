@@ -243,7 +243,7 @@ impl Workspace {
                 return Vec::new();
             }
             Err(error) => {
-                self.message(format!("Could not get code actions: {error:#}"), true, cx);
+                self.fail(failures::QUICK_FIXES, error, cx);
                 return Vec::new();
             }
         };
@@ -314,10 +314,7 @@ impl Workspace {
         let actions = match reply {
             Ok(Some(value)) => server::code_actions(&value),
             Ok(None) => return self.message(STALE, false, cx),
-            Err(error) => {
-                let message = format!("Could not organize the imports: {error:#}");
-                return self.message(message, true, cx);
-            }
+            Err(error) => return self.fail(failures::ORGANIZE_IMPORTS, error, cx),
         };
         match imports_plan(&actions, request.pyright, &request.file) {
             Ok(ImportsPlan::Action(action)) => self.resolve_and_apply(request, *action, window, cx),
@@ -366,11 +363,7 @@ impl Workspace {
                 match resolved {
                     Ok(Some(action)) => view.apply_code_action(request, action, window, cx),
                     Ok(None) => view.message(STALE, false, cx),
-                    Err(error) => view.message(
-                        format!("Could not apply the code action: {error:#}"),
-                        true,
-                        cx,
-                    ),
+                    Err(error) => view.fail(failures::APPLY_FIX, error, cx),
                 }
             })
             .ok();
@@ -387,9 +380,10 @@ impl Workspace {
     ) {
         let files = match &action.edit {
             None => Ok(Vec::new()),
-            Some(edit) => serde_json::to_value(edit)
-                .map_err(|error| format!("Could not read the language server's edit: {error}."))
-                .and_then(|edit| workspace_edit(&edit).map_err(|refusal| refusal.to_string())),
+            Some(edit) => match serde_json::to_value(edit) {
+                Ok(edit) => workspace_edit(&edit).map_err(|refusal| refusal.to_string()),
+                Err(error) => return self.fail(failures::READ_SERVER_CHANGE, error, cx),
+            },
         };
         match files {
             Ok(files) => self.apply_then_run(request, files, action.command, 0, window, cx),

@@ -309,11 +309,7 @@ impl Workspace {
             return;
         }
         match reply {
-            Err(error) => self.message(
-                format!("Could not show the call hierarchy: {error:#}"),
-                true,
-                cx,
-            ),
+            Err(error) => self.fail(failures::CALL_HIERARCHY, error, cx),
             Ok(None) => self.message(STALE, false, cx),
             Ok(Some(items)) => match items.into_iter().next() {
                 None => self.message("No call hierarchy is available here.", false, cx),
@@ -442,11 +438,7 @@ impl Workspace {
             }
             Err(error) => {
                 self.calls_not_listed(node);
-                self.message(
-                    format!("Could not list the calls of {name}: {error:#}"),
-                    true,
-                    cx,
-                );
+                self.fail(&failures::calls_failed(&name), error, cx);
             }
         }
         cx.notify();
