@@ -1,4 +1,4 @@
-//! Format Document (⇧⌥F) and Format on Save (⌘S): the language server's formatting of the
+//! Format Buffer (⇧⌥F) and Format on Save (⌘S): the language server's formatting of the
 //! whole file, applied to the buffer as one undo step with the cursor kept on its text.
 //! A save formats first only when Settings → Editor → Format on save is on and the file's
 //! language server can format; a formatter that fails or is slow never stops the save.
@@ -55,7 +55,7 @@ fn can_format(manager: &LanguageManager) -> bool {
 }
 
 impl Workspace {
-    /// Format Document (⇧⌥F): asks the language server of the active file to format it and
+    /// Format Buffer (⇧⌥F): asks the language server of the active file to format it and
     /// applies the result to the buffer as one undo step. The view stays where it is and
     /// the cursor stays on its text.
     pub(in crate::workspace) fn format_document(
@@ -63,7 +63,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An earlier Format Document still waiting for the server must not apply later.
+        // An earlier Format Buffer still waiting for the server must not apply later.
         self.ide.formatting = None;
         let Some(target) = self.active_ide_target() else {
             self.message(OPEN_FILE_FIRST, false, cx);

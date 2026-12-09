@@ -317,7 +317,7 @@ impl Workspace {
 
     /// Carries out the takeover save plan for the open tabs: closes the new empty ones and
     /// starts saving the other unsaved ones. Returns the paths being saved, or `None` (with
-    /// the reason in the status bar) when Claude cannot start.
+    /// a notice that says why) when Claude cannot start.
     fn save_for_takeover(
         &mut self,
         window: &mut Window,
@@ -489,7 +489,7 @@ impl Workspace {
     }
 
     /// Finishes "Open file" once the step's file is the active tab: moves the cursor or
-    /// selects the lines of the change, and says in the status bar what to do there.
+    /// selects the lines of the change, and says in a notice what to do there.
     pub(super) fn apply_step_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((target, asked)) = &self.chat.reveal else {
             return;
@@ -531,7 +531,7 @@ impl Workspace {
         }
     }
 
-    /// "Open Terminal" on the step card: shows the bottom panel on the Terminal tab,
+    /// "Open terminal" on the step card: shows the bottom panel on the Terminal tab,
     /// starting the terminal when none runs, and puts the keyboard focus in it.
     pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.bottom == Some(BottomTab::Terminal) {

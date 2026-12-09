@@ -1,5 +1,5 @@
 //! The usage rings under the composer: which rings show, how full and in what colour, and
-//! what each one's hover card says. The figures and their wording follow the user's Claude
+//! what each one's card says. The figures and their wording follow the user's Claude
 //! Code status line.
 
 use super::{
@@ -37,7 +37,7 @@ impl RingKind {
     }
 }
 
-/// One line of a ring's hover card.
+/// One line of a ring's card.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CardLine {
     /// The card's main figure, in the ring's colour.
@@ -102,7 +102,7 @@ pub enum PartTone {
     Buffer,
 }
 
-/// One ring under the composer and its hover card.
+/// One ring under the composer and its card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RingView {
     pub kind: RingKind,
@@ -114,7 +114,7 @@ pub struct RingView {
     pub caption: String,
     /// What a screen reader says for the ring, such as "Context: 42% used".
     pub label: String,
-    /// The hover card's title, such as "5-hour limit".
+    /// The card's title, such as "5-hour limit".
     pub title: String,
     /// Secondary text at the right of the title, such as "84.2k / 200k (42%)".
     pub aside: Option<String>,

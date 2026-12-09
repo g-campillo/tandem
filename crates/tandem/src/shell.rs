@@ -623,7 +623,8 @@ impl Shell {
     }
 
     /// Opens the app's Settings window on this window's settings source, or brings it to
-    /// the front and shows that source. Either way the status lines are checked again.
+    /// the front and shows that source. Either way, Settings reads the saved Claude
+    /// preferences and checks the setup again (`Workspace::refresh_settings`).
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.settings_source(window, cx);
         source.update(cx, |workspace, cx| workspace.refresh_settings(cx));

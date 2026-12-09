@@ -39,7 +39,7 @@ impl Workspace {
     /// Changes the editor settings with `change` and saves them, then tells every
     /// Workspace to read them again. The change applies to the settings the store holds
     /// now, so a change made in another Workspace is not lost. It holds for this session
-    /// even when it could not be saved, which the status bar then says.
+    /// even when it could not be saved, which a notification then says.
     fn change_editor_prefs(
         &mut self,
         change: impl FnOnce(&mut EditorPrefs),

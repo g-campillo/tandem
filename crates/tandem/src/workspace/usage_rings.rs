@@ -1,10 +1,10 @@
 //! The usage rings under the composer: the session's context, the plan limits and the
 //! prompt cache, each a small ring that opens a card of details when clicked, or pressed
-//! with Space. The rings are their
-//! own view with their own timer, which redraws them just after every whole second while
-//! any ring shows. Each redraw draws the window again, the workspace included, but only
-//! while the window shows the rings: with the chat panel hidden, or the window hidden,
-//! nothing is drawn. Where the row is narrow, the rings show without captions.
+//! with Space. The rings are their own view with their own timer, which redraws them just
+//! after every whole second while any ring shows. Each redraw draws the window again, the
+//! workspace included, but only while the window shows the rings: with the chat panel
+//! hidden, or the window hidden, nothing is drawn. Where the row is narrow, the rings show
+//! without captions.
 
 use crate::appearance::{
     Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, interface_text, palette, popup_surface,

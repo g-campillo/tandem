@@ -509,8 +509,8 @@ impl Workspace {
         }
         Ok(())
     }
-    /// Saves the drafts and the layout before the window closes. Refuses, with the reason in
-    /// the status bar, while a file operation runs.
+    /// Saves the drafts and the layout before the window closes. Refuses, with a notice
+    /// that says why, while a file operation runs.
     pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.tabs.iter().any(|t| t.saving) || self.loading || self.copy_inflight {
             self.message(

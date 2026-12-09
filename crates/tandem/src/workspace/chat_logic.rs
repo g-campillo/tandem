@@ -319,7 +319,7 @@ pub enum Reveal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevealPlan {
     pub reveal: Reveal,
-    /// The status bar text and whether it is an error.
+    /// The notice to show, and whether it is an error.
     pub message: Option<(String, bool)>,
 }
 

@@ -67,7 +67,7 @@ struct CallSource {
 }
 
 /// The language server of the target's file when it is ready and shows call hierarchies;
-/// otherwise what the status line says instead.
+/// otherwise the notice that says why.
 fn call_manager(target: &IdeTarget) -> Result<LanguageManager, &'static str> {
     let manager = target
         .manager
@@ -233,7 +233,7 @@ impl Workspace {
     /// Asks the language server of the active file for the function at the cursor and
     /// shows its calls in `direction` in the Problems panel (Show Call Hierarchy, Show
     /// Outgoing Calls). No function there, or no server that shows call hierarchies, is
-    /// said in the status line.
+    /// said in a notice.
     pub(in crate::workspace) fn show_call_hierarchy(
         &mut self,
         direction: CallDirection,

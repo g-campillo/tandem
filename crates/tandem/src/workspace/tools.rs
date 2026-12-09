@@ -14,7 +14,8 @@ pub struct Navigation {
     pub path: String,
     pub line: usize,
     pub label: String,
-    /// The severity of a problem; `None` for a navigation result.
+    /// The severity of a problem: `None` for a navigation result, and for a problem the
+    /// server gave none, which counts as an error (`problem_kind`).
     pub severity: Option<lsp_types::DiagnosticSeverity>,
 }
 pub struct Development {

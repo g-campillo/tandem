@@ -2,7 +2,7 @@
 //! corrections made right after a keystroke (indentation and tag closing), Tandem's own
 //! completion list, the tab stops of inserted snippets, the parameter hints, the
 //! highlights of the symbol under the cursor, Rename Symbol, Quick Fix and Organize
-//! Imports, Format Document and Format on Save, the type and parameter-name hints at the
+//! Imports, Format Buffer and Format on Save, the type and parameter-name hints at the
 //! end of the line, the language server's edits to several files, the Outline section of
 //! the Explorer, the workspace symbols of the command center, Go to Type Definition and Go
 //! to Implementation, the call hierarchy of the Problems panel, and the Editor section of
@@ -60,7 +60,7 @@ pub(super) struct IdeUi {
     completion: Option<complete::CompletionState>,
     /// The user's snippet folder, set up on the first completion.
     snippets: Option<UserSnippets>,
-    /// The snippet file errors already shown in the status bar.
+    /// The snippet file errors already shown in a notification.
     snippet_errors: HashSet<String>,
     /// Counts the completion lists opened, so each one's documentation starts afresh.
     lists: u64,
@@ -81,7 +81,7 @@ pub(super) struct IdeUi {
     /// A step of a code action or Organize Imports waiting for the language server;
     /// dropping it cancels it.
     acting: Option<Task<()>>,
-    /// Format Document waiting for the language server; dropping it cancels it.
+    /// Format Buffer waiting for the language server; dropping it cancels it.
     formatting: Option<Task<()>>,
     /// The type and parameter-name hints of the active tab's editor.
     inlay: Option<inlay::InlayState>,
@@ -450,7 +450,7 @@ impl Workspace {
     /// exists, so the document snapshot is taken before `ide_edits` sees an edit. The
     /// tab's completion source stays for the life of the tab; it offers the language's
     /// snippets while language tools are off. So does its code-action source, which says
-    /// in the status bar why there are no code actions while language tools are off.
+    /// in a notice why there are no code actions while language tools are off.
     pub(super) fn attach_ide(
         &mut self,
         editor: &Entity<EditorState>,

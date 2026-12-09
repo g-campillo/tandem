@@ -1,8 +1,9 @@
-//! What Tandem asks macOS for that GPUI has no call for: the strength of the blur behind the
-//! window, the display settings Tandem follows (Reduce transparency and Increase contrast),
-//! Window → Bring All to Front, and menu items that stay dimmed. Every foreign call of this crate is in this file and in
-//! `native_web.rs`, which shows question previews in a WebKit view; the functions are safe to
-//! call from the main thread, which is where GPUI runs views.
+//! What Tandem asks macOS for that GPUI has no call for: the strength of the blur behind
+//! the window, the display settings Tandem follows (Reduce transparency and Increase
+//! contrast), Window → Bring All to Front, and menu items that stay dimmed. Every foreign
+//! call of this crate is in this file and in `native_web.rs`, which shows question previews
+//! in a WebKit view; the functions are safe to call from the main thread, which is where
+//! GPUI runs views.
 //!
 //! Opacity is drawn by Tandem itself, as the alpha of its backgrounds
 //! (`appearance::PaletteLook`): panels and popups let the blur behind the window show

@@ -155,7 +155,7 @@ pub(crate) enum ConversationRequest {
     },
     /// "Open file" on the step card.
     OpenStepFile(OpenTarget),
-    /// "Open Terminal" on the step card.
+    /// "Open terminal" on the step card.
     ShowTerminal,
     OpenSettings,
     BeginTakeover(TakeoverRequest),

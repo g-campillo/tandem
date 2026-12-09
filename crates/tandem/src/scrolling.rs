@@ -231,8 +231,8 @@ impl RenderOnce for VerticalScroll {
             None => area,
         };
         // The box the area fills carries the focus ring and the bar, inside the outer box's
-        // padding. The bar lies over the area's right edge, where the rows leave it room; on
-        // the outer box, the padding would push it out past the box's edge.
+        // padding, so the bar lies along the rows' right edge, in the room they leave it
+        // (`bar_room`).
         let frame = div()
             .relative()
             .flex()

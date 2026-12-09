@@ -86,8 +86,7 @@ struct ActionRequest {
     pyright: bool,
 }
 
-/// What the user asked for, which decides what the status bar says once its changes are
-/// made.
+/// What the user asked for, which decides what the notice says once its changes are made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asked {
     /// A code action chosen in the Quick Fix menu.
@@ -552,7 +551,7 @@ fn own_file_edits(files: Vec<FileEdits>, file: &Path) -> Result<Vec<FileEdits>, 
     }
 }
 
-/// What the status bar says once the changes `asked` for edited `changed` files; nothing
+/// What the notice says once the changes `asked` for edited `changed` files; nothing
 /// for an accepted completion.
 fn applied_message(asked: Asked, changed: usize) -> Option<String> {
     let message = match (asked, changed) {

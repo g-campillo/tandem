@@ -158,7 +158,7 @@ pub(crate) fn find_failed(what: &str) -> String {
     format!("Couldn’t find the {what}.")
 }
 
-/// Format Document failed for the file `name`.
+/// Format Buffer failed for the file `name`.
 pub(crate) fn format_failed(name: &str) -> String {
     format!("Couldn’t format {name}.")
 }

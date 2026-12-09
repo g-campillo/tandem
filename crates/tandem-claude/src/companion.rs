@@ -21,7 +21,7 @@ use crate::state::{
     Progress, QueuedMessage, Signal, SubagentEntry, TurnKind, UserMessage,
 };
 use crate::takeover;
-use crate::view::{claude_works, waits_for_user};
+use crate::view::{NOT_CONNECTED, claude_works, waits_for_user};
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -54,7 +54,6 @@ const NAME_SOURCE_CHARS: usize = 2_000;
 const OFFLINE_REASON: &str = "Claude is switched off for this run.";
 const OFFLINE_HINT: &str = "Unset TANDEM_CLAUDE_OFFLINE and restart Tandem.";
 const PROTOCOL_HINT: &str = "Reinstall Tandem, or run npm ci in the helper folder.";
-const NOT_CONNECTED: &str = "Claude is not connected.";
 const HELPER_STOPPED: &str = "The Claude helper stopped.";
 const HELPER_TIMED_OUT: &str = "The Claude helper did not answer in time.";
 const CLOSING: &str = "Tandem is closing.";

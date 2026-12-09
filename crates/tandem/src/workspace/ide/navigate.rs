@@ -42,7 +42,7 @@ fn navigation_rows(locations: &[(PathBuf, LspRange)], root: &Path, title: &str) 
 }
 
 /// The language server of the target's file when it is ready and offers `capability`;
-/// otherwise what the status line says instead, where `title` names what is looked for.
+/// otherwise the notice that says why, where `title` names what is looked for.
 fn lookup_manager(
     target: &IdeTarget,
     capability: &str,
@@ -93,8 +93,8 @@ impl Workspace {
     /// Asks the language server of the active file for the `method` places of the symbol
     /// at the cursor (`textDocument/typeDefinition` or `textDocument/implementation`, which
     /// a server offers with `capability`). One place opens its file at its line; several
-    /// are listed in the Problems panel; none, or no server that finds them, is said in the
-    /// status line, where `title` names what was looked for.
+    /// are listed in the Problems panel; none, or no server that finds them, is said in a
+    /// notice, where `title` names what was looked for.
     pub(in crate::workspace) fn go_to_locations(
         &mut self,
         method: &'static str,
