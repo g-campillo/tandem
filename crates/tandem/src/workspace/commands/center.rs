@@ -166,6 +166,42 @@ pub fn recent_row(root: &str) -> (String, String) {
     (name, root.to_owned())
 }
 
+/// Pure: what a search of Recent Projects matches for the project at `root` besides its
+/// folder's name (`recent_row`): nothing while no other root of `roots` has the same
+/// name; else the shortest end of its path, two folders or longer, that no other root
+/// of that name ends with ("work/api" beside "personal/api"), or its whole path when
+/// none does.
+pub fn recent_keywords(root: &str, roots: &[String]) -> Vec<String> {
+    let name = recent_row(root).0;
+    let twins: Vec<Vec<String>> = roots
+        .iter()
+        .filter(|other| other.as_str() != root && recent_row(other).0 == name)
+        .map(|other| path_parts(other))
+        .collect();
+    if twins.is_empty() {
+        return Vec::new();
+    }
+    let own = path_parts(root);
+    for len in 2..=own.len() {
+        let end = &own[own.len() - len..];
+        if twins.iter().all(|twin| !twin.ends_with(end)) {
+            return vec![end.join("/")];
+        }
+    }
+    vec![root.to_owned()]
+}
+
+/// The folder names of the path `root`, outermost first.
+fn path_parts(root: &str) -> Vec<String> {
+    Path::new(root)
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
 impl Workspace {
     /// Opens the command center with `prefix` as its query: `""` finds files (⌘P), `">"`
     /// lists the commands (⇧⌘P), `"#"` finds the symbols of the project (⌘T). Closes it
@@ -323,11 +359,12 @@ impl Workspace {
             }
             let items = roots.iter().map(|root| {
                 let (name, path) = recent_row(root);
-                let (label, detail) = (name.clone(), path.clone());
+                let (label, detail) = (name.clone(), path);
                 CommandItem::new()
                     .label(name)
-                    // The search also finds a project by its path.
-                    .keywords([path])
+                    // Projects with the same folder name are also found by the end of their
+                    // path that tells them apart.
+                    .keywords(recent_keywords(root, &roots))
                     .icon(Lucide::Folder)
                     .child(move |_, cx| {
                         h_flex()
@@ -411,7 +448,7 @@ mod tests {
     use super::super::commands;
     use super::{
         CenterEntry, CenterRow, MAX_FILE_ROWS, center_empty_text, center_rows, is_command_query,
-        is_symbol_query, recent_row, symbol_rows,
+        is_symbol_query, recent_keywords, recent_row, symbol_rows,
     };
     use std::path::{Path, PathBuf};
     use tandem_lsp::features::symbols::SymbolHit;
@@ -614,5 +651,33 @@ mod tests {
             ("tandem".into(), "/Users/a/code/tandem".into())
         );
         assert_eq!(recent_row("/"), ("/".into(), "/".into()));
+    }
+
+    #[test]
+    fn a_project_with_a_unique_name_has_no_keywords() {
+        let roots = files(&["/Users/a/code/tandem", "/Users/a/code/api"]);
+        assert!(recent_keywords("/Users/a/code/tandem", &roots).is_empty());
+    }
+
+    #[test]
+    fn twins_match_the_end_of_their_path_that_differs() {
+        let roots = files(&["/Users/a/work/api", "/Users/a/personal/api"]);
+        assert_eq!(recent_keywords("/Users/a/work/api", &roots), ["work/api"]);
+        assert_eq!(
+            recent_keywords("/Users/a/personal/api", &roots),
+            ["personal/api"]
+        );
+    }
+
+    #[test]
+    fn a_deeper_difference_takes_a_longer_end() {
+        let roots = files(&["/a/x/api", "/b/x/api"]);
+        assert_eq!(recent_keywords("/a/x/api", &roots), ["a/x/api"]);
+    }
+
+    #[test]
+    fn a_path_that_ends_another_falls_back_to_the_whole_path() {
+        let roots = files(&["/x/api", "/y/z/x/api"]);
+        assert_eq!(recent_keywords("/x/api", &roots), ["/x/api"]);
     }
 }
