@@ -2,7 +2,7 @@
 //! workflows with their progress, phases and agents, subagents and background shells with
 //! the output of the one selected; and the read-only view of a subagent, which shows in
 //! place of the transcript and the composer.
-use super::chat_logic::ellipsize;
+use super::chat_logic::stop_label;
 use super::chat_timeline::{DotState, SubagentLine, plain_output, subagent_lines};
 use super::chat_tools::{SPARK, marked_row, spark, timeline_row};
 use super::chat_transcript::Transcript;
@@ -27,9 +27,6 @@ use tandem_claude::{ChatState, JobKind};
 /// How far the lines under a workflow or a subagent are indented: past the spark and the
 /// gap after it, so they line up with its title.
 const INDENT: f32 = 20.;
-
-/// How many characters of a shell's command its Stop button's accessible name keeps.
-const STOP_NAME_CHARS: usize = 40;
 
 /// What the view remembers about the work panel and the subagents opened. It is window
 /// state, never stored.
@@ -354,7 +351,7 @@ impl ConversationView {
             .min_w_0()
             .pl(px(INDENT))
             .child(select)
-            .child(self.stop_button(&shell.id, &ellipsize(&shell.command, STOP_NAME_CHARS), cx))
+            .child(self.stop_button(&shell.id, &shell.command, cx))
             .into_any_element()
     }
 
@@ -651,15 +648,16 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// Stops the job `job`, named `name` for a screen reader, since every row has one. An
-    /// icon-only button, so the rows that hold it are not clickable.
+    /// Stops the job `job`, named for a screen reader by `stop_label` from the job's name
+    /// `name`, since every row has one. An icon-only button, so the rows that hold it are not
+    /// clickable.
     fn stop_button(&self, job: &str, name: &str, cx: &mut Context<Self>) -> Button {
         let job = job.to_owned();
         Button::new(SharedString::from(format!("chat-job-stop:{job}")))
             .icon(Lucide::Square)
             .ghost()
             .xsmall()
-            .accessibility_label(format!("Stop {name}"))
+            .accessibility_label(stop_label(name))
             .tooltip("Stop")
             .on_click(cx.listener(move |this, _, _, _| this.send(Command::StopJob(job.clone()))))
     }

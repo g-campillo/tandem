@@ -184,6 +184,21 @@ pub fn ellipsize(text: &str, max: usize) -> String {
     }
 }
 
+/// How many characters of a background job's name its stop button's accessible name keeps.
+pub const STOP_NAME_CHARS: usize = 40;
+
+/// Pure: the accessible name of the stop button of the background job named `name` (a
+/// workflow's or subagent's title, or a shell's command): "Stop " and the name on one
+/// line, each run of white space as one space, cut to 40 characters with "…"; "Stop"
+/// alone when the name is blank.
+pub fn stop_label(name: &str) -> String {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return "Stop".to_owned();
+    }
+    format!("Stop {}", ellipsize(&name, STOP_NAME_CHARS))
+}
+
 /// One task in the task menu: its title, cut to 40 characters with "…", then where it
 /// is, so a long title never pushes the status out of the menu, then "working" while a
 /// turn runs or "waiting for you" while a permission card waits (which wins). The task
@@ -543,6 +558,30 @@ mod tests {
             format!("{}…", "é".repeat(40))
         );
         assert_eq!(ellipsize(&"é".repeat(40), 40), "é".repeat(40));
+    }
+
+    #[test]
+    fn stop_label_names_the_job() {
+        assert_eq!(stop_label("Fix the parser"), "Stop Fix the parser");
+    }
+
+    #[test]
+    fn stop_label_puts_a_command_on_one_line() {
+        assert_eq!(
+            stop_label("cargo test\n    --workspace"),
+            "Stop cargo test --workspace"
+        );
+    }
+
+    #[test]
+    fn stop_label_cuts_a_long_name() {
+        let title = "a".repeat(60);
+        assert_eq!(stop_label(&title), format!("Stop {}…", "a".repeat(40)));
+    }
+
+    #[test]
+    fn stop_label_without_a_name() {
+        assert_eq!(stop_label("  \n "), "Stop");
     }
 
     #[test]
