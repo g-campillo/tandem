@@ -193,7 +193,7 @@ struct QuitQuestion(bool);
 impl Global for QuitQuestion {}
 
 /// Quit. While Claude works in a conversation or a terminal runs a command, it first asks
-/// in the window that a shortcut reaches, with Keep Running as the default (Return), and
+/// in the window that a shortcut reaches, with Keep Running on Escape, and
 /// "Stop and Quit" quits.
 fn ask_to_quit(cx: &mut App) {
     let running = conversations::conversations(cx).read(cx).running_count();
