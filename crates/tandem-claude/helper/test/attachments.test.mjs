@@ -103,7 +103,7 @@ test('a text file one byte over its limit is refused', async () => {
   await refused(
     readAttachments([put('five.txt', 'abcde')], limits),
     'attachment',
-    'Could not attach five.txt: it is larger than 256 KB, the limit for a text file.',
+    'Couldn’t attach five.txt: it is larger than 256 KB, the limit for a text file.',
   );
 });
 
@@ -113,7 +113,7 @@ test('an image one byte over its limit is refused', async () => {
   await refused(
     readAttachments([put('big.png', png(9))], limits),
     'attachment',
-    'Could not attach big.png: it is larger than 3.75 MB, the limit for an image.',
+    'Couldn’t attach big.png: it is larger than 3.75 MB, the limit for an image.',
   );
 });
 
@@ -122,7 +122,7 @@ test('a PDF over its limit is refused', async () => {
   await refused(
     readAttachments([put('long.pdf', '%PDF-1.7\n')], limits),
     'attachment',
-    'Could not attach long.pdf: it is larger than 10 MB, the limit for a PDF.',
+    'Couldn’t attach long.pdf: it is larger than 10 MB, the limit for a PDF.',
   );
 });
 
@@ -142,7 +142,7 @@ test('a file with a NUL byte is refused', async () => {
   await refused(
     readAttachments([put('data.bin', Buffer.from('ab\u0000cd'))]),
     'attachment',
-    `Could not attach data.bin: ${UNSUPPORTED}.`,
+    `Couldn’t attach data.bin: ${UNSUPPORTED}.`,
   );
 });
 
@@ -151,7 +151,7 @@ test('a NUL byte after the first bytes is refused too', async () => {
   await refused(
     readAttachments([put('late.bin', content)]),
     'attachment',
-    `Could not attach late.bin: ${UNSUPPORTED}.`,
+    `Couldn’t attach late.bin: ${UNSUPPORTED}.`,
   );
 });
 
@@ -160,7 +160,7 @@ test('invalid UTF-8 is refused', async () => {
   await refused(
     readAttachments([put('latin.txt', content)]),
     'attachment',
-    `Could not attach latin.txt: ${UNSUPPORTED}.`,
+    `Couldn’t attach latin.txt: ${UNSUPPORTED}.`,
   );
 });
 
@@ -183,21 +183,21 @@ test('a missing file cannot be read', async () => {
   await refused(
     readAttachments([path.join(dir, 'gone.txt')]),
     'attachment',
-    'Could not attach gone.txt: it cannot be read.',
+    'Couldn’t attach gone.txt: it cannot be read.',
   );
 });
 
 test('a folder is refused', async () => {
   const folder = path.join(dir, 'src');
   fs.mkdirSync(folder, { recursive: true });
-  await refused(readAttachments([folder]), 'attachment', 'Could not attach src: it is a folder.');
+  await refused(readAttachments([folder]), 'attachment', 'Couldn’t attach src: it is a folder.');
 });
 
 test('a device is not a regular file', async () => {
   await refused(
     readAttachments(['/dev/null']),
     'attachment',
-    'Could not attach null: it is not a regular file.',
+    'Couldn’t attach null: it is not a regular file.',
   );
 });
 

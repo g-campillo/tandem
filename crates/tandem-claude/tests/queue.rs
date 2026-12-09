@@ -489,7 +489,7 @@ fn a_slash_command_sent_while_claude_works_is_queued() {
 
 #[test]
 fn a_steer_with_an_unreadable_file_shows_the_banner() {
-    const UNREADABLE: &str = "Could not attach a.txt: it cannot be read.";
+    const UNREADABLE: &str = "Couldn’t attach a.txt: it cannot be read.";
     let mut harness = Harness::new();
     let path = harness.temp.path().join("a.txt");
     let path = path.to_str().expect("UTF-8 path").to_owned();

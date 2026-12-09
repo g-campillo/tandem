@@ -140,7 +140,7 @@ export async function readAttachments(paths, limits = LIMITS) {
   let total = 0;
   for (const file of paths) {
     const refuse = (reason) =>
-      codedError('attachment', `Could not attach ${path.basename(file)}: ${reason}.`);
+      codedError('attachment', `Couldn’t attach ${path.basename(file)}: ${reason}.`);
     let stat;
     try {
       stat = await fs.stat(file);

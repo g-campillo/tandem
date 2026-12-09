@@ -15,7 +15,7 @@ pub const HEAD_BYTES: usize = 8 * 1024;
 pub const TOO_MANY: &str = "Attach at most 10 files to one message.";
 
 /// The kind of a file `len` bytes long that starts with `head`, or why Claude cannot be
-/// given it, as the clause after "Could not attach <name>: ".
+/// given it, as the clause after "Couldn’t attach <name>: ".
 pub fn classify(len: u64, head: &[u8]) -> Result<AttachmentKind, &'static str> {
     let (kind, limit, too_large) = if image_type(head).is_some() {
         (
@@ -70,13 +70,13 @@ fn is_text(head: &[u8]) -> bool {
 }
 
 /// The file at the absolute `path` as an attachment, or the sentence that says why it
-/// cannot be one, such as "Could not attach a.zip: Claude reads only text files, …".
+/// cannot be one, such as "Couldn’t attach a.zip: Claude reads only text files, …".
 pub fn check(path: &Path) -> Result<Attachment, String> {
     let name = path
         .file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
-    let refuse = |reason: &str| format!("Could not attach {name}: {reason}.");
+    let refuse = |reason: &str| format!("Couldn’t attach {name}: {reason}.");
     if !path.is_absolute() {
         return Err(refuse("its path is not absolute"));
     }
@@ -190,7 +190,7 @@ mod tests {
     fn check_refuses_a_relative_path() {
         assert_eq!(
             check(Path::new("notes/a.txt")),
-            Err("Could not attach a.txt: its path is not absolute.".to_owned())
+            Err("Couldn’t attach a.txt: its path is not absolute.".to_owned())
         );
     }
 
@@ -201,7 +201,7 @@ mod tests {
         let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff.txt"));
         assert_eq!(
             check(path),
-            Err("Could not attach \u{FFFD}.txt: its path is not valid UTF-8.".to_owned())
+            Err("Couldn’t attach \u{FFFD}.txt: its path is not valid UTF-8.".to_owned())
         );
     }
 
@@ -212,11 +212,11 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         assert_eq!(
             check(&folder),
-            Err("Could not attach src: it is a folder.".to_owned())
+            Err("Couldn’t attach src: it is a folder.".to_owned())
         );
         assert_eq!(
             check(&directory.path().join("gone.txt")),
-            Err("Could not attach gone.txt: it cannot be read.".to_owned())
+            Err("Couldn’t attach gone.txt: it cannot be read.".to_owned())
         );
     }
 
@@ -225,7 +225,7 @@ mod tests {
     fn check_refuses_a_device() {
         assert_eq!(
             check(Path::new("/dev/null")),
-            Err("Could not attach null: it is not a regular file.".to_owned())
+            Err("Couldn’t attach null: it is not a regular file.".to_owned())
         );
     }
 
@@ -233,7 +233,7 @@ mod tests {
     fn check_names_the_whole_path_when_there_is_no_file_name() {
         assert_eq!(
             check(Path::new("/")),
-            Err("Could not attach /: it is a folder.".to_owned())
+            Err("Couldn’t attach /: it is a folder.".to_owned())
         );
     }
 
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(
             check(&log),
             Err(
-                "Could not attach big.log: it is larger than 256 KB, the limit for a text file."
+                "Couldn’t attach big.log: it is larger than 256 KB, the limit for a text file."
                     .to_owned()
             )
         );

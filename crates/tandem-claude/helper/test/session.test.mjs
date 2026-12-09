@@ -1428,7 +1428,7 @@ test('a turn with a file that cannot be attached is refused and never reaches Cl
     type: 'reply',
     id,
     ok: false,
-    error: { code: 'attachment', message: 'Could not attach gone.txt: it cannot be read.' },
+    error: { code: 'attachment', message: 'Couldn’t attach gone.txt: it cannot be read.' },
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(!h.frames.slice(from).some(isEvent('turn_started')));

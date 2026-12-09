@@ -308,7 +308,7 @@ Tandem checks a file when it is attached and again when the message is sent, sin
 | PDF (starts with `%PDF-`) | 10 MB (10,485,760 bytes) |
 | All the files of one message | 16 MB (16,777,216 bytes), checked by the helper only |
 
-A file that cannot be attached shows `Could not attach <file name>: <reason>.` The reasons are `it cannot be read`, `it is a folder`, `it is not a regular file`, `its path is not absolute`, `its path is not valid UTF-8`, `it is larger than 256 KB, the limit for a text file`, `it is larger than 3.75 MB, the limit for an image`, `it is larger than 10 MB, the limit for a PDF` and `Claude reads only text files, PNG, JPEG, GIF and WebP images, and PDFs`. Past the limits of one message the errors are `Attach at most 10 files to one message.` and `These files add up to more than 16 MB, the limit for one message.`
+A file that cannot be attached shows `Couldn’t attach <file name>: <reason>.` The reasons are `it cannot be read`, `it is a folder`, `it is not a regular file`, `its path is not absolute`, `its path is not valid UTF-8`, `it is larger than 256 KB, the limit for a text file`, `it is larger than 3.75 MB, the limit for an image`, `it is larger than 10 MB, the limit for a PDF` and `Claude reads only text files, PNG, JPEG, GIF and WebP images, and PDFs`. Past the limits of one message the errors are `Attach at most 10 files to one message.` and `These files add up to more than 16 MB, the limit for one message.`
 
 **How Claude gets the files.** Tandem sends only the absolute paths, in the `turn` or `steer` frame, so a large file does not count against the 8 MiB frame limit. The helper reads each file and gives Claude one user message whose content blocks are the files, in order, then the text:
 
