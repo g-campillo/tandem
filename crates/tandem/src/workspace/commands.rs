@@ -733,6 +733,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     bindings
 }
 
+/// The title of the app menu's Services item; `native_window::stop_menu_autoenable` finds the
+/// item by it.
+const SERVICES: &str = "Services";
+
 /// The menu bar for `state`: one menu per `MenuId`, in that order, each listing its registry
 /// commands. A menu with no command is left out. An item is dimmed when its command can do
 /// nothing in `state`, and checked while its toggle is on. GPUI makes the menu titled
@@ -758,7 +762,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
                     settings..settings,
                     [
                         MenuItem::separator(),
-                        MenuItem::os_submenu("Services", SystemMenuType::Services),
+                        MenuItem::os_submenu(SERVICES, SystemMenuType::Services),
                     ],
                 );
             }
@@ -839,8 +843,9 @@ pub(crate) fn sync_menus(state: MenuState, cx: &mut App) {
         cx.set_menus(menus(&state));
         // GPUI enables every item (it asks `is_action_available`, which is true for global
         // listeners), so the menus must show the items' own state. If this fails, the items
-        // stay enabled and the commands refuse with an info toast.
-        crate::native_window::stop_menu_autoenable();
+        // stay enabled and the commands refuse with an info toast. It also moves the Services
+        // menu AppKit fills into the new menu bar.
+        crate::native_window::stop_menu_autoenable(SERVICES);
     });
 }
 
