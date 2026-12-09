@@ -82,6 +82,17 @@ pub(crate) fn settings_shell<W: Copy + PartialEq>(
         .or_else(|| shells.first().copied())
 }
 
+/// Pure: whether the Settings window (`settings`) is in front (`active`) and shows the
+/// settings of the Shell window `own` (`settings_shell`).
+pub(crate) fn settings_in_front_of<W: Copy + PartialEq>(
+    own: W,
+    active: Option<W>,
+    settings: Option<W>,
+    settings_shell: Option<W>,
+) -> bool {
+    settings.is_some_and(|settings| active == Some(settings)) && settings_shell == Some(own)
+}
+
 /// Pure: the window that shows a notice raised by the Shell window `own`: the Settings
 /// window when it is in front (`active`) and shows `own`'s settings, else `own`.
 pub(crate) fn notice_window<W: Copy + PartialEq>(
@@ -91,7 +102,9 @@ pub(crate) fn notice_window<W: Copy + PartialEq>(
     settings_shell: Option<W>,
 ) -> W {
     match settings {
-        Some(settings) if active == Some(settings) && settings_shell == Some(own) => settings,
+        Some(settings) if settings_in_front_of(own, active, Some(settings), settings_shell) => {
+            settings
+        }
         _ => own,
     }
 }
@@ -704,7 +717,7 @@ pub(crate) fn on_workspace<A: Action>(
 mod tests {
     use super::{
         Placement, Target, action_window, launch_windows, notice_window, own_window_projects,
-        project_placement, routed_window, settings_shell,
+        project_placement, routed_window, settings_in_front_of, settings_shell,
     };
     use std::collections::HashSet;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
@@ -987,6 +1000,18 @@ mod tests {
     fn a_last_active_window_that_was_unregistered_is_not_used() {
         assert_eq!(action_window(None, Some(3), &[1, 2], None), Target::Nothing);
         assert_eq!(action_window(None, Some(3), &[1], None), Target::Root(1));
+    }
+
+    #[test]
+    fn settings_in_front_of_needs_settings_in_front_showing_this_window() {
+        assert!(settings_in_front_of(1, Some(9), Some(9), Some(1)));
+        // Settings shows another window's settings.
+        assert!(!settings_in_front_of(1, Some(9), Some(9), Some(2)));
+        // Settings is open but behind.
+        assert!(!settings_in_front_of(1, Some(1), Some(9), Some(1)));
+        // Settings is closed.
+        assert!(!settings_in_front_of(1, Some(9), None, Some(1)));
+        assert!(!settings_in_front_of(1, None, None, None));
     }
 
     #[test]

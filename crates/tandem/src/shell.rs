@@ -1017,8 +1017,18 @@ impl Render for Shell {
             ViewKind::Code => self.shown_workspace(),
             ViewKind::Agents => None,
         };
-        if window.is_window_active() {
-            commands::sync_menus(self.menu_state(workspace.as_ref(), window, cx), cx);
+        // The menus follow this window while it is in front, and while Settings is in front
+        // showing this window's settings: commands go here then, and ⌘W closes Settings.
+        let settings_in_front = routing::settings_in_front_of(
+            self.window,
+            cx.active_window(),
+            routing::settings_window(cx),
+            routing::settings_shell_window(cx),
+        );
+        if window.is_window_active() || settings_in_front {
+            let mut state = self.menu_state(workspace.as_ref(), window, cx);
+            state.settings_in_front = settings_in_front;
+            commands::sync_menus(state, cx);
         }
         let content = match (workspace, self.view, &self.selected) {
             // The Workspace draws its own title bar, panes and status bar.
