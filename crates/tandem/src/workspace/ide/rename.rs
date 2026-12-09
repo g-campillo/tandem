@@ -46,7 +46,7 @@ impl Workspace {
         // An earlier Rename Symbol still waiting for the server must not open its box later.
         self.ide.renaming = None;
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let Some(manager) = self.rename_manager(&target, cx) else {

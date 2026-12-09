@@ -243,7 +243,7 @@ impl Workspace {
         // An earlier request still waiting for the server must not show its tree later.
         self.ide.calls.preparing = None;
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let manager = match call_manager(&target) {

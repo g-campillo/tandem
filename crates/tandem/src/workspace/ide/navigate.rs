@@ -106,7 +106,7 @@ impl Workspace {
         // An earlier lookup still waiting for the server must not jump later.
         self.ide.navigating = None;
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let manager = match lookup_manager(&target, capability, title) {
@@ -155,7 +155,7 @@ impl Workspace {
     /// there or the language server has nothing to show for it.
     pub(in crate::workspace) fn show_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let manager = match hover_manager(&target) {

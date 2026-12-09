@@ -22,7 +22,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         if self.loading {

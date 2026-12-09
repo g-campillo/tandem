@@ -108,6 +108,9 @@ actions!(
 /// Claude edits the files on disk during a takeover, so the editor writes none of them.
 const TAKEOVER_SAVE_PAUSED: &str = "Claude is editing files; saving is paused.";
 
+/// What a command that works on the open file says when no file is open.
+const OPEN_FILE_FIRST: &str = "Open a file first.";
+
 /// How a message from the editor shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
@@ -1156,7 +1159,7 @@ impl Workspace {
 
     fn use_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active.and_then(|i| self.tabs.get(i)).is_none() {
-            self.message("Open a file first.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         }
         if let Err(error) = self.flush(cx) {

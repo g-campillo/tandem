@@ -66,7 +66,7 @@ impl Workspace {
         // An earlier Format Document still waiting for the server must not apply later.
         self.ide.formatting = None;
         let Some(target) = self.active_ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let Some(manager) = self.format_manager(&target, cx) else {

@@ -226,7 +226,7 @@ impl Workspace {
             .flatten()
             .map(|tab| tab.editor.clone());
         let Some(editor) = editor else {
-            self.message("Open a file first.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         if window.has_active_dialog(cx) {

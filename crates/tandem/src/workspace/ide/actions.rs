@@ -277,7 +277,7 @@ impl Workspace {
         // An earlier action still waiting for the server must not apply later.
         self.ide.acting = None;
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let editor = target.editor.entity_id();
