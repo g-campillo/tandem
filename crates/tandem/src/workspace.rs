@@ -111,6 +111,9 @@ const TAKEOVER_SAVE_PAUSED: &str = "Claude is editing files; saving is paused.";
 /// What a command that works on the open file says when no file is open.
 const OPEN_FILE_FIRST: &str = "Open a file first.";
 
+/// What ⌘W says on a tab with unsaved changes while a dialog is open.
+const CLOSE_DIALOG_FIRST: &str = "Close the open dialog first.";
+
 /// How a message from the editor shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
@@ -1072,8 +1075,9 @@ impl Workspace {
     /// Asks before the tab at `index`, which has unsaved changes, closes. Enter and Escape
     /// keep editing; **Close and keep draft** closes it and keeps its draft.
     fn ask_to_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // A second ⌘W while a dialog shows does not ask again on top of it.
+        // A second ⌘W while a dialog shows does not ask again on top of it; it says why.
         if window.has_active_dialog(cx) {
+            self.message(CLOSE_DIALOG_FIRST, false, cx);
             return;
         }
         let paths: Vec<&str> = self
