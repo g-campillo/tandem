@@ -193,7 +193,7 @@ pub(super) fn dot(id: impl Into<ElementId>, state: DotState, p: Palette) -> AnyE
         DotState::Working | DotState::Plain => p.foreground,
         DotState::Done => p.success,
         DotState::Failed => p.error,
-        DotState::Stopped => p.secondary_foreground,
+        DotState::Stopped | DotState::Notice => p.secondary_foreground,
     };
     let (mark, name) = dot_mark(state);
     let glyph = match mark {

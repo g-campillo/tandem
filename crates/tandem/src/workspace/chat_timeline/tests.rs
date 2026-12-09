@@ -107,6 +107,8 @@ fn dot_marks_differ_by_shape() {
         dot_mark(DotState::Stopped),
         (DotMark::Square, Some("Stopped"))
     );
+    assert_eq!(dot_mark(DotState::Notice), (DotMark::Square, None));
+    // A notice shares the stopped square: its own text names it.
     let states = [
         DotState::Plain,
         DotState::Working,
@@ -133,7 +135,11 @@ fn old_history_tool_calls_get_a_plain_dot() {
 #[test]
 fn text_cards_and_notices_have_fixed_dots() {
     assert_eq!(dot_state(&reply("hi"), true), DotState::Plain);
-    assert_eq!(dot_state(&notice("Stopped."), false), DotState::Stopped);
+    assert_eq!(dot_state(&notice("Stopped."), false), DotState::Notice);
+    assert_eq!(
+        dot_state(&notice("Step 2 done: add the flag."), true),
+        DotState::Notice
+    );
     let check = |passed| ItemKind::Check {
         result: CheckResult {
             step: Some(0),

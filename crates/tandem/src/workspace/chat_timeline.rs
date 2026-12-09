@@ -99,8 +99,11 @@ pub enum DotState {
     Done,
     /// A tool call that returned an error: a red cross.
     Failed,
-    /// A tool call cut off by the end of its turn, or a notice: a grey square.
+    /// A tool call cut off by the end of its turn, or a denied permission: a grey square.
     Stopped,
+    /// A notice, such as "Stopped." or "Step 2 done: …": the same grey square, with no
+    /// name, because its text says what it is.
+    Notice,
     /// Finished text or a card: a dot in the text colour.
     Plain,
 }
@@ -117,12 +120,12 @@ pub enum DotMark {
     Check,
     /// A cross: a call that failed.
     Cross,
-    /// A small square: a call cut off, or a notice.
+    /// A small square: a call cut off, a denied permission, or a notice.
     Square,
 }
 
-/// Pure: the mark and the accessible name of `state`. Plain rows have no name, because
-/// their content says what they are.
+/// Pure: the mark and the accessible name of `state`. Plain rows and notices have no name,
+/// because their content says what they are.
 pub fn dot_mark(state: DotState) -> (DotMark, Option<&'static str>) {
     match state {
         DotState::Plain => (DotMark::Filled, None),
@@ -130,6 +133,7 @@ pub fn dot_mark(state: DotState) -> (DotMark, Option<&'static str>) {
         DotState::Done => (DotMark::Check, Some("Done")),
         DotState::Failed => (DotMark::Cross, Some("Failed")),
         DotState::Stopped => (DotMark::Square, Some("Stopped")),
+        DotState::Notice => (DotMark::Square, None),
     }
 }
 
@@ -169,7 +173,7 @@ pub fn dot_state(kind: &ItemKind, in_turn: bool) -> DotState {
             ..
         } => DotState::Stopped,
         ItemKind::Permission { allowed: None, .. } => waiting,
-        ItemKind::Notice { .. } => DotState::Stopped,
+        ItemKind::Notice { .. } => DotState::Notice,
         ItemKind::User { .. }
         | ItemKind::Assistant { .. }
         | ItemKind::Check { .. }
