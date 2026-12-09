@@ -29,8 +29,31 @@ const ALL_RECORDED: &str = "Every step is already recorded. Check each \"done wh
 const STEP_RECORDED: &str = "Recorded. Stop here; the user continues with the next step.";
 const LAST_RECORDED: &str =
     "Recorded. Now check every \"done when\" criterion and call report_check with scope \"task\".";
+/// A finished takeover's snapshot wasn't deleted from the state folder.
+const DISCARD_FAILED: &str = "Couldn’t delete the copy of your files from before Claude’s changes.";
+/// The snapshot wasn't taken, so the takeover didn't start.
+const CAPTURE_FAILED: &str =
+    "Couldn’t copy your files before Claude’s changes, so Claude didn’t start.";
+/// The snapshot didn't open, so Undo changed nothing.
+const UNDO_OPEN_FAILED: &str =
+    "Couldn’t open the copy of your files from before Claude’s changes, so nothing was undone.";
 const EARLIER_KEPT: &str = "Earlier changes from Claude were kept.";
 const CLOSED_DURING: &str = "Tandem closed during a takeover. Review what Claude changed.";
+
+/// Why a takeover doesn't start while the files `dirty` have unsaved changes.
+fn save_first(dirty: &[String]) -> String {
+    format!("Save or close these files first: {}.", dirty.join(", "))
+}
+
+/// The summary when Keep failed for `path`.
+fn keep_failed(path: &str) -> String {
+    format!("Couldn’t keep Claude’s change to {path}.")
+}
+
+/// The summary when Undo failed for `path`.
+fn undo_failed(path: &str) -> String {
+    format!("Couldn’t undo Claude’s change to {path}.")
+}
 
 /// The `step_done` tool input; `step` is 1-based.
 #[derive(Deserialize)]
@@ -255,7 +278,7 @@ impl Controller {
 
     fn discard_snapshot(&self, id: &str) {
         if let Err(error) = self.snapshot_dir(id).and_then(|dir| discard_snapshot(&dir)) {
-            self.set_banner(format!("{error:#}"));
+            self.set_banner(failure(DISCARD_FAILED, &error));
         }
     }
 
@@ -312,10 +335,7 @@ impl Controller {
         // Claude edits the files on disk.
         let dirty = self.dirty_paths();
         if !dirty.is_empty() {
-            return self.set_banner(format!(
-                "Save or close these files first: {}",
-                dirty.join(", ")
-            ));
+            return self.set_banner(save_first(&dirty));
         }
         // Before the task changes: a refused handover leaves it as it was.
         if !self.claim_turn(true) {
@@ -366,10 +386,7 @@ impl Controller {
         };
         let dirty = self.dirty_paths();
         if !dirty.is_empty() {
-            return self.set_banner(format!(
-                "Save or close these files first: {}",
-                dirty.join(", ")
-            ));
+            return self.set_banner(save_first(&dirty));
         }
         let open = match self.with_store(|store| store.change_sets(&task.id)) {
             Ok(sets) => sets
@@ -508,7 +525,7 @@ impl Controller {
             let mut task = task;
             task.mode = Mode::Guided;
             self.save_task(task);
-            self.set_banner(format!("{error:#}"));
+            self.set_banner(failure(CAPTURE_FAILED, &error));
             return None;
         }
         self.refresh_change_sets();
@@ -636,7 +653,7 @@ impl Controller {
             if let Some(snapshot) = &mut snapshot
                 && let Err(error) = snapshot.keep(&self.project, &file.path)
             {
-                self.set_banner(format!("{error:#}"));
+                self.set_banner(failure(&keep_failed(&file.path), &error));
                 continue;
             }
             file.decision = Decision::Kept;
@@ -666,7 +683,7 @@ impl Controller {
             .and_then(|dir| Snapshot::open(&dir))
         {
             Ok(snapshot) => snapshot,
-            Err(error) => return self.set_banner(format!("{error:#}")),
+            Err(error) => return self.set_banner(failure(UNDO_OPEN_FAILED, &error)),
         };
         let mut changed = false;
         for file in set.files.iter_mut().filter(|file| targeted(file, path)) {
@@ -685,7 +702,7 @@ impl Controller {
                     file.decision = Decision::Undone;
                     changed = true;
                 }
-                Err(error) => self.set_banner(format!("{error:#}")),
+                Err(error) => self.set_banner(failure(&undo_failed(&file.path), &error)),
             }
         }
         if changed {
@@ -858,6 +875,27 @@ mod tests {
         );
         for id in ["", "..", "../x", "a/b", "a b"] {
             assert_eq!(snapshot_dir(state, id), None, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn banners_say_what_did_not_happen() {
+        assert_eq!(
+            save_first(&["src/cli.rs".into(), "src/main.rs".into()]),
+            "Save or close these files first: src/cli.rs, src/main.rs."
+        );
+        assert_eq!(
+            keep_failed("src/cli.rs"),
+            "Couldn’t keep Claude’s change to src/cli.rs."
+        );
+        assert_eq!(
+            undo_failed("src/cli.rs"),
+            "Couldn’t undo Claude’s change to src/cli.rs."
+        );
+        for summary in [DISCARD_FAILED, CAPTURE_FAILED, UNDO_OPEN_FAILED] {
+            assert!(summary.starts_with("Couldn’t "), "{summary}");
+            assert!(summary.ends_with('.'), "{summary}");
+            assert!(!summary.contains('\''), "{summary}");
         }
     }
 }

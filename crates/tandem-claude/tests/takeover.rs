@@ -537,7 +537,9 @@ fn undo_refuses_a_file_changed_again_or_unsaved_in_the_editor() {
     });
     let state = harness.wait_for("the refusal", |state| {
         state.banner.as_deref()
-            == Some("src/cli.rs changed after Claude’s edit, so it was not restored.")
+            == Some(
+                "Couldn’t undo Claude’s change to src/cli.rs. Details: src/cli.rs changed after Claude’s edit, so it wasn’t restored.",
+            )
     });
     assert_eq!(
         read(&harness, "src/cli.rs").as_deref(),
@@ -786,7 +788,7 @@ fn unsaved_buffers_block_a_takeover() {
     let state = harness.wait_for("the banner", |state| state.banner.is_some());
     assert_eq!(
         state.banner.as_deref(),
-        Some("Save or close these files first: src/cli.rs")
+        Some("Save or close these files first: src/cli.rs.")
     );
     assert!(state.change_sets.is_empty());
     assert_eq!(task(&state).mode, Mode::Guided);
