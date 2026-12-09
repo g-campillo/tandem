@@ -658,7 +658,7 @@ impl Workspace {
                 navigation_button(
                     compact_button(
                         Button::new("bottom-problems"),
-                        format!("Problems ({})", self.dev.problems.len()),
+                        format!("Problems ({})", self.dev.problem_severities.len()),
                         cx,
                     )
                     .icon(IconName::TriangleAlert),

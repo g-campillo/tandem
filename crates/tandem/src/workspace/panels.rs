@@ -25,6 +25,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|s| manager.is_some_and(|m| m.is_current(s)));
         let state = problems_state(
+            self.active.is_some(),
             self.dev.diagnostic_busy,
             manager.is_some(),
             current,
@@ -32,15 +33,14 @@ impl Workspace {
         );
         // The list stays while a recheck runs, so it does not flicker every few seconds.
         let listed = current && !self.dev.problems.is_empty();
-        let severities: Vec<_> = self.dev.problems.iter().map(|item| item.severity).collect();
-        let summary = problems_summary(&severities, self.dev.problems_total);
+        let summary = problems_summary(&self.dev.problem_severities, self.dev.problems.len());
         panel_body(cx)
             .child(panel_heading(note("Current file"), cx))
             .child(problems_status(state))
             .child(
                 path_button(Button::new("refresh-diagnostics"), "Check now", cx)
                     .icon(IconName::RefreshCw)
-                    .disabled(self.dev.diagnostic_busy)
+                    .disabled(self.dev.diagnostic_busy || self.active.is_none())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.language_action("textDocument/diagnostic", window, cx)
                     })),

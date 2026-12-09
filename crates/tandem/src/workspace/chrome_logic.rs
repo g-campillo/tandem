@@ -320,6 +320,7 @@ pub fn problems_label(counts: Option<ProblemCounts>, tools: bool) -> String {
 /// What the Problems panel says about the open file's check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProblemsState {
+    NoFile,
     Checking,
     Clean,
     Listed,
@@ -327,11 +328,19 @@ pub enum ProblemsState {
     NoTools,
 }
 
-/// The panel's state: `busy` while a check runs, `tools` when a language tool runs for
-/// the open file, `current` when the last check is of the code as it is now, and `rows`
-/// the problems that check listed.
-pub fn problems_state(busy: bool, tools: bool, current: bool, rows: usize) -> ProblemsState {
-    if busy {
+/// The panel's state: `file` when a file is open, `busy` while a check runs, `tools`
+/// when a language tool runs for the open file, `current` when the last check is of the
+/// code as it is now, and `rows` the problems that check listed.
+pub fn problems_state(
+    file: bool,
+    busy: bool,
+    tools: bool,
+    current: bool,
+    rows: usize,
+) -> ProblemsState {
+    if !file {
+        ProblemsState::NoFile
+    } else if busy {
         ProblemsState::Checking
     } else if !tools {
         ProblemsState::NoTools
@@ -347,6 +356,7 @@ pub fn problems_state(busy: bool, tools: bool, current: bool, rows: usize) -> Pr
 /// The Problems panel's line about the open file's check in `state`.
 pub fn problems_status(state: ProblemsState) -> &'static str {
     match state {
+        ProblemsState::NoFile => "Open a file to see its problems.",
         ProblemsState::Checking => "Checking…",
         ProblemsState::Clean => "The language server reports no problems in this file.",
         ProblemsState::Listed => "Problems the language server reports in this file.",
@@ -357,11 +367,11 @@ pub fn problems_status(state: ProblemsState) -> &'static str {
     }
 }
 
-/// The heading of the list: its counts, and how many are not listed. `severities` are
-/// the listed rows'; `total` counts every problem the check found.
-pub fn problems_summary(severities: &[Option<DiagnosticSeverity>], total: usize) -> String {
-    let counts = problem_counts(severities.iter().copied());
-    let notes = severities
+/// The heading of the list: the counts of every problem the last check found (`all`,
+/// their severities), then, when the list shows fewer (`listed`), how many it shows.
+pub fn problems_summary(all: &[Option<DiagnosticSeverity>], listed: usize) -> String {
+    let counts = problem_counts(all.iter().copied());
+    let notes = all
         .iter()
         .filter(|severity| problem_kind(**severity) == ProblemKind::Note)
         .count();
@@ -373,11 +383,8 @@ pub fn problems_summary(severities: &[Option<DiagnosticSeverity>], total: usize)
     if notes > 0 {
         summary.push_str(&format!(", {}", plural(notes, "note")));
     }
-    if total > severities.len() {
-        summary.push_str(&format!(
-            " · showing the first {} of {total}",
-            severities.len()
-        ));
+    if listed < all.len() {
+        summary.push_str(&format!(" · showing the first {listed} of {}", all.len()));
     }
     summary
 }
@@ -698,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn problems_summary_counts_the_rows() {
+    fn problems_summary_counts_every_problem_found() {
         let rows = [
             Some(DiagnosticSeverity::ERROR),
             Some(DiagnosticSeverity::ERROR),
@@ -706,9 +713,13 @@ mod tests {
             Some(DiagnosticSeverity::INFORMATION),
         ];
         assert_eq!(problems_summary(&rows, 4), "2 errors, 1 warning, 1 note");
+        // The counts are of every problem found, not only of the 200 the list shows.
+        let found: Vec<_> = std::iter::repeat_n(Some(DiagnosticSeverity::ERROR), 230)
+            .chain(std::iter::repeat_n(Some(DiagnosticSeverity::WARNING), 20))
+            .collect();
         assert_eq!(
-            problems_summary(&rows, 250),
-            "2 errors, 1 warning, 1 note · showing the first 4 of 250"
+            problems_summary(&found, 200),
+            "230 errors, 20 warnings · showing the first 200 of 250"
         );
         // Notes are written only when there are any; hints are notes too.
         assert_eq!(
@@ -730,19 +741,40 @@ mod tests {
 
     #[test]
     fn problems_state_follows_the_check() {
-        // Busy first, then no tools, then whether the check is of the current code.
-        assert_eq!(problems_state(true, true, true, 3), ProblemsState::Checking);
+        // No file first, then busy, then no tools, then whether the check is of the
+        // current code.
         assert_eq!(
-            problems_state(false, false, false, 0),
+            problems_state(false, true, true, true, 3),
+            ProblemsState::NoFile
+        );
+        assert_eq!(
+            problems_state(true, true, true, true, 3),
+            ProblemsState::Checking
+        );
+        assert_eq!(
+            problems_state(true, false, false, false, 0),
             ProblemsState::NoTools
         );
-        assert_eq!(problems_state(false, true, true, 0), ProblemsState::Clean);
-        assert_eq!(problems_state(false, true, true, 2), ProblemsState::Listed);
-        assert_eq!(problems_state(false, true, false, 0), ProblemsState::Stale);
+        assert_eq!(
+            problems_state(true, false, true, true, 0),
+            ProblemsState::Clean
+        );
+        assert_eq!(
+            problems_state(true, false, true, true, 2),
+            ProblemsState::Listed
+        );
+        assert_eq!(
+            problems_state(true, false, true, false, 0),
+            ProblemsState::Stale
+        );
     }
 
     #[test]
     fn problems_status_says_what_to_do() {
+        assert_eq!(
+            problems_status(ProblemsState::NoFile),
+            "Open a file to see its problems."
+        );
         assert_eq!(problems_status(ProblemsState::Checking), "Checking…");
         assert_eq!(
             problems_status(ProblemsState::Stale),
@@ -750,6 +782,7 @@ mod tests {
         );
         assert!(problems_status(ProblemsState::NoTools).contains("Settings → Language tools"));
         for state in [
+            ProblemsState::NoFile,
             ProblemsState::Checking,
             ProblemsState::Clean,
             ProblemsState::Listed,

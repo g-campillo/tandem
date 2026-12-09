@@ -35,8 +35,8 @@ pub struct Development {
     pub diagnostic_key: String,
     pub diagnostic_stamp: Option<LanguageStamp>,
     pub problems: Vec<Navigation>,
-    /// How many problems the last check found, `problems` holding at most 200 of them.
-    pub problems_total: usize,
+    /// The severity of every problem the last check found; `problems` lists at most 200.
+    pub problem_severities: Vec<Option<lsp_types::DiagnosticSeverity>>,
     /// The open file's errors and warnings from its last check, with the file's path. An
     /// edit keeps them until the next check; turning tools off clears them.
     pub checked: Option<(String, ProblemCounts)>,
@@ -93,7 +93,7 @@ impl Development {
             diagnostic_key: String::new(),
             diagnostic_stamp: None,
             problems: vec![],
-            problems_total: 0,
+            problem_severities: Vec::new(),
             checked: None,
             navigation: vec![],
             navigation_stamp: None,
@@ -376,7 +376,7 @@ impl Workspace {
         self.dev.python_health = "Python tools off".into();
         self.dev.health = "Language tools off".into();
         self.dev.problems.clear();
-        self.dev.problems_total = 0;
+        self.dev.problem_severities.clear();
         self.dev.checked = None;
         self.dev.navigation.clear();
         self.dev.diagnostic_stamp = None;
@@ -568,7 +568,7 @@ impl Workspace {
         self.dev.diagnostic_stamp = None;
         self.dev.navigation_stamp = None;
         self.dev.problems.clear();
-        self.dev.problems_total = 0;
+        self.dev.problem_severities.clear();
         self.dev.navigation.clear();
         for (_, manager) in self.dev.managers() {
             manager.invalidate();
@@ -802,7 +802,7 @@ impl Workspace {
                 "textDocument/diagnostic"=>{
                     let items=tandem_lsp::diagnostic_items(reply.value)?;
                     view.dev.problems=items.iter().take(200).map(|d|Navigation{path:relative.clone(),line:d.range.start.line as usize+1,label:format!("{}:{}  {}",relative,d.range.start.line+1,d.message),severity:d.severity}).collect();
-                    view.dev.problems_total=items.len();
+                    view.dev.problem_severities=items.iter().map(|d|d.severity).collect();
                     view.dev.checked=Some((relative.clone(),problem_counts(items.iter().map(|d|d.severity))));
                     view.dev.diagnostic_stamp=Some(reply.stamp);
                     if let Some(tab)=view.tabs.iter().find(|t|t.document.path==relative){tab.editor.update(cx,|editor,cx|{if let Some(set)=editor.diagnostics_mut(){set.clear();set.extend(items.into_iter().map(gpui_kit::component::highlighter::Diagnostic::from));}cx.notify();});}
