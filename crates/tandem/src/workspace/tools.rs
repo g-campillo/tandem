@@ -3,6 +3,7 @@ use super::chrome_logic::{ProblemCounts, count, problem_counts};
 use super::*;
 
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use tandem_core::languages::{language_label, tool_kind};
@@ -49,6 +50,10 @@ pub struct Development {
     pub outline_busy: bool,
     /// The tool groups served through `tandem_core::SERVER_KINDS`, filled by discovery.
     pub servers: BTreeMap<ToolKind, ServerSlot>,
+    /// Set while Go to Definition (F12, the Go menu or the palette) is dispatched, before
+    /// the editor asks its definition provider; the provider takes it. The toolkit asks the
+    /// same provider for the ⌘-hover underline, which must not report failures.
+    pub definition_asked: Rc<Cell<bool>>,
 }
 
 /// What discovery found for one registry kind, and the servers running for it.
@@ -96,6 +101,7 @@ impl Development {
             outline_instance: String::new(),
             outline_busy: false,
             servers: BTreeMap::new(),
+            definition_asked: Rc::default(),
         }
     }
     pub fn reset(
@@ -513,6 +519,8 @@ impl Workspace {
                 manager: manager.clone(),
                 file: project.root.join(&tab.document.path),
                 instance: tab.instance.clone(),
+                asked: self.dev.definition_asked.clone(),
+                workspace: weak.clone(),
             });
             let hover = Rc::new(super::hover::HoverSource {
                 manager,

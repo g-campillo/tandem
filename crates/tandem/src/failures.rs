@@ -152,8 +152,8 @@ pub(crate) fn restore_failed(path: &str) -> String {
     format!("Couldn’t reopen {path} from the last session.")
 }
 
-/// A lookup (Go to Definition and the like) failed in the language server. `what` is the
-/// lookup's title, such as "definition".
+/// A lookup failed in the language server: Go to Definition, Go to Type Definition or Go to
+/// Implementation. `what` is what was looked for, such as "definition".
 pub(crate) fn find_failed(what: &str) -> String {
     format!("Couldn’t find the {what}.")
 }

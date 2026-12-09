@@ -14,7 +14,7 @@ use crate::confirm::{Confirm, open_confirm};
 use crate::scrolling::{side_scroll, vertical_scroll};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{Editor, Input};
+use gpui_kit::component::input::{Editor, GoToDefinition, Input};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_core::layout::{Pane, PaneSide};
@@ -762,6 +762,16 @@ impl Render for Workspace {
         div()
             .id("workspace")
             .key_context("Workspace")
+            .capture_action({
+                let asked = self.dev.definition_asked.clone();
+                move |_: &GoToDefinition, _: &mut Window, cx: &mut App| {
+                    asked.set(true);
+                    // The editor asks synchronously while the action is dispatched; this clears
+                    // the flag when it asked nothing (no provider), so a later hover can't take it.
+                    let reset = asked.clone();
+                    cx.defer(move |_| reset.set(false));
+                }
+            })
             .v_flex()
             .size_full()
             .bg(p.chrome())
