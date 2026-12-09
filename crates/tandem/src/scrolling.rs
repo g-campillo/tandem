@@ -5,8 +5,9 @@
 //! wheel over a wide code block scrolled it sideways while the chat around it scrolled
 //! down.
 //!
-//! The keyboard reaches them too: each area is a Tab stop with the focus ring, and while
-//! it has the focus the arrows, Page Up/Down, Home and End scroll it.
+//! The keyboard reaches them too: an area whose content overflows is a Tab stop with the
+//! focus ring (and stays one while it has the focus), and while it has the focus the
+//! arrows, Page Up/Down, Home and End scroll it.
 use gpui_kit::component::scroll::{ScrollableMask, Scrollbar, ScrollbarMode};
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::FluentBuilder;
@@ -83,6 +84,13 @@ fn scroll_axes(overflow: (bool, bool)) -> Vec<Axis> {
         .collect()
 }
 
+/// Pure: whether a scroll area is a Tab stop: when its keyboard use is on (`keyboard`)
+/// and its content overflows (`overflows`), or while it has the focus (`focused`), so
+/// the focus never drops out of an area whose content shrank under it.
+fn keyboard_stop(keyboard: bool, overflows: bool, focused: bool) -> bool {
+    keyboard && (overflows || focused)
+}
+
 /// The focus handle, kept between frames, of the scroll area with `id`: a Tab stop.
 fn area_focus(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
     window
@@ -145,9 +153,10 @@ fn block_room(overflow: (bool, bool)) -> (Pixels, Pixels) {
 }
 
 /// Content that scrolls up and down only, with a scroll bar whenever it is taller than the
-/// area, which the keyboard reaches: Tab stops on it with the focus ring, and the arrows,
-/// Page Up/Down, Home and End scroll it. Style it like the div it replaces: the styles
-/// apply to the outer box, and the children stack in a column with the outer box's gap.
+/// area, which the keyboard reaches: Tab stops on it while it overflows, with the focus
+/// ring, and the arrows, Page Up/Down, Home and End scroll it. Style it like the div it
+/// replaces: the styles apply to the outer box, and the children stack in a column with
+/// the outer box's gap.
 #[derive(IntoElement)]
 pub struct VerticalScroll {
     id: ElementId,
@@ -235,10 +244,15 @@ impl RenderOnce for VerticalScroll {
         area.style().gap = self.style.gap.clone();
         let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        let area = match &focus {
+        let stop = focus.filter(|_| keyboard_stop(self.keyboard, drawn.0, focused));
+        let ring = stop.is_some() && focused;
+        let area = match &stop {
             Some(focus) => keyboard_scroll(area, &handle, focus, vec![Axis::Vertical])
                 .when_some(self.label, |area, label| area.aria_label(label)),
-            None => area,
+            // Nothing to scroll: no Tab stop, but the area keeps its name.
+            None => area.when_some(self.label, |area, label| {
+                area.role(Role::Group).aria_label(label)
+            }),
         };
         // The box the area fills carries the focus ring and the bar, inside the outer box's
         // padding, so the bar lies along the rows' right edge, in the room they leave it
@@ -250,7 +264,7 @@ impl RenderOnce for VerticalScroll {
             .flex_1()
             .min_h_0()
             .w_full()
-            .when(focused, |frame| frame.focus_ring_style(window, cx))
+            .when(ring, |frame| frame.focus_ring_style(window, cx))
             .child(area)
             .children(overflow_bars(&handle, (drawn.0, false)));
         div()
@@ -266,10 +280,10 @@ impl RenderOnce for VerticalScroll {
 }
 
 /// Content that scrolls sideways only, with a scroll bar along its bottom edge whenever
-/// the content is wider than the area, which the keyboard reaches: Tab stops on it with
-/// the focus ring, and the left and right arrows, Home and End scroll it. Style it like the
-/// `div` it replaces: the styles apply to the area's outer box, and the children are laid
-/// out in a row that grows with them.
+/// the content is wider than the area, which the keyboard reaches: Tab stops on it while
+/// it overflows, with the focus ring, and the left and right arrows, Home and End scroll
+/// it. Style it like the `div` it replaces: the styles apply to the area's outer box, and
+/// the children are laid out in a row that grows with them.
 #[derive(IntoElement)]
 pub struct SideScroll {
     id: ElementId,
@@ -374,8 +388,11 @@ impl RenderOnce for SideScroll {
             .children(self.children);
         let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        let area = match &focus {
+        let stop = focus.filter(|_| keyboard_stop(self.keyboard, wide, focused));
+        let ring = stop.is_some() && focused;
+        let area = match &stop {
             Some(focus) => keyboard_scroll(area, &handle, focus, vec![Axis::Horizontal]),
+            // Nothing to scroll: no Tab stop.
             None => area,
         };
         let watched = handle.clone();
@@ -394,7 +411,7 @@ impl RenderOnce for SideScroll {
             .flex()
             .min_w_0()
             .refine_style(&self.style)
-            .when(focused, |outer| outer.focus_ring_style(window, cx))
+            .when(ring, |outer| outer.focus_ring_style(window, cx))
             .child(
                 div()
                     .relative()
@@ -415,10 +432,11 @@ impl RenderOnce for SideScroll {
 /// itself when its content is taller and sideways when it is wider. A vertical wheel or
 /// swipe scrolls the box until it reaches its top or bottom, then the area around it (GPUI
 /// would scroll both at once). A scroll bar shows along each edge the content overflows.
-/// The keyboard reaches it: Tab stops on it with the focus ring, the up and down arrows,
-/// Page Up/Down, Home and End scroll it up and down while it is taller, and the left and
-/// right arrows sideways while it is wider. Style it like the `div` it replaces: the
-/// styles apply to the box, and the children are stacked inside it at their own width.
+/// The keyboard reaches it: Tab stops on it while it overflows, with the focus ring, the
+/// up and down arrows, Page Up/Down, Home and End scroll it up and down while it is
+/// taller, and the left and right arrows sideways while it is wider. Style it like the
+/// `div` it replaces: the styles apply to the box, and the children are stacked inside it
+/// at their own width.
 #[derive(IntoElement)]
 pub struct ScrollBlock {
     id: ElementId,
@@ -493,8 +511,12 @@ impl RenderOnce for ScrollBlock {
             );
         let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        let area = match &focus {
+        let (tall, wide) = drawn;
+        let stop = focus.filter(|_| keyboard_stop(self.keyboard, tall || wide, focused));
+        let ring = stop.is_some() && focused;
+        let area = match &stop {
             Some(focus) => keyboard_scroll(area, &handle, focus, scroll_axes(drawn)),
+            // Nothing to scroll: no Tab stop.
             None => area,
         };
         let bar = overflow_bars(&handle, drawn);
@@ -505,7 +527,7 @@ impl RenderOnce for ScrollBlock {
             .flex_col()
             .min_w_0()
             .refine_style(&self.style)
-            .when(focused, |block| block.focus_ring_style(window, cx))
+            .when(ring, |block| block.focus_ring_style(window, cx))
             .child(area)
             // Takes a vertical wheel or swipe while the box can still move that way, and
             // leaves it to the area around the box once it cannot.
@@ -552,7 +574,10 @@ pub fn overflow_watch(handle: ScrollHandle, drawn: (bool, bool)) -> impl IntoEle
 
 #[cfg(test)]
 mod tests {
-    use super::{bar_room, block_room, offset_for_key, reveal_needed, scroll_axes, scroll_for_key};
+    use super::{
+        bar_room, block_room, keyboard_stop, offset_for_key, reveal_needed, scroll_axes,
+        scroll_for_key,
+    };
     use gpui_kit::component::scroll::Scrollbar;
     use gpui_kit::{Axis, point, px, size};
 
@@ -712,6 +737,14 @@ mod tests {
             (Scrollbar::width(), Scrollbar::width())
         );
         assert_eq!(block_room((false, false)), (px(0.), px(0.)));
+    }
+
+    #[test]
+    fn only_an_area_with_something_to_scroll_is_a_tab_stop() {
+        assert!(keyboard_stop(true, true, false));
+        assert!(!keyboard_stop(true, false, false));
+        assert!(keyboard_stop(true, false, true));
+        assert!(!keyboard_stop(false, true, true));
     }
 
     #[test]
