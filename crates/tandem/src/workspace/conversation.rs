@@ -11,7 +11,9 @@ use super::fonts::FaceStyle as _;
 use super::question_dialog::{OnScreen, QuestionDialog};
 use super::usage_rings::UsageRings;
 use super::*;
-use crate::appearance::{interface_text, navigation_button, palette, solid_section, ui_fonts};
+use crate::appearance::{
+    TextRole, interface_text, navigation_button, palette, solid_section, ui_fonts,
+};
 use crate::conversations::{
     ConversationActivity, ConversationEvent, ConversationLink, conversations,
 };
@@ -28,7 +30,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use tandem_claude::gate::HANDOVER_RUNNING;
 use tandem_claude::queue::SendAction;
-use tandem_claude::view::{self, DialogStep, OpenTarget};
+use tandem_claude::view::{self, BlockKind, DialogStep, OpenTarget};
 use tandem_claude::{ChatState, TakeoverRequest, UserMessage};
 use tandem_core::chat::{Attachment, Builder, Mode, Phase};
 
@@ -36,18 +38,19 @@ use tandem_core::chat::{Attachment, Builder, Mode, Phase};
 /// up to this many lines; a longer message scrolls inside the box.
 const COMPOSER_MAX_LINES: usize = 8;
 
-/// The choices of the Who builds card: the builder, its icon, its name and what it means.
+/// The choices of the Who builds card: the builder, its icon, its name (the Who builds
+/// picker's, so the two can't drift) and what it means.
 const BUILDER_CHOICES: [(Builder, Lucide, &str, &str); 2] = [
     (
         Builder::Claude,
         Lucide::Bot,
-        "Claude builds",
+        Builder::Claude.label(),
         "Claude does the work and edits the files directly.",
     ),
     (
         Builder::Me,
         Lucide::Hammer,
-        "I build",
+        Builder::Me.label(),
         "Claude guides you step by step; you write the code.",
     ),
 ];
@@ -85,6 +88,9 @@ pub(crate) struct ConversationView {
     pub(super) tab_memory: TabMemory,
     /// The explained part of the step card's code under the pointer.
     pub(super) hover: Option<CodeHover>,
+    /// The step card's blocks, by step index and kind, whose parts are listed under them
+    /// (Explain the parts).
+    pub(super) explained: HashSet<(usize, BlockKind)>,
     /// Where the Step tab's card is scrolled (the step card's guidance, the final check card
     /// or the Task complete card), kept while the Step tab is hidden.
     pub(super) step_scroll: ScrollHandle,
@@ -149,7 +155,7 @@ pub(crate) enum ConversationRequest {
     },
     /// "Open file" on the step card.
     OpenStepFile(OpenTarget),
-    /// "Open Terminal" on the step card.
+    /// "Open terminal" on the step card.
     ShowTerminal,
     OpenSettings,
     BeginTakeover(TakeoverRequest),
@@ -212,6 +218,7 @@ impl ConversationView {
             shown_task: None,
             tab_memory: TabMemory::default(),
             hover: None,
+            explained: HashSet::new(),
             step_scroll: ScrollHandle::default(),
             step_scroll_for: None,
             expanded: HashSet::new(),
@@ -268,6 +275,7 @@ impl ConversationView {
         self.shown_task = None;
         self.tab_memory = TabMemory::default();
         self.hover = None;
+        self.explained.clear();
         self.step_scroll = ScrollHandle::default();
         self.step_scroll_for = None;
         self.expanded.clear();
@@ -469,7 +477,11 @@ impl ConversationView {
             .min_w_0()
             .p_3()
             .border_1()
-            .child(interface_text(1., cx).font_semibold().child("Who builds?"))
+            .child(
+                interface_text(TextRole::Emphasis, cx)
+                    .font_semibold()
+                    .child("Who builds?"),
+            )
             .child(
                 div()
                     .h_flex()

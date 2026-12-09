@@ -2,10 +2,11 @@
 //! in tandem_core::SERVER_KINDS that the project uses, each with what was found, what is
 //! missing, and trusting the project.
 use super::settings::{
-    action_button, action_field, code_row, custom_row, no_field, notice_row, searchable_row,
-    settings_page, text_row,
+    action_button, action_field, busy_action_field, code_row, custom_row, no_field, notice_row,
+    searchable_row, settings_page, text_row,
 };
 use super::*;
+use crate::appearance::palette;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
@@ -15,6 +16,10 @@ use std::collections::BTreeSet;
 use tandem_core::languages::{language_id_for_path, tool_kind};
 
 const LANGUAGE_TOOLS_NOTE: &str = "Tandem uses the language servers already on your Mac and never installs them. They run with your user permissions, so enable them only for projects you trust.";
+/// Why the Python tools cannot start while Pyright is missing, and what to do.
+const PYRIGHT_MISSING: &str = "Pyright isn’t installed, so Python tools can’t start. Install it, then choose Recheck installed tools.";
+/// What the Python interpreter field does when it is left empty.
+const INTERPRETER_NOTE: &str = "Leave it empty to use the project’s .venv or pyenv interpreter.";
 
 /// What a search for the installed tools matches.
 const TOOLS_KEYWORDS: &[&str] = &["language server", "lsp", "tools", "recheck", "install"];
@@ -48,19 +53,19 @@ pub(super) fn trust_notice(kind: ToolKind) -> &'static str {
             "Pyright, Node and the selected interpreter run with your local user permissions. Enable them only for a trusted project/environment."
         }
         ToolKind::Java => {
-            "Enabling runs jdtls on the Java runtime shown above, with your local user permissions. It imports Maven and Gradle builds offline, which runs their build logic, and keeps its workspace in Tandem's state folder, not in the project. Enable it only for projects you trust."
+            "Enabling runs jdtls on the Java runtime shown above, with your local user permissions. It imports Maven and Gradle builds offline, which runs their build logic, and keeps its workspace in Tandem’s state folder, not in the project. Enable it only for projects you trust."
         }
         ToolKind::Swift => {
-            "Enabling runs SourceKit-LSP with your local user permissions. To index a package it builds it in Tandem's state folder, which runs package plugins and macros and resolves package dependencies as swift build would. In an Xcode project it runs xcode-build-server, which reads Xcode's build logs for the compiler flags. Enable it only for projects you trust."
+            "Enabling runs SourceKit-LSP with your local user permissions. To index a package it builds it in Tandem’s state folder, which runs package plugins and macros and resolves package dependencies as swift build would. In an Xcode project it runs xcode-build-server, which reads Xcode’s build logs for the compiler flags. Enable it only for projects you trust."
         }
         ToolKind::TypeScript => {
-            "Enabling runs the TypeScript language server with your local user permissions. It uses the project's own TypeScript in node_modules when there is one, which runs code installed by the project. It never installs type packages. Enable it only for projects you trust."
+            "Enabling runs the TypeScript language server with your local user permissions. It uses the project’s own TypeScript in node_modules when there is one, which runs code installed by the project. It never installs type packages. Enable it only for projects you trust."
         }
         ToolKind::Vue => {
-            "Enabling runs the Vue language server and typescript-language-server with the project's TypeScript and Vue's TypeScript plugin, with your local user permissions. In a Nuxt project it also runs the project's nuxt prepare, which loads nuxt.config and its modules (project code), whenever the server starts or a file is added or removed in an auto-import folder. Enable it only for projects you trust."
+            "Enabling runs the Vue language server and typescript-language-server with the project’s TypeScript and Vue’s TypeScript plugin, with your local user permissions. In a Nuxt project it also runs the project’s nuxt prepare, which loads nuxt.config and its modules (project code), whenever the server starts or a file is added or removed in an auto-import folder. Enable it only for projects you trust."
         }
         ToolKind::Svelte => {
-            "Enabling runs svelte-language-server with your local user permissions. It loads the project's svelte.config.js, which runs project code, and in a SvelteKit project it runs the project's svelte-kit sync whenever the server starts or a route file is added or removed, so route types stay current. Enable it only for projects you trust."
+            "Enabling runs svelte-language-server with your local user permissions. It loads the project’s svelte.config.js, which runs project code, and in a SvelteKit project it runs the project’s svelte-kit sync whenever the server starts or a route file is added or removed, so route types stay current. Enable it only for projects you trust."
         }
         ToolKind::Web => {
             "Enabling runs the HTML, CSS and JSON language servers from vscode-langservers-extracted with your local user permissions. They do not download JSON schemas. Enable them only for projects you trust."
@@ -133,7 +138,7 @@ impl Workspace {
             SettingItem::new(
                 "Installed tools",
                 action_field(
-                    "Recheck Installed Tools",
+                    "Recheck installed tools",
                     Some(Lucide::RefreshCw),
                     weak,
                     |view, _, cx| view.discover_tools(cx),
@@ -177,9 +182,9 @@ impl Workspace {
             match &self.dev.rust {
                 Some(_) => action_field(
                     if enabled {
-                        "Disable Rust Tools"
+                        "Disable Rust tools"
                     } else {
-                        "Trust Project & Enable Rust"
+                        "Trust project and enable Rust"
                     },
                     None,
                     weak,
@@ -214,7 +219,7 @@ impl Workspace {
                 SettingItem::new(
                     "Language server",
                     action_field(
-                        "Restart Language Server",
+                        "Restart language server",
                         Some(Lucide::RotateCw),
                         weak,
                         |view, _, cx| {
@@ -242,34 +247,41 @@ impl Workspace {
     fn python_group(&self, weak: &WeakEntity<Self>) -> SettingGroup {
         let enabled = self.dev.python_language.is_some();
         let keywords = kind_keywords(ToolKind::Python);
+        let pyright_missing = self
+            .dev
+            .python
+            .as_ref()
+            .is_some_and(|tools| tools.server.is_none());
         let mut items = vec![
             SettingItem::new(
                 "Python tools",
                 match &self.dev.python {
-                    Some(_) => action_field(
+                    Some(_) => busy_action_field(
                         if enabled {
-                            "Disable Python Tools"
+                            "Disable Python tools"
                         } else {
-                            "Trust Project & Enable Python"
+                            "Trust project and enable Python"
                         },
                         None,
                         weak,
+                        self.dev.discovering || pyright_missing,
                         |view, _, cx| view.authorize_python(cx),
                     ),
                     None => no_field(),
                 },
             )
             .description(self.dev.python_health.clone())
-            .disabled(
-                self.dev.discovering
-                    || self
-                        .dev
-                        .python
-                        .as_ref()
-                        .is_some_and(|tools| tools.node.is_none()),
-            )
             .keywords(keywords.iter().copied()),
         ];
+        if pyright_missing {
+            items.push(notice_row(PYRIGHT_MISSING, false, &keywords));
+            items.push(code_row(
+                "install-python",
+                "Install with",
+                "npm install -g pyright",
+                &keywords,
+            ));
+        }
         if !self.dev.python_error.is_empty() {
             items.push(notice_row(self.dev.python_error.clone(), true, &keywords));
         }
@@ -291,14 +303,21 @@ impl Workspace {
         );
         const INTERPRETER: &str = "Interpreter";
         items.push(searchable_row(
-            [INTERPRETER.into()],
+            [INTERPRETER.into(), INTERPRETER_NOTE.into()],
             &["venv", "virtualenv", "python"],
-            move |options, _, _| {
+            move |options, _, cx| {
                 let horizontal = options.layout().is_horizontal();
+                let p = palette(cx.theme().mode);
                 custom_row(
                     options,
                     INTERPRETER,
-                    None,
+                    Some(
+                        div()
+                            .text_sm()
+                            .text_color(p.secondary_foreground)
+                            .child(INTERPRETER_NOTE)
+                            .into_any_element(),
+                    ),
                     Some(
                         div()
                             .flex()
@@ -316,23 +335,20 @@ impl Workspace {
                                     .with_size(options.size())
                                     .map(|input| {
                                         if horizontal {
-                                            input.w(px(220.))
+                                            input.w(rems(13.75))
                                         } else {
                                             input.w_full()
                                         }
                                     }),
                             )
-                            .child(
-                                action_button(
-                                    "select-python",
-                                    "Select Interpreter",
-                                    None,
-                                    &options.with_disabled(discovering),
-                                    &weak,
-                                    |view, _, cx| view.select_python(cx),
-                                )
-                                .tooltip("An empty path selects the default interpreter."),
-                            )
+                            .child(action_button(
+                                "select-python",
+                                "Select interpreter",
+                                None,
+                                &options.with_disabled(discovering),
+                                &weak,
+                                |view, _, cx| view.select_python(cx),
+                            ))
                             .into_any_element(),
                     ),
                 )
@@ -374,9 +390,9 @@ impl Workspace {
                 format!("{label} tools"),
                 action_field(
                     if trusted {
-                        format!("Disable {label} Tools")
+                        format!("Disable {label} tools")
                     } else {
-                        format!("Trust Project & Enable {label}")
+                        format!("Trust project and enable {label}")
                     },
                     None,
                     weak,
@@ -416,7 +432,7 @@ impl Workspace {
                 SettingItem::new(
                     "Language servers",
                     action_field(
-                        format!("Restart {label} Tools"),
+                        format!("Restart {label} tools"),
                         Some(Lucide::RotateCw),
                         weak,
                         move |view, _, cx| view.restart_kind(kind, cx),

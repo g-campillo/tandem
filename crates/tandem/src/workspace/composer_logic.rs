@@ -336,17 +336,17 @@ mod tests {
     #[test]
     fn check_errors_come_back_in_order() {
         let checked = vec![
-            Err("Could not attach src: it is a folder.".to_owned()),
+            Err("Couldn’t attach src: it is a folder.".to_owned()),
             Ok(text_file("/a.rs")),
-            Err("Could not attach a.zip: Claude reads only text files, PNG, JPEG, GIF and WebP images, and PDFs.".to_owned()),
+            Err("Couldn’t attach a.zip: Claude reads only text files, PNG, JPEG, GIF and WebP images, and PDFs.".to_owned()),
         ];
         let (attachments, problems) = add_attachments(&[], checked);
         assert_eq!(attachments, vec![text_file("/a.rs")]);
         assert_eq!(
             problems,
             vec![
-                "Could not attach src: it is a folder.".to_owned(),
-                "Could not attach a.zip: Claude reads only text files, PNG, JPEG, GIF and WebP images, and PDFs.".to_owned(),
+                "Couldn’t attach src: it is a folder.".to_owned(),
+                "Couldn’t attach a.zip: Claude reads only text files, PNG, JPEG, GIF and WebP images, and PDFs.".to_owned(),
             ]
         );
     }

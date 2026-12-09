@@ -1,11 +1,13 @@
 use super::{
-    PANEL_CORNER_INSET, RADIUS_PANEL_INNER, WorkspaceGeometry, card_line_height,
-    command_center_size, palette, popup_code_size, project, project_fonts, rem_size, row_height,
+    PANEL_CORNER_INSET, PaletteLook, RADIUS_PANEL_INNER, TextRole, WorkspaceGeometry,
+    card_line_height, command_center_size, palette, palette_with, popup_code_size, project,
+    project_fonts, recolor, rem_px, rem_size, role_size, row_height, selected_text,
+    tree_row_height,
 };
 use crate::workspace::fonts::{Face, Fonts, features};
-use gpui_kit::component::highlighter::HighlightTheme;
+use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors, ThemeStyle};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
-use gpui_kit::{Hsla, Rgba, WindowAppearance, px, rgb};
+use gpui_kit::{FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, WindowAppearance, px, rgb};
 use std::rc::Rc;
 
 #[test]
@@ -79,6 +81,10 @@ fn assert_projection(theme: &Theme, mode: ThemeMode) {
     assert_eq!(theme.radius, px(8.));
     assert_eq!(theme.radius_lg, px(12.));
     assert_eq!(theme.selection, p.selection);
+    assert_eq!(theme.input, p.control_edge);
+    assert_eq!(theme.switch, p.control_edge);
+    assert_eq!(theme.scrollbar_thumb, p.control_edge);
+    assert_eq!(theme.scrollbar_thumb_hover, p.secondary_foreground);
     assert_eq!(theme.tokens.background.color, theme.background);
     assert_eq!(theme.tokens.background.background, p.content.into());
     assert_eq!(theme.tokens.button_primary.color, p.accent);
@@ -100,6 +106,25 @@ fn assert_projection(theme: &Theme, mode: ThemeMode) {
     ] {
         assert_eq!(color.a, 1., "text-heavy surfaces must stay opaque");
     }
+}
+
+/// The colour a syntax token draws in, if it sets one.
+fn syntax_color(style: Option<ThemeStyle>) -> Option<Hsla> {
+    style
+        .map(HighlightStyle::from)
+        .and_then(|style| style.color)
+}
+
+/// A token Tandem recolours (the comment) has Tandem's colour, and one it leaves alone (the
+/// keyword) keeps the toolkit's.
+fn assert_syntax_projection(projected: &SyntaxColors, toolkit: &SyntaxColors, mode: ThemeMode) {
+    let comment = if mode.is_dark() { 0xA8A8A8 } else { 0x0059B2 };
+    assert_eq!(
+        syntax_color(projected.comment),
+        Some(Hsla::from(rgb(comment))),
+        "{mode:?} comment"
+    );
+    assert_eq!(projected.keyword, toolkit.keyword, "{mode:?} keyword");
 }
 
 fn reload(theme: &mut Theme, mode: ThemeMode) {
@@ -125,7 +150,11 @@ fn appearance_dark_projection_before_first_frame() {
     let syntax = theme.highlight_theme.style.syntax.clone();
     project(&mut theme);
     assert_projection(&theme, ThemeMode::Dark);
-    assert_eq!(theme.highlight_theme.style.syntax, syntax);
+    assert_syntax_projection(
+        &theme.highlight_theme.style.syntax,
+        &syntax,
+        ThemeMode::Dark,
+    );
 }
 
 #[test]
@@ -147,7 +176,7 @@ fn appearance_reapplies_after_each_toolkit_mode_reload() {
         let syntax = theme.highlight_theme.style.syntax.clone();
         project(&mut theme);
         assert_projection(&theme, mode);
-        assert_eq!(theme.highlight_theme.style.syntax, syntax);
+        assert_syntax_projection(&theme.highlight_theme.style.syntax, &syntax, mode);
         let tokens = theme.tokens;
         project(&mut theme);
         assert_eq!(theme.tokens, tokens, "reapplying is idempotent");
@@ -201,6 +230,12 @@ fn appearance_rem_scales_with_the_interface_size() {
 }
 
 #[test]
+fn appearance_rem_lanes() {
+    assert_eq!(rem_px(13.75, 16.), 220.);
+    assert_eq!(rem_px(13.75, 20.), 275.);
+}
+
+#[test]
 fn appearance_popup_code_is_a_pixel_smaller_than_the_editor_and_never_under_10_px() {
     let editor = |size| Face {
         family: "Menlo".into(),
@@ -225,6 +260,26 @@ fn appearance_rows_keep_their_height_at_13_px_and_grow_pixel_for_pixel_with_larg
     assert_eq!(row_height(24., 10.), 24., "smaller text keeps the row");
     assert_eq!(row_height(24., 20.), 31.);
     assert_eq!(row_height(22., 30.), 39.);
+}
+
+#[test]
+fn appearance_text_roles_keep_a_10px_floor() {
+    assert_eq!(role_size(TextRole::Caption, 13.), 11.);
+    assert_eq!(role_size(TextRole::Title, 13.), 16.);
+    assert_eq!(
+        role_size(TextRole::Caption, 10.),
+        10.,
+        "captions stop at the floor"
+    );
+    assert_eq!(role_size(TextRole::Small, 10.), 10.);
+    assert_eq!(role_size(TextRole::Body, 30.), 30.);
+}
+
+#[test]
+fn appearance_tree_rows_are_at_least_24px() {
+    assert_eq!(tree_row_height(10.), 24.);
+    assert_eq!(tree_row_height(13.), 24.);
+    assert_eq!(tree_row_height(20.), 34.);
 }
 
 #[test]
@@ -301,6 +356,74 @@ fn assert_contrast(foreground: Hsla, background: Hsla, minimum: f32, role: &str)
 }
 
 #[test]
+fn appearance_recolor_keeps_the_font_style() {
+    let mut style: Option<ThemeStyle> = Some(
+        serde_json::from_value(serde_json::json!({"color": "#000000", "font_style": "italic"}))
+            .unwrap(),
+    );
+    recolor(&mut style, 0x123456);
+    let style = HighlightStyle::from(style.unwrap());
+    assert_eq!(style.color, Some(Hsla::from(rgb(0x123456))));
+    assert_eq!(style.font_style, Some(FontStyle::Italic));
+}
+
+#[test]
+fn appearance_syntax_tokens_read_on_every_editor_fill() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut theme = Theme::default();
+        reload(&mut theme, mode);
+        project(&mut theme);
+        let p = palette(mode);
+        let s = &theme.highlight_theme.style.syntax;
+        for (token, style) in [
+            ("attribute", s.attribute),
+            ("boolean", s.boolean),
+            ("comment", s.comment),
+            ("comment.doc", s.comment_doc),
+            ("constant", s.constant),
+            ("constructor", s.constructor),
+            ("embedded", s.embedded),
+            ("emphasis", s.emphasis),
+            ("emphasis.strong", s.emphasis_strong),
+            ("function", s.function),
+            ("keyword", s.keyword),
+            ("link_text", s.link_text),
+            ("link_uri", s.link_uri),
+            ("number", s.number),
+            ("string", s.string),
+            ("string.escape", s.string_escape),
+            ("string.regex", s.string_regex),
+            ("string.special", s.string_special),
+            ("string.special.symbol", s.string_special_symbol),
+            ("tag", s.tag),
+            ("text.literal", s.text_literal),
+            ("text.code.span", s.text_code_span),
+            ("title", s.title),
+            ("type", s.type_),
+            ("property", s.property),
+            ("variable.special", s.variable_special),
+        ] {
+            let Some(color) = syntax_color(style) else {
+                continue;
+            };
+            for (fill, background) in [
+                ("content", p.content),
+                ("surface", p.surface),
+                ("selection", p.selection),
+                ("active line", p.hover()),
+            ] {
+                assert_contrast(
+                    color,
+                    background,
+                    4.5,
+                    &format!("{mode:?} {token} on {fill}"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn appearance_text_and_focus_contrast() {
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let p = palette(mode);
@@ -319,7 +442,17 @@ fn appearance_text_and_focus_contrast() {
                 "accent action pressed",
             ),
             (p.error, p.error_surface, "error notice"),
+            (
+                p.secondary_foreground,
+                p.error_surface,
+                "error notice detail",
+            ),
             (p.warning, p.warning_surface, "warning notice"),
+            (
+                p.secondary_foreground,
+                p.warning_surface,
+                "warning notice detail",
+            ),
             (p.success, p.success_surface, "success notice"),
         ] {
             assert_contrast(foreground, background, 4.5, role);
@@ -334,6 +467,28 @@ fn appearance_text_and_focus_contrast() {
 }
 
 #[test]
+fn appearance_selected_text_differs_by_more_than_colour() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let p = palette(mode);
+        let (selected, selected_weight) = selected_text(true, &p);
+        let (other, other_weight) = selected_text(false, &p);
+        assert_eq!(
+            selected_weight,
+            FontWeight::SEMIBOLD,
+            "{mode:?} selected weight"
+        );
+        assert_eq!(other_weight, FontWeight::NORMAL, "{mode:?} other weight");
+        assert_contrast(
+            selected,
+            p.selection,
+            4.5,
+            &format!("{mode:?} selected text"),
+        );
+        assert_contrast(other, p.content, 4.5, &format!("{mode:?} other text"));
+    }
+}
+
+#[test]
 fn appearance_glass_panel_contrast() {
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let p = palette(mode);
@@ -344,6 +499,89 @@ fn appearance_glass_panel_contrast() {
             assert_contrast(p.foreground, glass, 4.5, "glass primary text");
             assert_contrast(p.secondary_foreground, glass, 4.5, "glass secondary text");
             assert_contrast(p.focus.alpha(0.5), glass, 3., "glass toolkit focus band");
+        }
+    }
+}
+
+#[test]
+fn appearance_controls_have_a_visible_edge() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let p = palette(mode);
+        let mut backgrounds = vec![
+            (p.content, "content"),
+            (p.surface, "surface"),
+            (p.selected, "the selected fill"),
+        ];
+        for (backdrop, role) in [
+            (rgb(0x000000).into(), "glass over black"),
+            (rgb(0xFFFFFF).into(), "glass over white"),
+        ] {
+            // A glass panel is always painted over the window's chrome tint.
+            backgrounds.push((composite(p.glass, composite(p.chrome, backdrop)), role));
+        }
+        for (background, role) in backgrounds {
+            assert_contrast(
+                p.control_edge,
+                background,
+                3.,
+                &format!("{mode:?} control edge on {role}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn appearance_text_field_text_and_placeholders_are_readable_on_the_field_fill() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let mut theme = Theme::default();
+        reload(&mut theme, mode);
+        project(&mut theme);
+        let p = palette(mode);
+        // Text fields and the composer sit on these. The toolkit derives the fill from
+        // `theme.input`, the control edge, so a brighter edge brightens the fill too.
+        let mut backdrops = vec![(p.content, "content"), (p.surface, "surface")];
+        for (backdrop, role) in [
+            (rgb(0x000000).into(), "glass over black"),
+            (rgb(0xFFFFFF).into(), "glass over white"),
+        ] {
+            // A glass panel is always painted over the window's chrome tint.
+            backdrops.push((composite(p.glass, composite(p.chrome, backdrop)), role));
+        }
+        for (backdrop, role) in backdrops {
+            let fill = composite(theme.input_background(), backdrop);
+            assert_contrast(
+                theme.foreground,
+                fill,
+                4.5,
+                &format!("{mode:?} field text on {role}"),
+            );
+            assert_contrast(
+                theme.muted_foreground,
+                fill,
+                4.5,
+                &format!("{mode:?} field placeholder on {role}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn appearance_primary_hover_and_pressed_are_visible_steps() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let p = palette(mode);
+        let (hover, pressed) = (p.accent_hover(), p.accent_pressed());
+        for (foreground, background, minimum, role) in [
+            (hover, p.accent, 1.2, "hover step"),
+            (pressed, hover, 1.2, "pressed step"),
+            (p.accent_foreground, hover, 4.5, "hover label"),
+            (p.accent_foreground, pressed, 4.5, "pressed label"),
+        ] {
+            assert_contrast(
+                foreground,
+                background,
+                minimum,
+                &format!("{mode:?} primary {role}"),
+            );
         }
     }
 }
@@ -442,6 +680,7 @@ fn appearance_palette_is_grey_apart_from_the_status_colours() {
             (p.foreground, "foreground"),
             (p.secondary_foreground, "secondary foreground"),
             (p.border, "border"),
+            (p.control_edge, "control edge"),
             (p.accent, "accent"),
             (p.focus, "focus"),
             (p.accent_foreground, "accent foreground"),
@@ -457,6 +696,171 @@ fn appearance_palette_is_grey_apart_from_the_status_colours() {
                 color.s < 0.05,
                 "{mode:?} {role} has saturation {:.2}",
                 color.s
+            );
+        }
+    }
+}
+
+#[test]
+fn appearance_opacity_fades_backgrounds_only() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let designed = palette(mode);
+        let opaque = palette_with(mode, PaletteLook::default());
+        for (shown, expected, role) in [
+            (opaque.content, designed.content, "content"),
+            (opaque.chrome, designed.chrome, "chrome"),
+            (opaque.glass, designed.glass, "glass"),
+            (opaque.foreground, designed.foreground, "foreground"),
+        ] {
+            assert_eq!(shown, expected, "{mode:?} {role} at full opacity");
+        }
+
+        let half = palette_with(
+            mode,
+            PaletteLook {
+                window_alpha: 0.5,
+                ..PaletteLook::default()
+            },
+        );
+        for (shown, expected, role) in [
+            (half.content, designed.content, "content"),
+            (half.surface, designed.surface, "surface"),
+            (half.chrome, designed.chrome, "chrome"),
+            (half.glass, designed.glass, "glass"),
+        ] {
+            assert!(
+                (shown.a - expected.a * 0.5).abs() < 1e-6,
+                "{mode:?} {role} has alpha {} at half opacity, not {}",
+                shown.a,
+                expected.a * 0.5
+            );
+            assert_eq!(
+                (shown.h, shown.s, shown.l),
+                (expected.h, expected.s, expected.l),
+                "{mode:?} {role} keeps its colour"
+            );
+        }
+
+        let faintest = palette_with(
+            mode,
+            PaletteLook {
+                window_alpha: 0.3,
+                ..PaletteLook::default()
+            },
+        );
+        for (color, role) in [
+            (faintest.foreground, "foreground"),
+            (faintest.secondary_foreground, "secondary foreground"),
+            (faintest.accent, "accent"),
+            (faintest.accent_foreground, "accent foreground"),
+            (faintest.selected_foreground, "selected foreground"),
+            (faintest.focus, "focus"),
+            (faintest.control_edge, "control edge"),
+            (faintest.error, "error"),
+            (faintest.warning, "warning"),
+            (faintest.success, "success"),
+        ] {
+            assert_eq!(color.a, 1., "{mode:?} {role} stays opaque at 30%");
+        }
+    }
+}
+
+#[test]
+fn appearance_reduce_transparency_makes_backgrounds_opaque() {
+    let look = PaletteLook {
+        window_alpha: 0.3,
+        reduce_transparency: true,
+        increase_contrast: false,
+    };
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let p = palette_with(mode, look);
+        for (background, role) in [
+            (p.content, "content"),
+            (p.surface, "surface"),
+            (p.chrome, "chrome"),
+            (p.glass, "glass"),
+        ] {
+            assert_eq!(
+                background.a, 1.,
+                "{mode:?} {role} is opaque under Reduce transparency"
+            );
+        }
+        for (background, role) in [(p.chrome, "chrome"), (p.glass, "glass")] {
+            assert_contrast(
+                p.foreground,
+                background,
+                4.5,
+                &format!("{mode:?} primary text on opaque {role}"),
+            );
+            assert_contrast(
+                p.secondary_foreground,
+                background,
+                4.5,
+                &format!("{mode:?} secondary text on opaque {role}"),
+            );
+            assert_contrast(
+                p.control_edge,
+                background,
+                3.,
+                &format!("{mode:?} control edge on opaque {role}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn appearance_increase_contrast_steps_up() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let hi = palette_with(
+            mode,
+            PaletteLook {
+                increase_contrast: true,
+                ..PaletteLook::default()
+            },
+        );
+        let base = palette_with(mode, PaletteLook::default());
+        assert_eq!(
+            hi.border, hi.control_edge,
+            "{mode:?} borders between areas take the control edge"
+        );
+        assert!(
+            (hi.glass_border.a - 0.30).abs() < 1e-6,
+            "{mode:?} glass border has alpha {}, not 0.30",
+            hi.glass_border.a
+        );
+        let mut backgrounds = vec![
+            (hi.content, "content".to_owned()),
+            (hi.surface, "surface".to_owned()),
+            (hi.selected, "the selected fill".to_owned()),
+            (hi.hover(), "the hover fill".to_owned()),
+            (hi.pressed(), "the pressed fill".to_owned()),
+        ];
+        for (backdrop, name) in [
+            (rgb(0x000000).into(), "black"),
+            (rgb(0xFFFFFF).into(), "white"),
+        ] {
+            // A glass panel is always painted over the window's chrome tint.
+            let chrome = composite(hi.chrome, backdrop);
+            backgrounds.push((chrome, format!("chrome over {name}")));
+            backgrounds.push((
+                composite(hi.glass, chrome),
+                format!("glass over chrome over {name}"),
+            ));
+        }
+        for (background, role) in backgrounds {
+            assert_contrast(
+                hi.secondary_foreground,
+                background,
+                7.,
+                &format!("{mode:?} secondary text on {role} with Increase contrast"),
+            );
+            let (stronger, designed) = (
+                contrast(hi.secondary_foreground, background),
+                contrast(base.secondary_foreground, background),
+            );
+            assert!(
+                stronger > designed,
+                "{mode:?} secondary text on {role}: {stronger:.2}:1 is not above {designed:.2}:1"
             );
         }
     }

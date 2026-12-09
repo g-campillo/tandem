@@ -2,6 +2,7 @@
 //! files are opened as tabs first. Either every file changes or none does, each buffer in
 //! one undo step, and the changed buffers stay unsaved for the user to review and save.
 use super::*;
+use crate::workspace::chrome_logic::count;
 use lsp_types::TextEdit;
 use tandem_lsp::features::edits::{FileEdits, relative_edits};
 
@@ -170,7 +171,8 @@ impl Workspace {
 /// Why a change that would open `opening` more tabs is not applied.
 fn too_many_tabs(opening: usize) -> String {
     format!(
-        "This change also edits {opening} file(s) that are not open, which would be more than {MAX_TABS} tabs. Close some tabs and try again."
+        "This change also edits {}, which would be more than {MAX_TABS} tabs. Close some tabs and try again.",
+        count(opening, "file that isn’t open", "files that aren’t open")
     )
 }
 
@@ -208,7 +210,7 @@ pub(super) fn plan_buffer_edit(
 mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
-    use super::plan_buffer_edit;
+    use super::{plan_buffer_edit, too_many_tabs};
     use lsp_types::{Position, Range, TextEdit};
 
     const TEXT: &str = "fn total_area() {}\n\nfn f() -> f64 {\n    total_area()\n}\n";
@@ -287,5 +289,13 @@ mod tests {
         assert!(!planned.changes_text());
         assert_eq!(planned.selection, 5..5);
         assert!(!plan_buffer_edit(TEXT, &[], 5).unwrap().changes_text());
+    }
+
+    #[test]
+    fn too_many_tabs_agrees_with_its_number() {
+        let one = too_many_tabs(1);
+        assert!(one.contains("1 file that isn’t open"), "{one}");
+        let two = too_many_tabs(2);
+        assert!(two.contains("2 files that aren’t open"), "{two}");
     }
 }

@@ -9,7 +9,9 @@ use super::look::{
     area_ligature_choices, area_size_choices, blur_label, default_entry, default_size_choices,
     opacity_label,
 };
-use super::settings::{Choice, menu_field, notice_row, settings_page, switch_field, wide_item};
+use super::settings::{
+    Choice, choice_field, menu_field, notice_row, settings_page, switch_field, wide_item,
+};
 use super::*;
 use crate::appearance::palette;
 use crate::shell::{ChatWidthGlobal, SidebarSideGlobal};
@@ -21,19 +23,23 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue}
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_core::appearance::{
-    AppearancePrefs, FontPrefs, family_of_label, font_choices, font_label,
+    AppearancePrefs, BLUR_MAX, FontPrefs, family_of_label, font_choices, font_label,
 };
 use tandem_core::windows::{ChatWidth, SidebarSide};
 
 const DEFAULTS_NOTE: &str = "Fonts apply to every project. Every area below follows one of these until you change it there.";
 const LIGATURES_NOTE: &str = "Draws pairs such as -> and != as one sign in fonts that have them.";
-const OPACITY_NOTE: &str =
-    "Fades the whole window, text included, so you can see what is behind it. It stops at 30%.";
+const OPACITY_NOTE: &str = "Fades the window’s backgrounds so you can see what is behind it. Text stays opaque. It stops at 30%.";
 const BLUR_NOTE: &str = "Softens what shows through the window. 0 turns it off.";
-const BLUR_FALLBACK_NOTE: &str = "This Mac does not let Tandem set the blur strength, so Tandem uses the standard macOS blur: any strength above 0 turns it on.";
-const SIDEBAR_NOTE: &str = "The side of the Agents view's list of projects and conversations.";
-const CHAT_WIDTH_NOTE: &str = "How wide the Agents view's conversation is. Narrow, Medium and Wide stop at 640, 760 and 1000 points; Full uses the whole middle of the window.";
+const BLUR_SWITCH_NOTE: &str = "This Mac turns the macOS blur on or off; it can’t set a strength.";
+const REDUCE_TRANSPARENCY_NOTE: &str = "Reduce transparency is on in System Settings → Accessibility → Display, so the window is opaque and has no blur. Your opacity and blur come back when you turn it off.";
+const SIDEBAR_NOTE: &str = "The side of the Agents view’s list of projects and conversations.";
+const CHAT_WIDTH_NOTE: &str = "How wide the Agents view’s conversation is. Narrow, Medium and Wide stop at 640, 760 and 1000 points; Full uses the whole middle of the window.";
 const LAYOUT_NOTE: &str = "View → Swap File Tree and Chat does the same. Drag a divider to resize a pane, and double-click it for the default width.";
+
+/// The button under an area's card that makes its font, size and ligatures follow the
+/// defaults again (`FontChange::ResetArea`).
+const RESET_AREA: &str = "Reset font, size and ligatures";
 
 /// The width of a font list or a slider in a row beside its title.
 const WIDE_CONTROL: f32 = 260.;
@@ -134,7 +140,7 @@ fn area_note(area: FontArea) -> &'static str {
         }
         FontArea::Editor => "Follows the Code font. ⌘= and ⌘− change the editor size.",
         FontArea::Terminal => {
-            "Follows the Code font. With a Nerd Font it uses the font's Mono variant, so icons fit one cell."
+            "Follows the Code font. With a Nerd Font it uses the font’s Mono variant, so icons fit one cell."
         }
         FontArea::Chat => "Messages and cards in the chat. Follows the Text font.",
         FontArea::ChatCode => {
@@ -144,6 +150,12 @@ fn area_note(area: FontArea) -> &'static str {
             "The file tree, the outline and the file search. Follows the Text font."
         }
     }
+}
+
+/// Pure: the visible label and the accessible name of an area's reset button. The name
+/// starts with the label, so speech commands that say the label find it.
+fn reset_area_label(area_title: &str) -> (&'static str, String) {
+    (RESET_AREA, format!("{RESET_AREA} for {area_title}"))
 }
 
 /// The slider `slider`, named `name`, with `value` shown after it.
@@ -346,17 +358,54 @@ impl LookControls {
 }
 
 impl Workspace {
-    /// Settings → Appearance: the window's opacity and background blur, which side the file
-    /// tree and the chat are on, and which side the Agents view's sidebar is on and how wide
-    /// its conversation is.
+    /// Settings → Appearance: the window's opacity and background blur (a switch where this
+    /// Mac cannot set its strength), under a note while macOS Reduce transparency overrides
+    /// them, which side the Agents view's sidebar is on and how wide its conversation is, and
+    /// which side the Code view's file tree and chat are on.
     pub(super) fn appearance_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let controls = &self.look_controls;
         let (opacity, opacity_value) = (
             controls.opacity.clone(),
             opacity_label(self.look.prefs.opacity),
         );
-        let (blur, blur_value) = (controls.blur.clone(), blur_label(self.look.prefs.blur));
-        let mut window_items = vec![
+        const BLUR: &str = "Background blur";
+        const BLUR_KEYWORDS: [&str; 4] = ["vibrancy", "glass", "frosted", "transparency"];
+        let weak = cx.entity().downgrade();
+        let blur = if self.look.blur == BlurBackend::BuiltIn {
+            // The system blur has one strength, so the setting is on or off.
+            let blur_weak = weak.clone();
+            SettingItem::new(
+                BLUR,
+                switch_field(BLUR, self.look.prefs.blur > 0, move |on, window, cx| {
+                    let strength = if on { f32::from(BLUR_MAX) } else { 0. };
+                    let _ = blur_weak.update(cx, |view, cx| view.set_blur(strength, window, cx));
+                }),
+            )
+            .description(BLUR_SWITCH_NOTE)
+            .keywords(BLUR_KEYWORDS)
+        } else {
+            let (blur, blur_value) = (controls.blur.clone(), blur_label(self.look.prefs.blur));
+            wide_item(
+                BLUR,
+                Some(BLUR_NOTE),
+                &BLUR_KEYWORDS,
+                move |options, _, cx| {
+                    slider_control("Background blur strength", &blur, &blur_value, options, cx)
+                },
+            )
+        };
+        // macOS Reduce transparency overrides both sliders, which stay usable and saved.
+        let transparency_note = cx
+            .try_global::<DisplayGlobal>()
+            .is_some_and(|display| display.0.reduce_transparency)
+            .then(|| {
+                notice_row(
+                    REDUCE_TRANSPARENCY_NOTE,
+                    false,
+                    &["transparency", "opacity", "blur", "accessibility"],
+                )
+            });
+        let window_items = [
             wide_item(
                 "Opacity",
                 Some(OPACITY_NOTE),
@@ -365,23 +414,8 @@ impl Workspace {
                     slider_control("Window opacity", &opacity, &opacity_value, options, cx)
                 },
             ),
-            wide_item(
-                "Background blur",
-                Some(BLUR_NOTE),
-                &["vibrancy", "glass", "frosted", "transparency"],
-                move |options, _, cx| {
-                    slider_control("Background blur strength", &blur, &blur_value, options, cx)
-                },
-            ),
+            blur,
         ];
-        if self.look.blur == BlurBackend::BuiltIn {
-            window_items.push(notice_row(
-                BLUR_FALLBACK_NOTE,
-                false,
-                &["blur", "vibrancy", "glass"],
-            ));
-        }
-        let weak = cx.entity().downgrade();
         let sidebar_weak = weak.clone();
         let width_weak = weak.clone();
         let layout = SettingItem::new(
@@ -402,13 +436,14 @@ impl Workspace {
         .keywords(["swap", "panes", "side", "file tree", "chat", "layout"]);
         let sidebar = SettingItem::new(
             "Agents sidebar",
-            menu_field(
+            choice_field(
                 "Agents sidebar",
                 vec![
                     Choice::new(SidebarSide::Left, "Left"),
                     Choice::new(SidebarSide::Right, "Right"),
                 ],
                 cx.global::<SidebarSideGlobal>().0,
+                false,
                 move |side, _, cx| {
                     let _ = sidebar_weak.update(cx, |view, cx| view.set_sidebar_side(side, cx));
                 },
@@ -427,13 +462,14 @@ impl Workspace {
         ]);
         let chat_width = SettingItem::new(
             "Chat width",
-            menu_field(
+            choice_field(
                 "Chat width",
                 ChatWidth::ALL
                     .into_iter()
                     .map(|width| Choice::new(width, width.label()))
                     .collect(),
                 cx.global::<ChatWidthGlobal>().0,
+                false,
                 move |width, _, cx| {
                     let _ = width_weak.update(cx, |view, cx| view.set_chat_width(width, cx));
                 },
@@ -455,12 +491,12 @@ impl Workspace {
             SettingGroup::new()
                 .title("Window")
                 .description("Applies to every project.")
-                .items(window_items),
+                .items(transparency_note.into_iter().chain(window_items)),
             SettingGroup::new()
-                .title("Layout")
-                .item(layout)
+                .title("Agents view")
                 .item(sidebar)
                 .item(chat_width),
+            SettingGroup::new().title("Code view").item(layout),
         ])
     }
 
@@ -477,13 +513,10 @@ impl Workspace {
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_sidebar_side(side));
         if let Err(error) = result {
-            self.message(
-                format!("Could not save the sidebar side: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::SAVE_SIDEBAR_SIDE, error, cx);
         }
-        // The Settings window draws this Workspace's settings, so its menu shows the new side.
+        // The Settings window draws this Workspace's settings, so its radio buttons show the
+        // new side.
         cx.notify();
     }
 
@@ -500,13 +533,10 @@ impl Workspace {
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_chat_width(width));
         if let Err(error) = result {
-            self.message(
-                format!("Could not save the chat width: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::SAVE_CHAT_WIDTH, error, cx);
         }
-        // The Settings window draws this Workspace's settings, so its menu shows the new width.
+        // The Settings window draws this Workspace's settings, so its radio buttons show the
+        // new width.
         cx.notify();
     }
 
@@ -649,15 +679,16 @@ impl Workspace {
                 return group;
             }
             let weak = weak.clone();
+            let (label, name) = reset_area_label(title);
             group.footer(move |_, _| {
                 let weak = weak.clone();
                 h_flex().justify_end().child(
-                    Button::new("use-defaults")
-                        .label("Use Defaults")
+                    Button::new("reset-area")
+                        .label(label)
                         .icon(Icon::new(Lucide::RotateCcw))
                         .ghost()
                         .small()
-                        .accessibility_label(format!("{title}: use the default font"))
+                        .accessibility_label(name.clone())
                         .on_click(move |_, window, cx| {
                             change_font(&weak, FontChange::ResetArea(area), window, cx)
                         }),
@@ -723,7 +754,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{AreaListSync, ListSelection, area_list_sync};
+    use super::{AreaListSync, ListSelection, area_list_sync, reset_area_label};
     use crate::workspace::fonts::FontArea;
     use gpui_kit::SharedString;
     use tandem_core::appearance::{FontPrefs, SYSTEM_FONT};
@@ -867,5 +898,18 @@ mod tests {
             }
         );
         assert_eq!(sync(&fonts, FontArea::Editor, EDITOR_DEFAULT, None), keep());
+    }
+
+    #[test]
+    fn reset_area_label_starts_with_what_it_shows() {
+        let (label, name) = reset_area_label("Editor");
+        assert_eq!(
+            (label, name.clone()),
+            (
+                "Reset font, size and ligatures",
+                "Reset font, size and ligatures for Editor".to_owned()
+            )
+        );
+        assert!(name.starts_with(label));
     }
 }

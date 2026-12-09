@@ -93,16 +93,48 @@ impl<V> ItemCache<V> {
 /// The status dot beside one of Claude's rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DotState {
-    /// Still going: pulses in the text colour.
+    /// Still going: a ring that pulses in the text colour.
     Working,
-    /// A tool call that returned: green.
+    /// A tool call that returned: a green check.
     Done,
-    /// A tool call that returned an error: red.
+    /// A tool call that returned an error: a red cross.
     Failed,
-    /// A tool call cut off by the end of its turn, or a notice: grey.
+    /// A tool call cut off by the end of its turn, or a denied permission: a grey square.
     Stopped,
-    /// Finished text or a card: the text colour.
+    /// A notice, such as "Stopped." or "Step 2 done: …": the same grey square, with no
+    /// name, because its text says what it is.
+    Notice,
+    /// Finished text or a card: a dot in the text colour.
     Plain,
+}
+
+/// What the dot slot of a row of Claude's draws for each state, so a state never shows
+/// by colour alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DotMark {
+    /// A filled dot: finished text or a card.
+    Filled,
+    /// An outlined ring that pulses: still going.
+    Ring,
+    /// A check: a call that returned.
+    Check,
+    /// A cross: a call that failed.
+    Cross,
+    /// A small square: a call cut off, a denied permission, or a notice.
+    Square,
+}
+
+/// Pure: the mark and the accessible name of `state`. Plain rows and notices have no name,
+/// because their content says what they are.
+pub fn dot_mark(state: DotState) -> (DotMark, Option<&'static str>) {
+    match state {
+        DotState::Plain => (DotMark::Filled, None),
+        DotState::Working => (DotMark::Ring, Some("Running")),
+        DotState::Done => (DotMark::Check, Some("Done")),
+        DotState::Failed => (DotMark::Cross, Some("Failed")),
+        DotState::Stopped => (DotMark::Square, Some("Stopped")),
+        DotState::Notice => (DotMark::Square, None),
+    }
 }
 
 /// Whether `item` was made during the turn that is running, which started at
@@ -141,7 +173,7 @@ pub fn dot_state(kind: &ItemKind, in_turn: bool) -> DotState {
             ..
         } => DotState::Stopped,
         ItemKind::Permission { allowed: None, .. } => waiting,
-        ItemKind::Notice { .. } => DotState::Stopped,
+        ItemKind::Notice { .. } => DotState::Notice,
         ItemKind::User { .. }
         | ItemKind::Assistant { .. }
         | ItemKind::Check { .. }

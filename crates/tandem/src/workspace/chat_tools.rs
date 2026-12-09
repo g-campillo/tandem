@@ -3,9 +3,9 @@
 //! (a command, a diff, a written file or JSON, coloured by its grammar), its output and the
 //! calls a subagent made under it. A card longer than a few lines scrolls inside itself.
 use super::chat_timeline::{
-    BLOCK_PAD_X, BLOCK_PAD_Y, CodeText, CopyKey, DiffSign, DotState, Gutter, ItemCache, Merged,
-    ToolBody, ToolView, block_max_height, code_text, counted, diff_text, nested_gutter,
-    repeat_label, split_runs, todo_mark, tool_view,
+    BLOCK_PAD_X, BLOCK_PAD_Y, CodeText, CopyKey, DiffSign, DotMark, DotState, Gutter, ItemCache,
+    Merged, ToolBody, ToolView, block_max_height, code_text, counted, diff_text, dot_mark,
+    nested_gutter, repeat_label, split_runs, todo_mark, tool_view,
 };
 use super::chat_view::CopiedSide;
 use super::code_view::syntax_runs;
@@ -13,7 +13,8 @@ use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::tool_icons::{ToolIcon, call_icon};
 use super::*;
-use crate::appearance::{Palette, RADIUS_CONTROL, palette, ui_fonts};
+use crate::appearance::{Palette, RADIUS_CONTROL, RADIUS_SMALL, palette, ui_fonts};
+use crate::pressable::pressable;
 use crate::scrolling::{ScrollBlock, scroll_block};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Size as ControlSize;
@@ -29,6 +30,8 @@ use tandem_core::chat::{ChatItem, ItemKind};
 const GUTTER: f32 = 16.;
 /// The diameter of a status dot.
 const DOT: f32 = 8.;
+/// The size of the check and the cross that show how a tool call ended.
+const MARK: f32 = 12.;
 /// The size of Claude's spark, the mark of a row where Claude works.
 pub(super) const SPARK: f32 = 12.;
 /// How long the spark takes to turn once.
@@ -174,27 +177,68 @@ fn prepare(kind: &ItemKind, root: &str, theme: Arc<HighlightTheme>) -> Option<Pr
     })
 }
 
-/// A status dot; a working one pulses.
+/// The size of the square that `mark` takes up in a row's gutter.
+fn mark_size(mark: DotMark) -> f32 {
+    match mark {
+        DotMark::Check | DotMark::Cross => MARK,
+        DotMark::Filled | DotMark::Ring | DotMark::Square => DOT,
+    }
+}
+
+/// A row's status mark, which shows its state by shape as well as colour: a dot, a ring
+/// that pulses while it works, a check, a cross or a square. A mark that says more than
+/// the row's content has an accessible name.
 pub(super) fn dot(id: impl Into<ElementId>, state: DotState, p: Palette) -> AnyElement {
     let colour = match state {
         DotState::Working | DotState::Plain => p.foreground,
         DotState::Done => p.success,
         DotState::Failed => p.error,
-        DotState::Stopped => p.secondary_foreground,
+        DotState::Stopped | DotState::Notice => p.secondary_foreground,
     };
-    let dot = div().size(px(DOT)).rounded_full().bg(colour);
-    if state == DotState::Working {
-        dot.with_animation(
-            id,
-            Animation::new(Duration::from_millis(1200))
-                .repeat_synced()
-                .with_easing(pulsating_between(0.35, 1.)),
-            |dot, opacity| dot.opacity(opacity),
-        )
+    let (mark, name) = dot_mark(state);
+    let glyph = match mark {
+        DotMark::Filled => div()
+            .size(px(DOT))
+            .rounded_full()
+            .bg(colour)
+            .into_any_element(),
+        DotMark::Ring => div()
+            .size(px(DOT))
+            .rounded_full()
+            .border_2()
+            .border_color(colour)
+            .with_animation(
+                "pulse",
+                Animation::new(Duration::from_millis(1200))
+                    .repeat_synced()
+                    .with_easing(pulsating_between(0.35, 1.)),
+                |ring, opacity| ring.opacity(opacity),
+            )
+            .into_any_element(),
+        DotMark::Check => Icon::new(Lucide::Check)
+            .with_size(px(MARK))
+            .text_color(colour)
+            .into_any_element(),
+        DotMark::Cross => Icon::new(Lucide::X)
+            .with_size(px(MARK))
+            .text_color(colour)
+            .into_any_element(),
+        DotMark::Square => div()
+            .size(px(DOT - 1.))
+            .rounded(px(1.))
+            .bg(colour)
+            .into_any_element(),
+    };
+    let size = px(mark_size(mark));
+    div()
+        .id(id)
+        .size(size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when_some(name, |slot, name| slot.role(Role::Image).aria_label(name))
+        .child(glyph)
         .into_any_element()
-    } else {
-        dot.into_any_element()
-    }
 }
 
 /// Claude's spark, turning while Claude works. Like every GPUI animation it stands still
@@ -225,7 +269,7 @@ pub(super) fn timeline_row(
 ) -> Div {
     marked_row(
         dot(id, state, p),
-        DOT,
+        mark_size(dot_mark(state).0),
         gutter,
         dot_top,
         gap_below,
@@ -437,9 +481,10 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// The line at the top of a tool call. With `disclosure` (whether it is open) a click
-    /// on it opens or folds the call's hits or subagent calls; `nested` subagent calls are
-    /// counted after it, and `repeats` same calls in a row show as `× N`.
+    /// The line at the top of a tool call. With `disclosure` (whether it is open) a click,
+    /// Enter or Space on its icon and text opens or folds the call's hits or subagent calls;
+    /// `nested` subagent calls are counted after it, and `repeats` same calls in a row show
+    /// as `× N`.
     fn tool_summary(
         &self,
         tool: &PreparedTool,
@@ -545,14 +590,42 @@ impl ConversationView {
                     .text_color(p.secondary_foreground),
                 )
             });
-        let row = div()
+        let summary = div()
+            .id(("chat-tool-summary", item_id as usize))
+            .flex_1()
             .flex()
             .flex_row()
             .items_start()
             .gap_1()
             .min_w_0()
             .child(icon)
-            .child(line.flex_1())
+            .child(line.flex_1());
+        let summary = match disclosure {
+            Some(open) => {
+                let view = cx.entity().downgrade();
+                pressable(
+                    summary
+                        .rounded(px(RADIUS_SMALL))
+                        .hover(|style| style.bg(p.hover()))
+                        .aria_expanded(open),
+                    format!("chat-tool-summary-{item_id}"),
+                    if open { "Hide details" } else { "Show details" },
+                    move |_, cx| {
+                        let _ = view.update(cx, |this, cx| this.toggle_tool(item_id, cx));
+                    },
+                )
+                .into_any_element()
+            }
+            None => summary.into_any_element(),
+        };
+        // The copy button sits beside the part that opens the details, never inside it.
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap_1()
+            .min_w_0()
+            .child(summary)
             .when_some(tool.copy.clone(), |d, text| {
                 d.child(self.copy_button(
                     ("chat-tool-copy", item_id as usize),
@@ -562,19 +635,8 @@ impl ConversationView {
                     CopiedSide::Left,
                     cx,
                 ))
-            });
-        match disclosure {
-            Some(open) => row
-                .id(("chat-tool-summary", item_id as usize))
-                .cursor_pointer()
-                .rounded(px(4.))
-                .hover(|style| style.bg(p.hover()))
-                .role(Role::Button)
-                .aria_label(if open { "Hide details" } else { "Show details" })
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(item_id, cx)))
-                .into_any_element(),
-            None => row.into_any_element(),
-        }
+            })
+            .into_any_element()
     }
 
     /// A box of code lines in the chat code font. In a diff, removed lines are tinted red
@@ -692,10 +754,11 @@ impl ConversationView {
                 })
                 .children(tool.output.iter().cloned())
         });
-        // A failed command's output is tinted red. The tint is the box's, so the strips
-        // kept for the scroll bars beside and under the output share it; the command
-        // keeps the content colour.
-        let tinted = failed && output.is_some();
+        // A failed command is tinted red, with or without output. The tint is the box's, so
+        // the strips kept for the scroll bars beside and under the output share it. Above
+        // the red output the command keeps the content colour; alone, it shows on the tint.
+        let tinted = failed;
+        let command_on_content = tinted && output.is_some();
         self.card_frame(("chat-tool-command", item_id as usize), p, cx)
             .when(failed, |d| d.border_color(p.error.alpha(0.4)))
             .when(tinted, |d| d.bg(p.error_surface))
@@ -709,7 +772,7 @@ impl ConversationView {
                             .v_flex()
                             .min_w_full()
                             .py(px(BLOCK_PAD_Y))
-                            .when(tinted, |d| d.bg(p.content))
+                            .when(command_on_content, |d| d.bg(p.content))
                             .children(commands),
                     )
                     .children(output),

@@ -6,9 +6,11 @@
 //! The main window shows every project that has no window of its own. A project window
 //! shows one project. A project is in one window at a time.
 
-use crate::shell::Shell;
-use crate::workspace::Workspace;
+use crate::failures;
+use crate::shell::{Shell, detach_question, error_notification, project_name};
+use crate::workspace::{NoticeKind, Workspace};
 use anyhow::Result;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -78,6 +80,33 @@ pub(crate) fn settings_shell<W: Copy + PartialEq>(
     last_active
         .filter(|last| shells.contains(last))
         .or_else(|| shells.first().copied())
+}
+
+/// Pure: whether the Settings window (`settings`) is in front (`active`) and shows the
+/// settings of the Shell window `own` (`settings_shell`).
+pub(crate) fn settings_in_front_of<W: Copy + PartialEq>(
+    own: W,
+    active: Option<W>,
+    settings: Option<W>,
+    settings_shell: Option<W>,
+) -> bool {
+    settings.is_some_and(|settings| active == Some(settings)) && settings_shell == Some(own)
+}
+
+/// Pure: the window that shows a notice raised by the Shell window `own`: the Settings
+/// window when it is in front (`active`) and shows `own`'s settings, else `own`.
+pub(crate) fn notice_window<W: Copy + PartialEq>(
+    own: W,
+    active: Option<W>,
+    settings: Option<W>,
+    settings_shell: Option<W>,
+) -> W {
+    match settings {
+        Some(settings) if settings_in_front_of(own, active, Some(settings), settings_shell) => {
+            settings
+        }
+        _ => own,
+    }
 }
 
 /// Where a project opens.
@@ -178,7 +207,7 @@ pub(crate) fn install(store: Arc<Mutex<Store>>, cx: &mut App) {
     cx.on_action(|_: &NewWindow, cx| {
         cx.defer(|cx| {
             if let Err(error) = open_main(cx) {
-                report(format!("Could not open the main window: {error:#}"), cx);
+                report(failures::OPEN_MAIN_WINDOW, Some(format!("{error:#}")), cx);
             }
         })
     });
@@ -250,8 +279,15 @@ pub(crate) fn open_main(cx: &mut App) -> Result<AnyWindowHandle> {
 /// the project's initial conversation. A project that has its own window already comes to
 /// the front there. The main window lets the project go first: it saves and closes the
 /// project's editor, and when the editor cannot close now the project stays where it is.
-/// Its conversations keep running, because they belong to the app.
+/// Its conversations keep running, because they belong to the app. Its terminals end, so
+/// while one runs a command the main window asks first.
 pub(crate) fn open_project_window(root: String, task: Option<String>, cx: &mut App) {
+    open_project_window_after(root, task, false, cx);
+}
+
+/// `open_project_window`, once the user has `confirmed` that the command running in a
+/// terminal of the project may stop, or before they were asked.
+fn open_project_window_after(root: String, task: Option<String>, confirmed: bool, cx: &mut App) {
     // The window that asked has finished its update by then.
     cx.defer(move |cx| {
         if let Placement::Focus(handle) = project_placement(&root, &window_kinds(cx)) {
@@ -259,6 +295,13 @@ pub(crate) fn open_project_window(root: String, task: Option<String>, cx: &mut A
             return;
         }
         if let Some((handle, main)) = main_window(cx) {
+            let busy = main
+                .upgrade()
+                .is_some_and(|main| main.read(cx).busy_terminal_for(&root, cx));
+            if busy && !confirmed {
+                ask_to_detach(handle, root, task, cx);
+                return;
+            }
             let detached = handle.update(cx, |_, window, cx| {
                 main.update(cx, |shell, cx| shell.detach_project(&root, window, cx))
             });
@@ -276,9 +319,29 @@ pub(crate) fn open_project_window(root: String, task: Option<String>, cx: &mut A
             }),
         };
         if let Err(error) = open_shell_window(kind, Some(restore), cx) {
-            report(format!("Could not open a new window: {error:#}"), cx);
+            report(failures::OPEN_NEW_WINDOW, Some(format!("{error:#}")), cx);
         }
     });
+}
+
+/// Asks in the main window `handle`, brought to the front, whether the command running in
+/// a terminal of the project at `root` may stop; "Stop and Open" opens the project in a
+/// window of its own, on conversation `task`.
+fn ask_to_detach(handle: AnyWindowHandle, root: String, task: Option<String>, cx: &mut App) {
+    let (question, answers) = detach_question(&project_name(&root));
+    let answer = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        window.prompt(PromptLevel::Warning, &question, None, &answers, cx)
+    });
+    let Ok(answer) = answer else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        if matches!(answer.await, Ok(1)) {
+            cx.update(|cx| open_project_window_after(root, task, true, cx));
+        }
+    })
+    .detach();
 }
 
 /// Shows conversation `task` of the project `project` (its key), or the project's initial
@@ -291,7 +354,7 @@ pub(crate) fn show_elsewhere(project: String, task: Option<String>, cx: &mut App
             Placement::Open => match open_main(cx) {
                 Ok(handle) => handle,
                 Err(error) => {
-                    report(format!("Could not open the main window: {error:#}"), cx);
+                    report(failures::OPEN_MAIN_WINDOW, Some(format!("{error:#}")), cx);
                     return;
                 }
             },
@@ -330,28 +393,45 @@ fn choose_folder_for_new_window(cx: &mut App) {
         let path = match chosen.await {
             Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
             _ => {
-                cx.update(|cx| report("Could not open the folder picker.".to_owned(), cx));
+                cx.update(|cx| report(failures::FOLDER_PICKER, None, cx));
                 None
             }
         };
         if let Some(path) = path {
             cx.update(|cx| match Project::open(&path) {
                 Ok(project) => open_project_window(project.key().to_owned(), None, cx),
-                Err(error) => report(format!("Cannot open project: {error:#}"), cx),
+                Err(error) => report(failures::OPEN_PROJECT, Some(format!("{error:#}")), cx),
             });
         }
     })
     .detach();
 }
 
-/// Shows `text` as an error in the window that a shortcut would reach, or prints it when no
-/// window can show it.
-fn report(text: String, cx: &mut App) {
+/// Shows `summary` as an error that stays until the user closes it, with `detail` (the
+/// error itself) below it, in the window that a shortcut would reach, or prints them when no
+/// window can show them.
+fn report(summary: &str, detail: Option<String>, cx: &mut App) {
     match action_target(cx) {
         Target::Root(handle) => {
-            defer_on_shell(handle, move |shell, _, cx| shell.notice(text, cx), cx)
+            let summary = summary.to_owned();
+            defer_on_shell(
+                handle,
+                move |shell, _, cx| shell.show_notice(summary, NoticeKind::Error, detail, cx),
+                cx,
+            )
         }
-        Target::Settings(_) | Target::Nothing => eprintln!("{text}"),
+        Target::Settings(handle) => {
+            let note = error_notification(summary, detail.as_deref());
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
+            })
+        }
+        Target::Nothing => {
+            eprintln!("{summary}");
+            if let Some(detail) = detail {
+                eprintln!("{detail}");
+            }
+        }
     }
 }
 
@@ -483,6 +563,15 @@ pub(crate) fn close_settings(cx: &mut App) {
     }
 }
 
+/// The number of terminals in every window that run a command.
+pub(crate) fn busy_terminals(cx: &App) -> usize {
+    shells(cx)
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .map(|shell| shell.read(cx).busy_terminals_here(cx))
+        .sum()
+}
+
 /// The Shell of every registered window, in the order the windows opened.
 pub(crate) fn shells(cx: &App) -> Vec<WeakEntity<Shell>> {
     cx.try_global::<Windows>().map_or_else(Vec::new, |windows| {
@@ -587,26 +676,38 @@ pub(crate) fn defer_on_workspace(
     });
 }
 
-/// Runs `handler` on the target window's Shell, deferred until GPUI releases the window.
+/// Pure: the window a shortcut or menu command acts on. With Settings in front, that is
+/// the window Settings shows the settings of (`settings_shell`).
+pub(crate) fn routed_window<W>(target: Target<W>, settings_shell: Option<W>) -> Option<W> {
+    match target {
+        Target::Root(window) => Some(window),
+        Target::Settings(_) => settings_shell,
+        Target::Nothing => None,
+    }
+}
+
+/// Runs `handler` on the Shell of the window the command acts on (`routed_window`), the
+/// one behind Settings when Settings is in front, deferred until GPUI releases the window.
 pub(crate) fn on_shell<A: Action>(
     cx: &mut App,
     handler: fn(&mut Shell, &mut Window, &mut Context<Shell>),
 ) {
     cx.on_action(move |_: &A, cx| {
-        if let Target::Root(handle) = action_target(cx) {
+        if let Some(handle) = routed_window(action_target(cx), settings_shell_window(cx)) {
             defer_on_shell(handle, handler, cx);
         }
     });
 }
 
-/// Runs `handler` on the Workspace that the target window shows in its Code view, deferred
+/// Runs `handler` on the Workspace that the window the command acts on (`routed_window`)
+/// shows in its Code view, the window behind Settings when Settings is in front, deferred
 /// until GPUI releases the window.
 pub(crate) fn on_workspace<A: Action>(
     cx: &mut App,
     handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
 ) {
     cx.on_action(move |_: &A, cx| {
-        if let Target::Root(handle) = action_target(cx) {
+        if let Some(handle) = routed_window(action_target(cx), settings_shell_window(cx)) {
             defer_on_workspace(handle, handler, cx);
         }
     });
@@ -615,8 +716,8 @@ pub(crate) fn on_workspace<A: Action>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Placement, Target, action_window, launch_windows, own_window_projects, project_placement,
-        settings_shell,
+        Placement, Target, action_window, launch_windows, notice_window, own_window_projects,
+        project_placement, routed_window, settings_in_front_of, settings_shell,
     };
     use std::collections::HashSet;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
@@ -899,5 +1000,35 @@ mod tests {
     fn a_last_active_window_that_was_unregistered_is_not_used() {
         assert_eq!(action_window(None, Some(3), &[1, 2], None), Target::Nothing);
         assert_eq!(action_window(None, Some(3), &[1], None), Target::Root(1));
+    }
+
+    #[test]
+    fn settings_in_front_of_needs_settings_in_front_showing_this_window() {
+        assert!(settings_in_front_of(1, Some(9), Some(9), Some(1)));
+        // Settings shows another window's settings.
+        assert!(!settings_in_front_of(1, Some(9), Some(9), Some(2)));
+        // Settings is open but behind.
+        assert!(!settings_in_front_of(1, Some(1), Some(9), Some(1)));
+        // Settings is closed.
+        assert!(!settings_in_front_of(1, Some(9), None, Some(1)));
+        assert!(!settings_in_front_of(1, None, None, None));
+    }
+
+    #[test]
+    fn notice_window_uses_settings_only_when_it_shows_this_window() {
+        assert_eq!(notice_window(1, Some(9), Some(9), Some(1)), 9);
+        // Settings shows another window's settings.
+        assert_eq!(notice_window(1, Some(9), Some(9), Some(2)), 1);
+        // Settings is open but behind.
+        assert_eq!(notice_window(1, Some(1), Some(9), Some(1)), 1);
+        assert_eq!(notice_window(1, None, None, None), 1);
+    }
+
+    #[test]
+    fn commands_with_settings_in_front_go_to_its_window() {
+        assert_eq!(routed_window(Target::Settings(9), Some(2)), Some(2));
+        assert_eq!(routed_window(Target::Settings(9), None), None);
+        assert_eq!(routed_window(Target::Root(1), Some(2)), Some(1));
+        assert_eq!(routed_window(Target::<u32>::Nothing, Some(2)), None);
     }
 }

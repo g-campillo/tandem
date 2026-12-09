@@ -1,14 +1,17 @@
 //! The window's chrome around the panes: the title bar with its command center, the
 //! activity bar on the window's edge beside the file tree and the status bar.
-use super::chrome_logic::{Activity, FileIcon, Shown, activity_selected, problems_label, tooltip};
+use super::chrome_logic::{
+    Activity, FileIcon, Shown, activity_selected, count_text, problems_label, shown_counts, tooltip,
+};
 use super::commands::shortcut;
 use super::fonts::FaceStyle as _;
 use super::pane_logic::ACTIVITY_BAR;
 use super::*;
-use crate::appearance::{command_center_size, palette, row_height};
+use crate::appearance::{
+    RADIUS_CONTROL, RADIUS_SMALL, command_center_size, palette, row_height, selected_text,
+};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_core::layout::{Pane, PaneSide};
@@ -32,50 +35,62 @@ impl Workspace {
             );
         let hint = format!(
             "{}  ·  {}",
-            tooltip("Search Files", shortcut("Quick Open")),
+            tooltip("Search files", shortcut("Quick Open…")),
             tooltip("Commands", shortcut("Command Palette…"))
         );
-        let center = div()
-            .id("command-center")
-            .role(Role::Button)
-            .aria_label(format!(
-                "Search files in {name}. Type a greater-than sign for commands."
-            ))
-            .h_flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
+        // The toolkit paints a custom button's fill at rest at a fifth of its colour, and its
+        // border on hover and press in that colour. So the colour is the border's, and the
+        // fill at rest is the button's own.
+        let center = Button::new("command-center")
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(p.border)
+                    .hover(p.surface)
+                    .active(p.hover())
+                    .foreground(p.secondary_foreground),
+            )
             .h(px(height))
             .w(px(420.))
+            // In a narrow window it narrows, so the title bar's sides keep their room.
+            .flex_shrink_1()
             .min_w_0()
             .px_2()
-            .rounded(px(8.))
+            .rounded(px(RADIUS_CONTROL))
             .border_1()
             .border_color(p.border)
             .bg(p.surface.alpha(0.6))
-            .face_sized(&face, text)
-            // The line fills the box inside the border, so the text sits in its middle.
-            .line_height(px(height - 2.))
-            .text_color(p.secondary_foreground)
-            .cursor_pointer()
-            .hover(|style| style.bg(p.surface))
-            // A press here must not start a window drag.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.open_center("", window, cx)))
-            .tooltip({
-                let face = face.clone();
-                move |window, cx| {
-                    Tooltip::new(hint.clone())
-                        .face_family(&face)
-                        .build(window, cx)
-                }
-            })
             .child(Icon::new(IconName::Search).xsmall())
-            .child(div().min_w_0().truncate().child(name));
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .face_sized(&face, text)
+                    .child(name.clone()),
+            )
+            .accessibility_label(format!(
+                "Search files in {name}. Type a greater-than sign for commands."
+            ))
+            .tooltip(hint)
+            .on_click(cx.listener(|this, _, window, cx| this.open_center("", window, cx)));
+        // A press here must not start a window drag.
+        let center = div()
+            .id("command-center-slot")
+            .flex()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(center);
         let (files_icon, chat_icon) = match self.panes.layout.side(Pane::Files) {
             PaneSide::Left => (IconName::PanelLeft, IconName::PanelRight),
             PaneSide::Right => (IconName::PanelRight, IconName::PanelLeft),
         };
+        // Beside the toolkit's selected fill, the icon's colour says whether the switch is on.
+        let switch_icon =
+            |icon: IconName, on: bool| Icon::new(icon).text_color(selected_text(on, &p).0);
+        let (explorer, panel, chat) = (
+            self.commands.explorer_visible,
+            self.bottom.is_some(),
+            self.chat.visible,
+        );
         let switches = div()
             .h_flex()
             .items_center()
@@ -83,37 +98,40 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 Button::new("title-toggle-explorer")
-                    .icon(files_icon)
+                    .icon(switch_icon(files_icon, explorer))
                     .ghost()
                     .xsmall()
-                    .selected(self.commands.explorer_visible)
-                    .accessibility_label("Toggle File Explorer")
+                    .selected(explorer)
+                    .toggled(explorer)
+                    .accessibility_label("Toggle file explorer")
                     .tooltip(tooltip(
-                        "Toggle File Explorer",
+                        "Toggle file explorer",
                         shortcut("Toggle File Explorer"),
                     ))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx))),
             )
             .child(
                 Button::new("title-toggle-panel")
-                    .icon(IconName::PanelBottom)
+                    .icon(switch_icon(IconName::PanelBottom, panel))
                     .ghost()
                     .xsmall()
-                    .selected(self.bottom.is_some())
-                    .accessibility_label("Toggle Panel")
-                    .tooltip(tooltip("Toggle Panel", shortcut("Toggle Panel")))
+                    .selected(panel)
+                    .toggled(panel)
+                    .accessibility_label("Toggle panel")
+                    .tooltip(tooltip("Toggle panel", shortcut("Toggle Panel")))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.toggle_bottom_panel(window, cx)),
                     ),
             )
             .child(
                 Button::new("title-toggle-chat")
-                    .icon(chat_icon)
+                    .icon(switch_icon(chat_icon, chat))
                     .ghost()
                     .xsmall()
-                    .selected(self.chat.visible)
-                    .accessibility_label("Toggle Chat")
-                    .tooltip(tooltip("Toggle Chat", shortcut("Toggle Chat")))
+                    .selected(chat)
+                    .toggled(chat)
+                    .accessibility_label("Toggle chat")
+                    .tooltip(tooltip("Toggle chat", shortcut("Toggle Chat")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.chat.visible = !this.chat.visible;
                         cx.notify();
@@ -202,6 +220,7 @@ impl Workspace {
     /// The activity bar: Explorer, Search, Chat, Problems and Terminal at the top and
     /// Settings at the bottom, each drawn as active while what it opens is on screen.
     pub(super) fn activity_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx.theme().mode);
         let shown = self.shown(cx);
         let mut button = |activity: Activity| {
             let (id, icon) = match activity {
@@ -212,10 +231,13 @@ impl Workspace {
                 Activity::Terminal => ("activity-terminal", Icon::new(IconName::SquareTerminal)),
                 Activity::Settings => ("activity-settings", Icon::new(IconName::Settings)),
             };
+            let selected = activity_selected(activity, shown);
             Button::new(id)
-                .icon(icon.size_5())
+                // Beside the toolkit's selected fill, the icon's colour says what is shown.
+                .icon(icon.size_5().text_color(selected_text(selected, &p).0))
                 .ghost()
-                .selected(activity_selected(activity, shown))
+                .selected(selected)
+                .toggled(selected)
                 .accessibility_label(activity.label())
                 .tooltip(tooltip(activity.label(), shortcut(activity.command())))
                 .on_click(
@@ -244,15 +266,21 @@ impl Workspace {
         let p = palette(cx.theme().mode);
         let face = self.look.fonts.interface.clone();
         let small = face.size - 1.;
-        let counts = self.dev.problem_counts;
+        let active_path = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|tab| tab.document.path.as_str());
+        let tools = self.language_manager().is_some();
+        // Counts left by a tool that no longer runs for the file are not shown.
+        let counts = shown_counts(self.dev.checked.as_ref(), active_path).filter(|_| tools);
         let problems = self.project.is_some().then(|| {
             Button::new("status-problems")
                 .ghost()
                 .xsmall()
                 .h(px(row_height(20., face.size)))
                 .px_1()
-                .rounded(px(4.))
-                .accessibility_label(problems_label(counts))
+                .rounded(px(RADIUS_SMALL))
+                .accessibility_label(problems_label(counts, tools))
                 .tooltip(tooltip("Problems", shortcut("Show Problems")))
                 .child(
                     div()
@@ -261,9 +289,9 @@ impl Workspace {
                         .gap_1()
                         .face_sized(&face, small)
                         .child(Icon::new(IconName::CircleX).xsmall())
-                        .child(counts.errors.to_string())
+                        .child(count_text(counts.map(|c| c.errors)))
                         .child(Icon::new(IconName::TriangleAlert).xsmall())
-                        .child(counts.warnings.to_string()),
+                        .child(count_text(counts.map(|c| c.warnings))),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.bottom = Some(BottomTab::Problems);

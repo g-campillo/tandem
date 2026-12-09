@@ -1,15 +1,17 @@
 //! Application-owned semantic colors and fonts, reapplied after the toolkit loads a mode.
 use crate::workspace::fonts::{Face, FaceStyle, Fonts};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::highlighter::ThemeStyle;
 use gpui_kit::component::{
-    Icon, Selectable, Sizable, StyledExt, TITLE_BAR_HEIGHT, Theme, ThemeMode, ThemeTokens,
+    Icon, Selectable, Sizable, StyledExt, TITLE_BAR_HEIGHT, Theme, ThemeMode, ThemeStyled,
+    ThemeTokens,
 };
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, BoxShadow, Div, Global, Hsla, IntoElement, ParentElement, SharedString, Subscription,
     Window, div, point, rgb,
 };
 use gpui_kit::{FontWeight, Styled, px};
+use std::cell::Cell;
 use std::sync::{Arc, LazyLock};
 
 /// Pane widths include their separators. Keep the editor and terminal on the
@@ -50,11 +52,54 @@ impl WorkspaceGeometry {
     }
 }
 
-/// Text in the interface face, `delta` pixels larger than the interface size (smaller when
-/// negative).
-pub fn interface_text(delta: f32, cx: &App) -> Div {
+/// The smallest text Tandem draws, whatever the interface size.
+pub const MIN_TEXT_SIZE: f32 = 10.;
+
+/// The interface's text sizes, named by role and relative to the interface size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextRole {
+    /// Captions and counts under a control: 2 px smaller.
+    Caption,
+    /// Secondary lines and metadata: 1 px smaller.
+    Small,
+    /// Body text.
+    Body,
+    /// A prominent line, such as an empty state's sentence: 1 px larger.
+    Emphasis,
+    /// A view's heading: 3 px larger.
+    Title,
+}
+
+impl TextRole {
+    /// How many pixels larger than the interface size this role's text is (smaller when
+    /// negative).
+    pub fn delta(self) -> f32 {
+        match self {
+            TextRole::Caption => -2.,
+            TextRole::Small => -1.,
+            TextRole::Body => 0.,
+            TextRole::Emphasis => 1.,
+            TextRole::Title => 3.,
+        }
+    }
+}
+
+/// Pure: the pixel size of `role` text for an interface size of `size`, never under
+/// `MIN_TEXT_SIZE`.
+pub fn role_size(role: TextRole, size: f32) -> f32 {
+    (size + role.delta()).max(MIN_TEXT_SIZE)
+}
+
+/// Pure: the height of a file tree or outline row for text of `size` pixels: 1.7 lines,
+/// and never under 24 px.
+pub fn tree_row_height(size: f32) -> f32 {
+    (size * 1.7).round().max(24.)
+}
+
+/// Text in the interface face at `role`'s size.
+pub fn interface_text(role: TextRole, cx: &App) -> Div {
     let face = &ui_fonts(cx).interface;
-    div().face_sized(face, face.size + delta)
+    div().face_sized(face, role_size(role, face.size))
 }
 
 /// The height of a row that is `base` pixels high with the default 13 px text and grows
@@ -81,6 +126,12 @@ pub fn popup_code_size(editor: &Face) -> f32 {
 /// The line height of prose of `size` pixels in a card over the editor: 19 px at 13 px.
 pub fn card_line_height(size: f32) -> f32 {
     (size * 19. / 13.).round()
+}
+
+/// Pure: `rems` at a rem of `rem` pixels, in pixels, for a toolkit setting that takes
+/// pixels but should grow with the interface: 13.75 rem is 220 px at the default 16 px rem.
+pub fn rem_px(rems: f32, rem: f32) -> f32 {
+    rems * rem
 }
 
 /// Toolkit buttons retain their keyboard/accessibility behavior; a child label
@@ -139,7 +190,7 @@ pub fn tree_button(
     let label = label.into();
     button
         .small()
-        .h(px((face.size * 1.7).round().max(22.)))
+        .h(px(tree_row_height(face.size)))
         .w_full()
         .min_w_0()
         .justify_start()
@@ -170,7 +221,12 @@ pub fn truncating_button(button: Button, label: impl Into<SharedString>, cx: &Ap
         .py_1()
         .rounded(px(RADIUS_CONTROL))
         .accessibility_label(label.clone())
-        .child(interface_text(0., cx).min_w_0().truncate().child(label))
+        .child(
+            interface_text(TextRole::Body, cx)
+                .min_w_0()
+                .truncate()
+                .child(label),
+        )
 }
 
 /// Shared utility-panel typography and spacing: prose one pixel larger than the
@@ -178,7 +234,7 @@ pub fn truncating_button(button: Button, label: impl Into<SharedString>, cx: &Ap
 pub fn panel_body(cx: &App) -> Div {
     let p = palette(Theme::global(cx).mode);
     let size = ui_fonts(cx).interface.size + 1.;
-    interface_text(1., cx)
+    interface_text(TextRole::Emphasis, cx)
         .flex()
         .flex_col()
         .w_full()
@@ -192,7 +248,7 @@ pub fn panel_body(cx: &App) -> Div {
 
 /// A panel's heading: three pixels larger than the interface's text.
 pub fn panel_heading(content: impl IntoElement, cx: &App) -> Div {
-    interface_text(3., cx)
+    interface_text(TextRole::Title, cx)
         .min_w_0()
         .font_weight(FontWeight::SEMIBOLD)
         .child(content)
@@ -200,7 +256,7 @@ pub fn panel_heading(content: impl IntoElement, cx: &App) -> Div {
 
 /// Secondary text of a panel: one pixel smaller than the interface's.
 pub fn panel_metadata(content: impl IntoElement, cx: &App) -> Div {
-    interface_text(-1., cx)
+    interface_text(TextRole::Small, cx)
         .min_w_0()
         .text_color(palette(Theme::global(cx).mode).secondary_foreground)
         .child(content)
@@ -263,6 +319,16 @@ pub fn glass_panel(cx: &App) -> Div {
         }])
 }
 
+/// The surface of a card anchored over other content (completion list and its details,
+/// rename box, signature help, hover card, code-part explanation, usage-ring card): the
+/// toolkit's popover fill, ring edge and shadow (`ThemeStyled::popover_style`), with
+/// corners of `radius` pixels.
+pub fn popup_surface<E: Styled>(element: E, radius: f32, cx: &App) -> E {
+    element.popover_style(cx).rounded(px(radius))
+}
+
+/// The corners of chips and of rows inside a card or popup.
+pub const RADIUS_SMALL: f32 = 4.;
 /// The corner radius of controls: buttons, inputs, tooltips and menu rows.
 pub const RADIUS_CONTROL: f32 = 8.;
 /// The corner radius of cards: chat cards, dialogs, the command center's list and menus.
@@ -295,6 +361,10 @@ pub struct Palette {
     pub foreground: Hsla,
     pub secondary_foreground: Hsla,
     pub border: Hsla,
+    /// The edge of a control the user operates (text fields, switch tracks, scroll bar
+    /// thumbs): 3:1 or more against content, surface, the selected fill and the glass
+    /// panels. `border` stays for hairlines between areas.
+    pub control_edge: Hsla,
     pub accent: Hsla,
     pub focus: Hsla,
     pub accent_foreground: Hsla,
@@ -310,7 +380,84 @@ pub struct Palette {
     pub success_surface: Hsla,
 }
 
+/// How the palette is shown on screen. The default is the palette as designed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaletteLook {
+    /// The window opacity as an alpha, 0.3 to 1.0 (`tandem_core::appearance::window_alpha`).
+    /// Backgrounds take it; text, icons and borders do not.
+    pub window_alpha: f32,
+    /// macOS Reduce transparency is on: every background is opaque, whatever `window_alpha`.
+    pub reduce_transparency: bool,
+    /// macOS Increase contrast is on: borders and secondary text are a step stronger.
+    pub increase_contrast: bool,
+}
+
+impl Default for PaletteLook {
+    fn default() -> Self {
+        Self {
+            window_alpha: 1.,
+            reduce_transparency: false,
+            increase_contrast: false,
+        }
+    }
+}
+
+thread_local! {
+    /// The look on screen. GPUI draws on the main thread only, so every `palette` call
+    /// reads the look `set_palette_look` last set there.
+    static PALETTE_LOOK: Cell<PaletteLook> = Cell::new(PaletteLook::default());
+}
+
+/// The palette on screen: the designed palette for `mode`, shown with the look
+/// `set_palette_look` last set.
 pub fn palette(mode: ThemeMode) -> Palette {
+    palette_with(mode, PALETTE_LOOK.with(Cell::get))
+}
+
+/// Pure: the designed palette for `mode` shown with `look`. The window opacity fades the
+/// backgrounds (`content`, `surface`, `chrome` and `glass`, and so `hover()` and
+/// `pressed()`, which keep `surface`'s alpha); text, icons, borders and the fills drawn
+/// on the backgrounds stay as designed.
+///
+/// Increase contrast gives the hairlines between areas the control edge, makes secondary
+/// text reach 7:1 and the glass panels' border stronger. Reduce transparency makes every
+/// background opaque instead of fading it: the chrome loses its tint's alpha and the glass
+/// is the glass composited over it.
+pub fn palette_with(mode: ThemeMode, look: PaletteLook) -> Palette {
+    let mut p = designed(mode);
+    if look.increase_contrast {
+        p.border = p.control_edge;
+        p.secondary_foreground = if mode.is_dark() {
+            rgb(0xC2C2C2)
+        } else {
+            rgb(0x3D3D3D)
+        }
+        .into();
+        p.glass_border = p.glass_border.alpha(0.30);
+    }
+    if look.reduce_transparency {
+        p.chrome = p.chrome.alpha(1.);
+        p.glass = p.chrome.blend(p.glass);
+    } else {
+        let alpha = look.window_alpha.clamp(0., 1.);
+        for background in [&mut p.content, &mut p.surface, &mut p.chrome, &mut p.glass] {
+            background.a *= alpha;
+        }
+    }
+    p
+}
+
+/// Shows the palette with `look` in every window: the toolkit's theme takes it, and the
+/// windows are drawn again. Nothing happens when `look` is already on screen.
+pub fn set_palette_look(look: PaletteLook, cx: &mut App) {
+    if PALETTE_LOOK.with(|cell| cell.replace(look)) != look {
+        apply_palette(cx);
+        cx.refresh_windows();
+    }
+}
+
+/// The palette as designed, at full opacity.
+fn designed(mode: ThemeMode) -> Palette {
     if mode.is_dark() {
         Palette {
             content: rgb(0x161616).into(),
@@ -320,8 +467,11 @@ pub fn palette(mode: ThemeMode) -> Palette {
             glass_border: Hsla::white().alpha(0.10),
             glass_shadow: Hsla::black().alpha(0.40),
             foreground: rgb(0xEDEDED).into(),
-            secondary_foreground: rgb(0xA3A3A3).into(),
+            // 4.6:1 even as a placeholder on a text field over the brightest glass: the
+            // toolkit's dark field fill is `control_edge` at 30%.
+            secondary_foreground: rgb(0xABABAB).into(),
             border: rgb(0x343434).into(),
+            control_edge: rgb(0x7A7A7A).into(),
             accent: rgb(0xE6E6E6).into(),
             focus: rgb(0xFFFFFF).into(),
             accent_foreground: rgb(0x111111).into(),
@@ -347,6 +497,7 @@ pub fn palette(mode: ThemeMode) -> Palette {
             // 4.7:1 even over the darkest composited light chrome.
             secondary_foreground: rgb(0x575757).into(),
             border: rgb(0xDADADA).into(),
+            control_edge: rgb(0x808080).into(),
             accent: rgb(0x1A1A1A).into(),
             // The toolkit paints its outside focus band at 50% opacity.
             focus: rgb(0x000000).into(),
@@ -434,12 +585,16 @@ impl Palette {
         self.surface.blend(self.selected.alpha(0.75))
     }
 
+    /// The hover step of a primary action: the fill moves toward its label colour, so the
+    /// step shows on both looks.
     pub fn accent_hover(self) -> Hsla {
-        self.accent.blend(self.foreground.alpha(0.10))
+        self.accent.blend(self.accent_foreground.alpha(0.12))
     }
 
+    /// The pressed step of a primary action: a step further toward its label colour than
+    /// `accent_hover`, so it shows on both looks.
     pub fn accent_pressed(self) -> Hsla {
-        self.accent.blend(self.foreground.alpha(0.18))
+        self.accent.blend(self.accent_foreground.alpha(0.22))
     }
 
     /// Keep a solid fallback on backends without the native macOS material.
@@ -464,7 +619,7 @@ fn project(theme: &mut Theme) {
     theme.background = p.content;
     theme.foreground = p.foreground;
     theme.border = p.border;
-    theme.input = p.border;
+    theme.input = p.control_edge;
     theme.ring = p.focus;
     theme.drag_border = p.accent;
     theme.caret = p.accent;
@@ -571,35 +726,90 @@ fn project(theme: &mut Theme) {
     highlight.style.editor_line_number = Some(p.secondary_foreground);
     highlight.style.editor_active_line_number = Some(p.foreground);
     highlight.style.editor_active_line = Some(p.hover());
+    // The toolkit's default themes draw these tokens below 4.5:1 on the content, the
+    // surface, a selection or the active line.
+    let s = &mut highlight.style.syntax;
+    match theme.mode {
+        ThemeMode::Light => {
+            recolor(&mut s.attribute, 0x6D5824);
+            for t in [&mut s.boolean, &mut s.constant, &mut s.variable_special] {
+                recolor(t, 0xB9060A);
+            }
+            for t in [&mut s.comment, &mut s.comment_doc] {
+                recolor(t, 0x0059B2);
+            }
+            recolor(&mut s.link_uri, 0x545A74);
+            for t in [&mut s.string_special, &mut s.string_special_symbol] {
+                recolor(t, 0xB41B06);
+            }
+            for t in [&mut s.text_literal, &mut s.text_code_span, &mut s.type_] {
+                recolor(t, 0x6C40BC);
+            }
+        }
+        ThemeMode::Dark => {
+            for t in [&mut s.boolean, &mut s.constant, &mut s.number, &mut s.title] {
+                recolor(t, 0xCEA20A);
+            }
+            for t in [&mut s.comment, &mut s.comment_doc] {
+                recolor(t, 0xA8A8A8);
+            }
+            for t in [&mut s.link_text, &mut s.tag, &mut s.variable_special] {
+                recolor(t, 0x5FACFF);
+            }
+        }
+    }
+    theme.switch = p.control_edge;
+    theme.scrollbar_thumb = p.control_edge;
+    theme.scrollbar_thumb_hover = p.secondary_foreground;
     // Application colors are solid. Set the tokens as well so a same-valued
     // color cannot accidentally retain a gradient from a toolkit reload.
     theme.tokens = ThemeTokens::from(theme.colors);
 }
 
-/// Style an existing navigation action without changing its label or handler.
-// Consumed by the following workspace/panel presentation tasks.
-#[allow(dead_code)]
+/// Recolours one syntax token, keeping its font style and weight. The fields of
+/// `ThemeStyle` are private, so the style goes through its serde form.
+fn recolor(style: &mut Option<ThemeStyle>, hex: u32) {
+    let mut value = style
+        .as_ref()
+        .and_then(|style| serde_json::to_value(style).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    value["color"] = serde_json::json!(format!("#{hex:06X}"));
+    if let Ok(recolored) = serde_json::from_value(value) {
+        *style = Some(recolored);
+    }
+}
+
+/// The second cue of a selected row or tab, beside its fill: the text colour and weight.
+/// Selected text is the selected foreground in semibold; other rows are secondary.
+pub fn selected_text(selected: bool, p: &Palette) -> (Hsla, FontWeight) {
+    if selected {
+        (p.selected_foreground, FontWeight::SEMIBOLD)
+    } else {
+        (p.secondary_foreground, FontWeight::NORMAL)
+    }
+}
+
+/// Style an existing navigation action without changing its label or handler. A selected
+/// one has the stronger `selection` fill and the text of `selected_text`.
 pub fn navigation_button(button: Button, selected: bool, cx: &App) -> Button {
     let p = palette(Theme::global(cx).mode);
+    let (foreground, weight) = selected_text(selected, &p);
     button
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(if selected {
-                    p.selected
+                    p.selection
                 } else {
                     Hsla::transparent_black()
                 })
-                .foreground(if selected {
-                    p.selected_foreground
-                } else {
-                    p.foreground
-                })
-                .hover(if selected { p.selected } else { p.hover() })
-                .active(if selected { p.selected } else { p.pressed() }),
+                .foreground(foreground)
+                .hover(if selected { p.selection } else { p.hover() })
+                .active(if selected { p.selection } else { p.pressed() }),
         )
         .selected(selected)
         .rounded(px(RADIUS_CONTROL))
-        .when(selected, |button| button.font_weight(FontWeight::SEMIBOLD))
+        .font_weight(weight)
 }
 
 /// Give an existing section a solid, readable surface.

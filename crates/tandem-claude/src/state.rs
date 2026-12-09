@@ -23,6 +23,8 @@ pub enum Connection {
     Unavailable {
         reason: String,
         hint: String,
+        /// Whether Reconnect can help: false when only a restart or a reinstall can.
+        can_retry: bool,
     },
     /// `hint` is the command that signs Claude Code in.
     SignedOut {
@@ -494,7 +496,7 @@ pub enum Command {
     CommitWork {
         push: bool,
     },
-    /// "Close task" on the Task complete card: mark the finished task closed.
+    /// "Close conversation" on the Task complete card: mark the finished task closed.
     CloseTask,
     Reconnect,
     /// Closes the session and the helper when the conversation is idle.

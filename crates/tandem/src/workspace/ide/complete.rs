@@ -744,7 +744,7 @@ impl Workspace {
                 self.close_completion(cx);
                 return true;
             }
-            IdeKey::ShiftTab => return false,
+            IdeKey::ShiftTab | IdeKey::AltUp | IdeKey::AltDown => return false,
         };
         list.selected = selected;
         list.top = visible_top(selected, list.top, len, VISIBLE_ROWS);
@@ -927,14 +927,7 @@ impl Workspace {
         };
         let plan = match plan {
             Ok(plan) => plan,
-            Err(error) => {
-                self.message(
-                    format!("Could not insert the completion: {error:#}"),
-                    true,
-                    cx,
-                );
-                return;
-            }
+            Err(error) => return self.fail(failures::INSERT_COMPLETION, error, cx),
         };
         let command = plan.command.clone();
         if !self.apply_accepted(&target.editor, plan, window, cx) {
@@ -966,7 +959,7 @@ impl Workspace {
     }
 
     /// The snippets of `language`: the user's first, then the built-in ones they leave. A
-    /// snippet file that cannot be read is reported once in the status bar.
+    /// snippet file that cannot be read is reported once in a notification.
     pub(super) fn completion_snippets(
         &mut self,
         language: &str,
@@ -980,7 +973,7 @@ impl Workspace {
         if let Some(error) = error
             && self.ide.snippet_errors.insert(error.clone())
         {
-            self.message(format!("Could not read your snippets: {error}"), true, cx);
+            self.fail(failures::READ_SNIPPETS, error, cx);
         }
         library::merged(library::builtin(language), user)
     }

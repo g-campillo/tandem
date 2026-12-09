@@ -1,8 +1,9 @@
 use super::breadcrumbs::OutlineSymbol;
-use super::chrome_logic::{ProblemCounts, problem_counts};
+use super::chrome_logic::{ProblemCounts, count, problem_counts};
 use super::*;
 
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use tandem_core::languages::{language_label, tool_kind};
@@ -13,6 +14,9 @@ pub struct Navigation {
     pub path: String,
     pub line: usize,
     pub label: String,
+    /// The severity of a problem: `None` for a navigation result, and for a problem the
+    /// server gave none, which counts as an error (`problem_kind`).
+    pub severity: Option<lsp_types::DiagnosticSeverity>,
 }
 pub struct Development {
     pub settings: ProjectTools,
@@ -31,8 +35,11 @@ pub struct Development {
     pub diagnostic_key: String,
     pub diagnostic_stamp: Option<LanguageStamp>,
     pub problems: Vec<Navigation>,
-    /// The errors and warnings in the open file, for the status bar.
-    pub problem_counts: ProblemCounts,
+    /// The severity of every problem the last check found; `problems` lists at most 200.
+    pub problem_severities: Vec<Option<lsp_types::DiagnosticSeverity>>,
+    /// The open file's errors and warnings from its last check, with the file's path. An
+    /// edit keeps them until the next check; turning tools off clears them.
+    pub checked: Option<(String, ProblemCounts)>,
     pub navigation: Vec<Navigation>,
     pub navigation_stamp: Option<LanguageStamp>,
     /// The symbols of the open file, for the Outline section.
@@ -44,6 +51,10 @@ pub struct Development {
     pub outline_busy: bool,
     /// The tool groups served through `tandem_core::SERVER_KINDS`, filled by discovery.
     pub servers: BTreeMap<ToolKind, ServerSlot>,
+    /// Set while Go to Definition (F12, the Go menu or the palette) is dispatched, before
+    /// the editor asks its definition provider; the provider takes it. The toolkit asks the
+    /// same provider for the ⌘-hover underline, which must not report failures.
+    pub definition_asked: Rc<Cell<bool>>,
 }
 
 /// What discovery found for one registry kind, and the servers running for it.
@@ -70,7 +81,7 @@ impl Development {
             python: None,
             python_error: String::new(),
             python_path: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Optional absolute Python path")),
+                .new(|cx| InputState::new(window, cx).placeholder("/opt/homebrew/bin/python3")),
             python_language: None,
             python_health: "Python tools off".into(),
             discovering: false,
@@ -82,7 +93,8 @@ impl Development {
             diagnostic_key: String::new(),
             diagnostic_stamp: None,
             problems: vec![],
-            problem_counts: ProblemCounts::default(),
+            problem_severities: Vec::new(),
+            checked: None,
             navigation: vec![],
             navigation_stamp: None,
             outline: vec![],
@@ -90,6 +102,7 @@ impl Development {
             outline_instance: String::new(),
             outline_busy: false,
             servers: BTreeMap::new(),
+            definition_asked: Rc::default(),
         }
     }
     pub fn reset(
@@ -228,7 +241,7 @@ impl Workspace {
                 self.dev.settings = settings;
                 self.start_language(cx);
             }
-            Err(e) => self.message(format!("Could not save tool trust: {e}"), true, cx),
+            Err(e) => self.fail(failures::SAVE_TOOL_TRUST, e, cx),
         }
     }
     pub(super) fn start_language(&mut self, cx: &mut Context<Self>) {
@@ -363,7 +376,8 @@ impl Workspace {
         self.dev.python_health = "Python tools off".into();
         self.dev.health = "Language tools off".into();
         self.dev.problems.clear();
-        self.dev.problem_counts = ProblemCounts::default();
+        self.dev.problem_severities.clear();
+        self.dev.checked = None;
         self.dev.navigation.clear();
         self.dev.diagnostic_stamp = None;
         self.dev.navigation_stamp = None;
@@ -443,7 +457,7 @@ impl Workspace {
                 self.dev.settings = settings;
                 self.start_language(cx);
             }
-            Err(e) => self.message(format!("Could not save tool trust: {e}"), true, cx),
+            Err(e) => self.fail(failures::SAVE_TOOL_TRUST, e, cx),
         }
     }
     /// The running kinds whose prepare step (svelte-kit sync, nuxt prepare) watches a folder
@@ -506,6 +520,8 @@ impl Workspace {
                 manager: manager.clone(),
                 file: project.root.join(&tab.document.path),
                 instance: tab.instance.clone(),
+                asked: self.dev.definition_asked.clone(),
+                workspace: weak.clone(),
             });
             let hover = Rc::new(super::hover::HoverSource {
                 manager,
@@ -552,7 +568,7 @@ impl Workspace {
         self.dev.diagnostic_stamp = None;
         self.dev.navigation_stamp = None;
         self.dev.problems.clear();
-        self.dev.problem_counts = ProblemCounts::default();
+        self.dev.problem_severities.clear();
         self.dev.navigation.clear();
         for (_, manager) in self.dev.managers() {
             manager.invalidate();
@@ -765,7 +781,7 @@ impl Workspace {
         if method == "textDocument/diagnostic" {
             self.dev.diagnostic_busy = true;
         } else {
-            self.message("Requesting language result…", false, cx);
+            self.progress("Requesting language result…", cx);
         }
         let operation = cx.background_spawn({
             let method = method.clone();
@@ -785,8 +801,9 @@ impl Workspace {
             let applied=(||->Result<()>{match method.as_str(){
                 "textDocument/diagnostic"=>{
                     let items=tandem_lsp::diagnostic_items(reply.value)?;
-                    view.dev.problems=items.iter().take(200).map(|d|Navigation{path:relative.clone(),line:d.range.start.line as usize+1,label:format!("{}:{}  {}",relative,d.range.start.line+1,d.message)}).collect();
-                    view.dev.problem_counts=problem_counts(items.iter().map(|d|d.severity));
+                    view.dev.problems=items.iter().take(200).map(|d|Navigation{path:relative.clone(),line:d.range.start.line as usize+1,label:format!("{}:{}  {}",relative,d.range.start.line+1,d.message),severity:d.severity}).collect();
+                    view.dev.problem_severities=items.iter().map(|d|d.severity).collect();
+                    view.dev.checked=Some((relative.clone(),problem_counts(items.iter().map(|d|d.severity))));
                     view.dev.diagnostic_stamp=Some(reply.stamp);
                     if let Some(tab)=view.tabs.iter().find(|t|t.document.path==relative){tab.editor.update(cx,|editor,cx|{if let Some(set)=editor.diagnostics_mut(){set.clear();set.extend(items.into_iter().map(gpui_kit::component::highlighter::Diagnostic::from));}cx.notify();});}
                 },
@@ -801,7 +818,7 @@ impl Workspace {
                 _=>{
                     view.dev.navigation=navigation_results(&reply.value,&relative,&view.project.as_ref().unwrap().root);
                     view.dev.navigation_stamp=Some(reply.stamp);view.bottom=Some(BottomTab::Problems);
-                    view.message(format!("{} language navigation result(s)",view.dev.navigation.len()),false,cx);
+                    view.progress(count(view.dev.navigation.len(),"navigation result","navigation results"),cx);
                 }
             }Ok(())})();if let Err(e)=applied{view.message(e.to_string(),true,cx);}cx.notify();
         });}).detach();
@@ -885,6 +902,7 @@ fn navigation_results(value: &Value, relative: &str, root: &std::path::Path) -> 
                 label: format!("{path}:{line}  {name}"),
                 path,
                 line,
+                severity: None,
             });
         }
         if let Some(children) = value.get("children") {

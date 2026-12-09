@@ -1,14 +1,15 @@
-//! Tandem's own tooltip over the editor: one card, anchored to the text under the pointer.
-//! For a symbol it shows the highlighted signature above the documentation; for a
-//! diagnostic it shows the message in a block of the severity's colours. When the pointer
-//! is on both, the card shows both.
+//! Tandem's own tooltip over the editor: one card, anchored to the text under the pointer,
+//! or to the symbol at the caret when Show Hover opened it. For a symbol it shows the
+//! highlighted signature above the documentation; for a diagnostic it shows the message in
+//! a block of the severity's colours. When the pointer is on both, the card shows both.
 
 use super::content::{HoverContent, ProblemContent, Tone};
 use super::hit;
 use crate::appearance::{
-    RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, ui_fonts,
+    RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, popup_surface,
+    ui_fonts,
 };
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::vertical_scroll;
 use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::EditorState;
@@ -46,6 +47,10 @@ struct Shown {
     /// Whether a diagnostic opened the card. Such a card is placed where there is more
     /// room, with the diagnostic next to the text; a card a symbol opened goes above it.
     by_problem: bool,
+    /// Whether Show Hover opened the card at the caret. It then stays wherever the pointer
+    /// goes, until a key, or a press or a scroll outside it, closes it; a hover or a
+    /// diagnostic under the pointer replaces it.
+    by_keyboard: bool,
     hover: Option<Part<HoverContent>>,
     problem: Option<Part<ProblemContent>>,
     /// Where the card was last painted.
@@ -80,9 +85,10 @@ impl Shown {
         let bounds_of = |range: &Range<usize>| state.range_to_bounds(range);
         let anchor = hit::anchor_bounds(&self.anchor, &self.anchor_hit, bounds_of)?;
         let card = self.card.get();
+        let by_keyboard = self.by_keyboard;
         let kept = |range: &Range<usize>, hit: &Range<usize>| {
             hit::anchor_bounds(range, hit, bounds_of)
-                .filter(|text| hit::keeps_open(pointer, *text, card, px(GAP)))
+                .filter(|text| by_keyboard || hit::keeps_open(pointer, *text, card, px(GAP)))
         };
         let hover = self
             .hover
@@ -120,7 +126,8 @@ impl HoverTip {
         }
     }
 
-    /// Shows a symbol's hover. It joins the card of a diagnostic that is open in the same
+    /// Shows a symbol's hover, `by_keyboard` when Show Hover asked for it at the caret. A
+    /// hover under the pointer joins the card of a diagnostic that is open in the same
     /// editor; otherwise it opens a card of its own.
     pub fn show(
         &mut self,
@@ -128,6 +135,7 @@ impl HoverTip {
         range: Range<usize>,
         hit: Range<usize>,
         content: HoverContent,
+        by_keyboard: bool,
         cx: &mut Context<Self>,
     ) {
         self.generation += 1;
@@ -139,7 +147,9 @@ impl HoverTip {
             generation,
         };
         match self.shown.as_mut().filter(|shown| {
-            shown.editor.entity_id() == editor.entity_id() && shown.problem.is_some()
+            !by_keyboard
+                && shown.editor.entity_id() == editor.entity_id()
+                && shown.problem.is_some()
         }) {
             Some(shown) => shown.hover = Some(part),
             None => {
@@ -148,6 +158,7 @@ impl HoverTip {
                     anchor: range,
                     anchor_hit: hit,
                     by_problem: false,
+                    by_keyboard,
                     hover: Some(part),
                     problem: None,
                     card: Rc::default(),
@@ -158,7 +169,8 @@ impl HoverTip {
     }
 
     /// Shows a diagnostic for the piece of its text the pointer is on. It joins the card
-    /// that is open in the same editor; otherwise it opens a card of its own.
+    /// that is open in the same editor, unless Show Hover opened that card at the caret;
+    /// otherwise it opens a card of its own.
     pub fn show_problem(
         &mut self,
         editor: WeakEntity<EditorState>,
@@ -166,7 +178,9 @@ impl HoverTip {
         content: ProblemContent,
         cx: &mut Context<Self>,
     ) {
-        let same_editor = |shown: &&mut Shown| shown.editor.entity_id() == editor.entity_id();
+        let same_editor = |shown: &&mut Shown| {
+            shown.editor.entity_id() == editor.entity_id() && !shown.by_keyboard
+        };
         let shown = self.shown.as_mut().filter(same_editor);
         // The toolkit reports the diagnostic on every pointer move; nothing changes then.
         if shown.as_ref().is_some_and(|shown| {
@@ -193,6 +207,7 @@ impl HoverTip {
                     anchor: piece.clone(),
                     anchor_hit: piece,
                     by_problem: true,
+                    by_keyboard: false,
                     hover: None,
                     problem: Some(part),
                     card: Rc::default(),
@@ -364,14 +379,14 @@ impl Render for HoverTip {
         let scroll = hover
             .filter(|_| signature.is_some() || documentation.is_some())
             .map(|part| {
-                div()
-                    .id(("hover-tip-scroll", part.generation))
+                // The editor keeps the focus under the card, so the area is no Tab stop.
+                vertical_scroll(("hover-tip-scroll", part.generation))
+                    .keyboard(false)
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
                     .gap_2()
                     .max_h(max_height)
-                    .vertical_only()
                     .children(signature)
                     .children(documentation)
                     .into_any_element()
@@ -384,18 +399,10 @@ impl Render for HoverTip {
         };
         let tip = cx.entity().downgrade();
         let last_card = shown.card.clone();
-        let card = div()
-            .relative()
-            .occlude()
-            .max_w(max_width)
-            .rounded(px(RADIUS_CARD))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .shadow_lg()
+        let by_keyboard = shown.by_keyboard;
+        let card = popup_surface(div().relative().occlude().max_w(max_width), RADIUS_CARD, cx)
             .face(&interface)
             .line_height(px(card_line_height(interface.size)))
-            .text_color(p.foreground)
             .child(
                 div()
                     .flex()
@@ -409,7 +416,7 @@ impl Render for HoverTip {
                     |_, _, _| {},
                     move |card, _, window, _| {
                         last_card.set(Some(card));
-                        watch(card, place, tip, window);
+                        watch(card, place, by_keyboard, tip, window);
                     },
                 )
                 .absolute()
@@ -436,11 +443,37 @@ impl Render for HoverTip {
 
 /// Closes the card, or the part the pointer has left, when the pointer moves off the text
 /// and the card; closes it on a press or a scroll outside the card and when the pointer
-/// leaves the window. Registered while the card is painted, so it lasts exactly as long as
-/// the card is on screen, wherever in the window the pointer goes.
-fn watch(card: Bounds<Pixels>, place: Place, tip: WeakEntity<HoverTip>, window: &mut Window) {
+/// leaves the window. A card opened `by_keyboard` does not follow the pointer, so only a
+/// press or a scroll outside it closes it. Registered while the card is painted, so it
+/// lasts exactly as long as the card is on screen, wherever in the window the pointer goes.
+fn watch(
+    card: Bounds<Pixels>,
+    place: Place,
+    by_keyboard: bool,
+    tip: WeakEntity<HoverTip>,
+    window: &mut Window,
+) {
     fn close(tip: &WeakEntity<HoverTip>, cx: &mut App) {
         tip.update(cx, |tip, cx| tip.hide(cx)).ok();
+    }
+    window.on_mouse_event({
+        let tip = tip.clone();
+        move |event: &MouseDownEvent, phase, _, cx| {
+            if phase.bubble() && !card.contains(&event.position) {
+                close(&tip, cx);
+            }
+        }
+    });
+    window.on_mouse_event({
+        let tip = tip.clone();
+        move |event: &ScrollEvent, phase, _, cx| {
+            if phase.bubble() && !card.contains(&event.position) {
+                close(&tip, cx);
+            }
+        }
+    });
+    if by_keyboard {
+        return;
     }
     window.on_mouse_event({
         let tip = tip.clone();
@@ -455,22 +488,6 @@ fn watch(card: Bounds<Pixels>, place: Place, tip: WeakEntity<HoverTip>, window: 
             let (hover, problem) = (left(place.hover), left(place.problem));
             if hover || problem {
                 tip.update(cx, |tip, cx| tip.leave(hover, problem, cx)).ok();
-            }
-        }
-    });
-    window.on_mouse_event({
-        let tip = tip.clone();
-        move |event: &MouseDownEvent, phase, _, cx| {
-            if phase.bubble() && !card.contains(&event.position) {
-                close(&tip, cx);
-            }
-        }
-    });
-    window.on_mouse_event({
-        let tip = tip.clone();
-        move |event: &ScrollEvent, phase, _, cx| {
-            if phase.bubble() && !card.contains(&event.position) {
-                close(&tip, cx);
             }
         }
     });

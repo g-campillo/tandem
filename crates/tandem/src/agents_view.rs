@@ -5,12 +5,13 @@ use super::agents_terminal::TerminalResize;
 use super::terminal_pane::{Panel, pane_width, panel_order};
 use super::{Shell, SidebarSideGlobal, TerminalWidthGlobal, view_switch};
 use crate::appearance::{
-    PANEL_INSET, compact_button, glass_panel, interface_text, navigation_button, palette,
+    PANEL_INSET, TextRole, compact_button, glass_panel, interface_text, navigation_button, palette,
     panel_metadata, path_button, row_height, ui_fonts,
 };
 use crate::conversations::{ConversationActivity, ConversationEvent, Conversations, conversations};
+use crate::failures;
 use crate::routing;
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::vertical_scroll;
 use crate::workspace::commands::shortcut;
 use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::tooltip;
@@ -30,26 +31,67 @@ use tandem_core::windows::{ViewKind, WindowKind};
 /// A project lists at most this many of its conversations until its list is expanded.
 const COLLAPSED_CONVERSATIONS: usize = 8;
 
-/// The width of the Agents view's sidebar.
-pub(super) const SIDEBAR_WIDTH: f32 = 260.;
+/// The width of the Agents view's sidebar in rems, so it grows with the interface size:
+/// 260 pixels at the default 16 pixel rem.
+const SIDEBAR_REMS: f32 = 16.25;
 
-/// How far a conversation's row is indented under its project.
-const CONVERSATION_INDENT: f32 = 20.;
+/// How far a conversation's row is indented under its project, in rems: 20 pixels at the
+/// default 16 pixel rem.
+const INDENT_REMS: f32 = 1.25;
 
 /// The size of the dot beside a conversation that waits for the user.
 const DOT_SIZE: f32 = 6.;
 
-/// The hover group of a project's row, whose + shows only under the pointer.
-const PROJECT_ROW: &str = "sidebar-project";
+/// The size of the slot after a conversation's title that holds its spinner or its dot,
+/// so both sit in the same place and every title ends at the same point.
+const INDICATOR_SLOT: f32 = 14.;
 
 /// What the Agents view shows with no conversation selected.
 const NO_CONVERSATION: &str = "Open a folder to start a conversation with Claude.";
 
 /// The tooltip of the mark of a project that has a window of its own.
-const OWN_WINDOW: &str = "Open in its own window";
+const OWN_WINDOW: &str = "Opened in its own window";
 
 /// The tooltip of the button that opens a project in a window of its own.
-const OPEN_IN_NEW_WINDOW: &str = "Open in New Window";
+const OPEN_IN_NEW_WINDOW: &str = "Open in new window";
+
+/// The sidebar's width in pixels for a window whose rem is `rem` pixels.
+pub(super) fn sidebar_width(rem: f32) -> f32 {
+    SIDEBAR_REMS * rem
+}
+
+/// The accessible name of the + that starts a new conversation in project `name`.
+fn new_conversation_label(name: &str) -> String {
+    format!("New conversation in {name}")
+}
+
+/// The accessible name of the button that opens project `name` in a window of its own.
+fn open_in_window_label(name: &str) -> String {
+    format!("Open {name} in a new window")
+}
+
+/// Pure: the tooltip of Open folder…, which in a project's own window opens the folder in
+/// the main window.
+fn open_folder_tip(main: bool) -> &'static str {
+    if main {
+        "Open folder…"
+    } else {
+        "Open a folder in the main window…"
+    }
+}
+
+/// What Tandem says about a project whose folder is gone, with where it looked.
+pub(super) fn missing_folder_text(root: &str) -> String {
+    format!("Can’t find {root}. It may have been moved or deleted.")
+}
+
+/// What a conversation needs before it can start.
+pub(super) fn prerequisites() -> String {
+    format!(
+        "Needs Node.js {} or later and a Claude subscription sign-in.",
+        tandem_claude::MIN_NODE.0
+    )
+}
 
 /// Whether the project folder at `root` is gone. Its conversations still show.
 pub(super) fn folder_missing(root: &str) -> bool {
@@ -181,10 +223,7 @@ impl Shell {
         }
         match conversations(cx).read(cx).initial_task(Path::new(&root)) {
             Ok(task) => self.show_from_sidebar(root, task, window, cx),
-            Err(error) => self.notice(
-                format!("Could not open the project's conversation: {error:#}"),
-                cx,
-            ),
+            Err(error) => self.fail(failures::OPEN_CONVERSATIONS, error, cx),
         }
     }
 
@@ -254,6 +293,7 @@ impl Shell {
         let width = pane_width(
             cx.global::<TerminalWidthGlobal>().0.0,
             f32::from(window.viewport_size().width),
+            sidebar_width(f32::from(window.rem_size())),
         );
         let mut terminal = self.terminal_panel(width, cx);
         let order = panel_order(cx.global::<SidebarSideGlobal>().0, terminal.is_some());
@@ -289,9 +329,10 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The middle of the Agents view with no conversation selected: what to do, the
-    /// **Open Folder…** button and the recent projects.
+    /// The middle of the Agents view with no conversation selected: what to do and what a
+    /// conversation needs, the **Open folder…** button and the recent projects.
     fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx.theme().mode);
         let recent = self
             .recent
             .iter()
@@ -309,21 +350,36 @@ impl Shell {
                 }))
             })
             .collect::<Vec<_>>();
-        div()
-            .id("agents-empty")
+        // The scroll area stacks its rows from the top, so the content sits in a box at least
+        // as tall as the area, which centres it while it fits.
+        let content = div()
             .v_flex()
-            .size_full()
+            .w_full()
+            .min_h(relative(1.0))
+            .flex_shrink_0()
             .items_center()
             .justify_center()
             .gap_3()
-            .p_4()
-            .vertical_only()
-            .child(interface_text(1., cx).child(NO_CONVERSATION))
             .child(
-                compact_button(Button::new("agents-open-folder"), "Open Folder…", cx)
+                div()
+                    .v_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(interface_text(TextRole::Emphasis, cx).child(NO_CONVERSATION))
+                    .child(
+                        interface_text(TextRole::Small, cx)
+                            .text_color(p.secondary_foreground)
+                            .child(prerequisites()),
+                    ),
+            )
+            .child(
+                compact_button(Button::new("agents-open-folder"), "Open folder…", cx)
                     .icon(Lucide::FolderOpen)
                     .primary()
-                    .tooltip(tooltip("Open Folder…", shortcut("Open Folder…")))
+                    .tooltip(tooltip(
+                        open_folder_tip(self.kind == WindowKind::Main),
+                        shortcut("Open Folder…"),
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             )
             .when(!recent.is_empty(), |d| {
@@ -337,14 +393,21 @@ impl Shell {
                         .child(panel_metadata("Recent projects", cx))
                         .children(recent),
                 )
-            })
+            });
+        vertical_scroll("agents-empty")
+            .aria_label("Getting started")
+            .v_flex()
+            .size_full()
+            .p_4()
+            .child(content)
             .into_any_element()
     }
 
-    /// The sidebar: "Projects" and **Open Folder…**, then each project with its
+    /// The sidebar: "Projects" and **Open folder…**, then each project with its
     /// conversations under it, newest first.
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let size = ui_fonts(cx).interface.size;
+        let open_tip = open_folder_tip(self.kind == WindowKind::Main);
         let header = div()
             .h_flex()
             .items_center()
@@ -354,7 +417,7 @@ impl Shell {
             .pl_3()
             .pr_1()
             .child(
-                interface_text(0., cx)
+                interface_text(TextRole::Body, cx)
                     .flex_1()
                     .min_w_0()
                     .font_semibold()
@@ -365,8 +428,8 @@ impl Shell {
                     .icon(Lucide::FolderPlus)
                     .ghost()
                     .xsmall()
-                    .accessibility_label("Open Folder…")
-                    .tooltip(tooltip("Open Folder…", shortcut("Open Folder…")))
+                    .accessibility_label(open_tip)
+                    .tooltip(tooltip(open_tip, shortcut("Open Folder…")))
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             );
         // Only the main window marks the projects that have a window of their own.
@@ -381,17 +444,16 @@ impl Shell {
             rows.extend(self.conversation_rows(index, project, cx));
         }
         glass_panel(cx)
-            .w(px(SIDEBAR_WIDTH))
+            .w(rems(SIDEBAR_REMS))
             .flex_shrink_0()
             .child(header)
             .child(
-                div()
-                    .id("agents-sidebar-list")
+                vertical_scroll("agents-sidebar-list")
+                    .aria_label("Projects and conversations")
                     .v_flex()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .vertical_only()
                     .px_1()
                     .pb_1()
                     .gap(px(2.))
@@ -401,9 +463,9 @@ impl Shell {
     }
 
     /// A project's row: its folder icon and name, which show its conversation, and a + that
-    /// starts a new one while the pointer is on the row. A missing folder says so. In the
-    /// main window the row also opens the project in a new window, and a project with a
-    /// window of its own (`own_window`) is marked.
+    /// starts a new one. A missing folder says so. In the main window the row also opens the
+    /// project in a new window, and a project with a window of its own (`own_window`) is
+    /// marked. The row's buttons always show, in a muted colour until the pointer is on them.
     fn project_row(
         &self,
         index: usize,
@@ -411,9 +473,15 @@ impl Shell {
         own_window: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let p = palette(cx.theme().mode);
         let face = ui_fonts(cx).interface.clone();
         let size = face.size;
         let missing = folder_missing(&project.root);
+        let path_tooltip = if missing {
+            missing_folder_text(&project.root)
+        } else {
+            project.root.clone()
+        };
         let (icon, label) = if missing {
             (
                 Lucide::FolderX,
@@ -447,7 +515,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .accessibility_label(label)
-            .tooltip(project.root.clone())
+            .tooltip(path_tooltip)
             .child(
                 div()
                     .h_flex()
@@ -480,7 +548,8 @@ impl Shell {
             .icon(Lucide::Plus)
             .ghost()
             .xsmall()
-            .accessibility_label("New conversation")
+            .text_color(p.secondary_foreground)
+            .accessibility_label(new_conversation_label(&project.name))
             .tooltip("New conversation")
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.new_conversation(root.clone(), window, cx)
@@ -491,7 +560,8 @@ impl Shell {
                 .icon(Lucide::SquareArrowOutUpRight)
                 .ghost()
                 .xsmall()
-                .accessibility_label(OPEN_IN_NEW_WINDOW)
+                .text_color(p.secondary_foreground)
+                .accessibility_label(open_in_window_label(&project.name))
                 .tooltip(OPEN_IN_NEW_WINDOW)
                 .on_click(move |_, _, cx| routing::open_project_window(root.clone(), None, cx))
         });
@@ -499,7 +569,6 @@ impl Shell {
         // button also reaches what is under it.
         div()
             .id(("sidebar-project-row", index))
-            .group(PROJECT_ROW)
             .h_flex()
             .items_center()
             .gap_1()
@@ -511,8 +580,6 @@ impl Shell {
                     .h_flex()
                     .items_center()
                     .pr_1()
-                    .invisible()
-                    .group_hover(PROJECT_ROW, |style| style.visible())
                     .children(open_in_new_window)
                     .child(add),
             )
@@ -544,6 +611,7 @@ impl Shell {
             .into_iter()
             .map(|task| {
                 let activity = registry.read(cx).activity(&task.id);
+                let label = row_label(&task.title, activity);
                 let (root, id) = (project.root.clone(), task.id.clone());
                 let button = navigation_button(
                     Button::new(SharedString::from(format!("sidebar-task:{}", task.id))),
@@ -554,30 +622,40 @@ impl Shell {
                 .h(px(height))
                 .w_full()
                 .min_w_0()
-                .accessibility_label(row_label(&task.title, activity))
+                .accessibility_label(label.clone())
+                // The tooltip shows the whole title, which the row may truncate.
+                .tooltip(label)
                 .child(div().min_w_0().truncate().child(task.title.clone()))
                 .child(div().flex_1())
-                .children(dot(activity).map(|dot| {
-                    match dot {
-                        Dot::Running => div().flex_none().ml_2().child(
-                            Spinner::new()
-                                .icon(Icon::new(Lucide::LoaderCircle))
-                                .color(p.accent)
-                                .xsmall(),
-                        ),
-                        Dot::Waiting => div()
-                            .flex_none()
-                            .ml_2()
-                            .size(px(DOT_SIZE))
-                            .rounded_full()
-                            .bg(p.warning),
-                    }
-                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .ml_2()
+                        .size(px(INDICATOR_SLOT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(dot(activity).map(|dot| {
+                            match dot {
+                                Dot::Running => Spinner::new()
+                                    .icon(Icon::new(Lucide::LoaderCircle))
+                                    .color(p.accent)
+                                    .xsmall()
+                                    .ease(linear)
+                                    .into_any_element(),
+                                Dot::Waiting => div()
+                                    .size(px(DOT_SIZE))
+                                    .rounded_full()
+                                    .bg(p.warning)
+                                    .into_any_element(),
+                            }
+                        })),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_from_sidebar(root.clone(), id.clone(), window, cx)
                 }));
                 div()
-                    .pl(px(CONVERSATION_INDENT))
+                    .pl(rems(INDENT_REMS))
                     .min_w_0()
                     .child(button)
                     .into_any_element()
@@ -594,7 +672,7 @@ impl Shell {
             let root = project.root.clone();
             rows.push(
                 div()
-                    .pl(px(CONVERSATION_INDENT))
+                    .pl(rems(INDENT_REMS))
                     .min_w_0()
                     .child(
                         Button::new(("sidebar-show-all", index))
@@ -626,7 +704,7 @@ impl Shell {
     }
 
     /// The Code view of a project whose folder is gone: the view switch in a plain title
-    /// bar, and the missing path in the middle.
+    /// bar, and in the middle where Tandem looked, over **Open folder…**.
     pub(super) fn missing_folder_view(&self, root: &str, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         div()
@@ -653,10 +731,33 @@ impl Shell {
                     .justify_center()
                     .p_4()
                     .child(
-                        interface_text(1., cx)
+                        div()
+                            .v_flex()
+                            .gap_3()
+                            .items_center()
                             .min_w_0()
-                            .text_color(p.secondary_foreground)
-                            .child(format!("Folder not found: {root}")),
+                            .child(
+                                interface_text(TextRole::Emphasis, cx)
+                                    .min_w_0()
+                                    .max_w(rems(30.))
+                                    .text_center()
+                                    .text_color(p.secondary_foreground)
+                                    .child(missing_folder_text(root)),
+                            )
+                            .child(
+                                compact_button(
+                                    Button::new("missing-open-folder"),
+                                    "Open folder…",
+                                    cx,
+                                )
+                                .icon(Lucide::FolderOpen)
+                                .primary()
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.choose_folder(window, cx)
+                                    }),
+                                ),
+                            ),
                     ),
             )
             .into_any_element()
@@ -666,7 +767,10 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings GPUI's `test` attribute in place of the standard one.
-    use super::{Dot, dot, next_project, row_label, visible_conversations};
+    use super::{
+        Dot, dot, missing_folder_text, new_conversation_label, next_project, open_folder_tip,
+        open_in_window_label, prerequisites, row_label, sidebar_width, visible_conversations,
+    };
     use crate::conversations::ConversationActivity;
     use std::collections::HashSet;
     use tandem_core::chat::{Phase, TaskSummary};
@@ -756,6 +860,47 @@ mod tests {
             row_label("Fix the build", BOTH),
             "Fix the build, waiting for you"
         );
+    }
+
+    #[test]
+    fn a_missing_folder_says_where_tandem_looked() {
+        assert_eq!(
+            missing_folder_text("/Users/a/gone"),
+            "Can’t find /Users/a/gone. It may have been moved or deleted."
+        );
+    }
+
+    #[test]
+    fn the_project_actions_name_their_project() {
+        assert_eq!(
+            new_conversation_label("tandem"),
+            "New conversation in tandem"
+        );
+        assert_eq!(
+            open_in_window_label("tandem"),
+            "Open tandem in a new window"
+        );
+    }
+
+    #[test]
+    fn open_folder_tip_says_where_the_folder_opens() {
+        assert_eq!(open_folder_tip(true), "Open folder…");
+        assert_eq!(open_folder_tip(false), "Open a folder in the main window…");
+    }
+
+    #[test]
+    fn the_empty_state_names_the_node_version_a_conversation_needs() {
+        assert!(
+            prerequisites().contains("Node.js 20"),
+            "{}",
+            prerequisites()
+        );
+    }
+
+    #[test]
+    fn the_sidebar_grows_with_the_interface_size() {
+        assert_eq!(sidebar_width(16.), 260.);
+        assert_eq!(sidebar_width(20.), 325.);
     }
 
     #[test]

@@ -5,12 +5,15 @@
 //! with the card open, until the server says the cursor is in no call.
 use super::*;
 use crate::appearance::{
-    RADIUS_CARD, RADIUS_CONTROL, card_line_height, palette, popup_code_size, ui_fonts,
+    RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, TextRole, card_line_height, interface_text, palette,
+    popup_code_size, popup_surface, ui_fonts,
 };
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::vertical_scroll;
+use crate::workspace::chrome_logic::tooltip;
 use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use lsp_types::SignatureHelp;
 use std::time::Duration;
@@ -64,6 +67,11 @@ impl SignatureState {
     pub(super) fn shown(&self) -> bool {
         !self.help.signatures.is_empty()
     }
+
+    /// Whether the card shows more than one signature, so ⌥↑ and ⌥↓ move between them.
+    pub(super) fn overloaded(&self) -> bool {
+        signature::signature_view(&self.help, self.chosen).is_some_and(|view| view.count > 1)
+    }
 }
 
 /// A request for parameter hints on its way, with the text and the cursor it is about.
@@ -102,7 +110,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let Some(manager) = target
@@ -119,7 +127,7 @@ impl Workspace {
         };
         if !offers_signatures(manager) {
             self.message(
-                "This file's language server does not offer parameter hints.",
+                "This file’s language server does not offer parameter hints.",
                 false,
                 cx,
             );
@@ -214,8 +222,10 @@ impl Workspace {
         }
     }
 
-    /// Handles Escape for the hints of the `focused` editor: closes them, and takes the key
-    /// when the card was on screen. A request still awaited is cancelled as well.
+    /// Handles a key for the hints of the `focused` editor. Escape closes them, and takes
+    /// the key when the card was on screen; a request still awaited is cancelled as well.
+    /// ⌥↑ and ⌥↓ show the previous and the next signature when the card shows more than
+    /// one, and take the key.
     pub(super) fn signature_key(
         &mut self,
         key: IdeKey,
@@ -226,13 +236,23 @@ impl Workspace {
             .ide
             .signature
             .as_ref()
-            .filter(|hints| key == IdeKey::Escape && Some(hints.editor_id) == focused)
+            .filter(|hints| Some(hints.editor_id) == focused)
         else {
             return false;
         };
-        let shown = hints.shown();
-        self.close_signature(cx);
-        shown
+        match key {
+            IdeKey::Escape => {
+                let shown = hints.shown();
+                self.close_signature(cx);
+                shown
+            }
+            IdeKey::AltUp | IdeKey::AltDown if hints.overloaded() => {
+                let delta = if key == IdeKey::AltUp { -1 } else { 1 };
+                self.choose_signature(delta, cx);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Closes the hints when their editor is no longer the active tab's on screen.
@@ -473,8 +493,8 @@ fn cycle(index: usize, count: usize, delta: isize) -> usize {
 
 /// The card of `hints` above the cursor of `editor`, or `None` while the cursor is not
 /// laid out: the signature in the editor's font (`face`) with the active parameter in the
-/// accent colour, arrows and a counter when there are several signatures, and the
-/// parameter's and the signature's documentation below as Markdown in the interface's
+/// accent colour, arrows, a counter and their keys when there are several signatures, and
+/// the parameter's and the signature's documentation below as Markdown in the interface's
 /// font, styled like the hover card.
 pub(super) fn signature_card(
     hints: &SignatureState,
@@ -496,17 +516,24 @@ pub(super) fn signature_card(
     };
     let label = StyledText::new(view.label.clone())
         .with_highlights(view.active.clone().map(|range| (range, active)));
-    let arrow = |id: &'static str, icon: IconName, delta: isize| {
+    let arrow = |id: &'static str, icon: IconName, delta: isize, label: &str, keys: &str| {
+        let hint = SharedString::from(tooltip(label, keys));
+        let face = interface.clone();
         div()
             .id(id)
             .flex()
             .items_center()
             .justify_center()
             .size(px(18.))
-            .rounded(px(4.))
+            .rounded(px(RADIUS_SMALL))
             .text_color(p.secondary_foreground)
             .hover(|arrow| arrow.bg(p.hover()).text_color(p.foreground))
             .child(Icon::new(icon).with_size(px(14.)))
+            .tooltip(move |window, cx| {
+                Tooltip::new(hint.clone())
+                    .face_family(&face)
+                    .build(window, cx)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, _, window, cx| {
@@ -525,9 +552,22 @@ pub(super) fn signature_card(
             .gap(px(2.))
             .face_sized(face, code_size)
             .text_color(p.secondary_foreground)
-            .child(arrow("signature-previous", IconName::ChevronUp, -1))
+            .child(arrow(
+                "signature-previous",
+                IconName::ChevronUp,
+                -1,
+                "Previous signature",
+                "⌥↑",
+            ))
             .child(format!("{} / {}", view.index + 1, view.count))
-            .child(arrow("signature-next", IconName::ChevronDown, 1))
+            .child(arrow(
+                "signature-next",
+                IconName::ChevronDown,
+                1,
+                "Next signature",
+                "⌥↓",
+            ))
+            .child(interface_text(TextRole::Caption, cx).ml_1().child("⌥↑ ⌥↓"))
     });
     let signature_row = div()
         .flex()
@@ -574,40 +614,38 @@ pub(super) fn signature_card(
     })
     .collect();
     let documentation = (!parts.is_empty()).then(|| {
-        div()
-            .id(("signature-documentation", serial))
+        // The editor's keys drive the card, so the area is no Tab stop.
+        vertical_scroll(("signature-documentation", serial))
+            .keyboard(false)
             .flex()
             .flex_col()
             .flex_shrink_0()
             .gap_2()
             .px(px(2.))
             .max_h(px(DOCUMENTATION_MAX_HEIGHT))
-            .vertical_only()
             .children(parts)
     });
-    let card = div()
-        .id(("signature-card", serial))
-        .occlude()
-        .max_w(px(CARD_MAX_WIDTH))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p(px(10.))
-        .rounded(px(RADIUS_CARD))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.surface)
-        .shadow_lg()
-        .face(&interface)
-        .line_height(px(card_line_height(interface.size)))
-        .text_color(p.foreground)
-        .child(signature_row)
-        .children(documentation)
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            // A press on the card leaves the focus, and so the card, in the editor.
-            window.prevent_default();
-            cx.stop_propagation();
-        });
+    let card = popup_surface(
+        div()
+            .id(("signature-card", serial))
+            .occlude()
+            .max_w(px(CARD_MAX_WIDTH))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(10.)),
+        RADIUS_CARD,
+        cx,
+    )
+    .face(&interface)
+    .line_height(px(card_line_height(interface.size)))
+    .child(signature_row)
+    .children(documentation)
+    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+        // A press on the card leaves the focus, and so the card, in the editor.
+        window.prevent_default();
+        cx.stop_propagation();
+    });
     Some(
         deferred(
             anchored()
@@ -626,7 +664,8 @@ pub(super) fn signature_card(
 mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
-    use super::{cycle, is_trigger, shown_help, typed_char};
+    use super::{SignatureState, cycle, is_trigger, shown_help, typed_char};
+    use gpui_kit::EntityId;
     use lsp_types::SignatureHelp;
     use serde_json::json;
 
@@ -670,6 +709,20 @@ mod tests {
         assert_eq!(cycle(1, 3, -1), 0);
         assert_eq!(cycle(0, 1, 1), 0);
         assert_eq!(cycle(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn parameter_hints_are_overloaded_only_with_several_signatures() {
+        let mut hints = SignatureState::waiting(EntityId::from(1));
+        assert!(!hints.overloaded(), "waiting for the first reply");
+        hints.help =
+            serde_json::from_value(json!({"signatures": [{"label": "open(path)"}]})).unwrap();
+        assert!(!hints.overloaded());
+        hints.help = serde_json::from_value(json!({
+            "signatures": [{"label": "open(path)"}, {"label": "open(path, mode)"}],
+        }))
+        .unwrap();
+        assert!(hints.overloaded());
     }
 
     #[test]

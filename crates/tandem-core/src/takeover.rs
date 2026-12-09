@@ -224,7 +224,7 @@ impl Snapshot {
         };
         ensure!(
             current.as_deref() == expected_after_hash,
-            "{path} changed after Claude's edit, so it was not restored."
+            "{path} changed after Claude’s edit, so it wasn’t restored."
         );
         let target = project.root.join(path);
         match self.manifest.entries.get(path) {
@@ -303,12 +303,12 @@ impl Snapshot {
 
     fn restore(&self, project: &Project, path: &str, entry: &Entry) -> Result<()> {
         let bytes = fs::read(self.dir.join(BLOBS).join(&entry.hash)).with_context(|| {
-            format!("The saved copy of {path} is missing, so it was not restored.")
+            format!("The saved copy of {path} is missing, so it wasn’t restored.")
         })?;
         // Blobs are not synced one by one, so a crash can leave one incomplete.
         ensure!(
             content_hash(&bytes) == entry.hash,
-            "The saved copy of {path} is damaged, so it was not restored."
+            "The saved copy of {path} is damaged, so it wasn’t restored."
         );
         let target = project.root.join(path);
         let parent = target.parent().context("File has no parent folder")?;

@@ -2,6 +2,7 @@
 //! what the editor does for the project's conversations.
 use super::chat_logic::{Reveal, SavePlan, TabFacts, reveal_plan, takeover_save_plan};
 use super::chat_timeline::{COPY_CONFIRMATION, CopyConfirmation, CopyKey};
+use super::chrome_logic::count;
 use super::conversation::ConversationView;
 use super::*;
 use crate::conversations::{ConversationEvent, conversations};
@@ -316,7 +317,7 @@ impl Workspace {
 
     /// Carries out the takeover save plan for the open tabs: closes the new empty ones and
     /// starts saving the other unsaved ones. Returns the paths being saved, or `None` (with
-    /// the reason in the status bar) when Claude cannot start.
+    /// a notice that says why) when Claude cannot start.
     fn save_for_takeover(
         &mut self,
         window: &mut Window,
@@ -344,13 +345,7 @@ impl Workspace {
             }
             SavePlan::Save { save, close } => {
                 if let Err(error) = self.close_empty_new_tabs(&close, window, cx) {
-                    self.message(
-                        format!(
-                            "Could not forget the drafts of the empty new files, so Claude did not start: {error:#}"
-                        ),
-                        true,
-                        cx,
-                    );
+                    self.fail(failures::CLOSE_EMPTY_FILES, error, cx);
                     return None;
                 }
                 for path in &save {
@@ -360,13 +355,12 @@ impl Workspace {
                     }
                 }
                 if !save.is_empty() {
-                    self.message(
+                    self.progress(
                         format!(
-                            "Saving {} file(s) before Claude takes over: {}",
-                            save.len(),
+                            "Saving {} before Claude takes over: {}",
+                            count(save.len(), "file", "files"),
                             save.join(", ")
                         ),
-                        false,
                         cx,
                     );
                 }
@@ -406,7 +400,6 @@ impl Workspace {
                 (!self.tabs.is_empty()).then(|| old_active.min(self.tabs.len().saturating_sub(1)))
             });
         self.invalidate_language(cx);
-        self.close_pending = false;
         self.diff = None;
         if self.active.is_some() {
             self.go_to_line(None, window, cx);
@@ -462,11 +455,7 @@ impl Workspace {
                 // Give the unsent message back.
                 self.restore_chat_draft(message, window, cx);
             }
-            self.message(
-                "Could not save every file, so Claude did not start. Your drafts are kept.",
-                true,
-                cx,
-            );
+            self.message(failures::SAVE_BEFORE_CLAUDE, true, cx);
             return;
         }
         match pending {
@@ -500,7 +489,7 @@ impl Workspace {
     }
 
     /// Finishes "Open file" once the step's file is the active tab: moves the cursor or
-    /// selects the lines of the change, and says in the status bar what to do there.
+    /// selects the lines of the change, and says in a notice what to do there.
     pub(super) fn apply_step_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((target, asked)) = &self.chat.reveal else {
             return;
@@ -542,7 +531,7 @@ impl Workspace {
         }
     }
 
-    /// "Open Terminal" on the step card: shows the bottom panel on the Terminal tab,
+    /// "Open terminal" on the step card: shows the bottom panel on the Terminal tab,
     /// starting the terminal when none runs, and puts the keyboard focus in it.
     pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.bottom == Some(BottomTab::Terminal) {

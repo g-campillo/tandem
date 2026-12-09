@@ -4,13 +4,15 @@ use super::chat_layout::{
     FooterFit, FooterParts, GROUPS_GAP, PickerText, PickerWidths, footer_fit, picker_texts,
     wheel_offset,
 };
-use super::chat_logic::{ChatTab, check_title, finding_label, task_menu_label, task_menu_name};
+use super::chat_logic::{
+    ChatTab, check_title, finding_label, listed_parts, task_menu_label, task_menu_name,
+};
 use super::chat_timeline::{
     BLOCK_PAD_X, BLOCK_PAD_Y, CopyKey, DotState, Gutter, Merged, Row, block_max_height, dot_state,
     fence_label, in_running_turn, timeline,
 };
 use super::chat_tools::{SPARK, claude_header, marked_row, spark, timeline_row};
-use super::chrome_logic::tooltip;
+use super::chrome_logic::{count, tooltip};
 use super::commands::shortcut;
 use super::composer_attach::attachment_chip;
 use super::conversation::{ConversationRequest, ConversationView};
@@ -19,11 +21,12 @@ use super::panels::code_note;
 use super::tool_icons::tool_icon;
 use super::*;
 use crate::appearance::{
-    Palette, RADIUS_CARD, RADIUS_CONTROL, compact_button, interface_text, navigation_button,
-    palette, panel_error, path_button, row_height, solid_section, truncating_button, ui_fonts,
+    Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, TextRole, compact_button, interface_text,
+    navigation_button, palette, panel_error, panel_metadata, panel_warning, path_button, role_size,
+    row_height, solid_section, truncating_button, ui_fonts,
 };
 use crate::conversations::conversations;
-use crate::scrolling::{VerticalOnly as _, overflow, overflow_bars, overflow_watch};
+use crate::scrolling::{overflow, overflow_bars, overflow_watch, vertical_scroll};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::Size as ControlSize;
@@ -41,7 +44,7 @@ use std::rc::Rc;
 use tandem_claude::queue::SendAction;
 use tandem_claude::view::{
     self, BlockKind, BuildCard, ChangeRow, ChangesCard, ComposerButtons, ConnectionNotice,
-    DoneCard, StepBlock, StepCard, StopButton, WorkingRow,
+    DoneCard, NoticeTone, StepBlock, StepCard, StopButton, WorkingRow,
 };
 use tandem_claude::{ChatState, TakeoverRequest};
 use tandem_core::chat::{
@@ -49,9 +52,9 @@ use tandem_core::chat::{
     HelpLevel, ItemKind, Plan, StepKind,
 };
 
-const NO_PROJECT: &str = "Open a folder to start a task with Claude.";
-const IGNORED_NOT_TRACKED: &str = "Files in ignored folders (like target/ or node_modules/) aren't tracked, so Undo can't restore them.";
-const WHO_BUILDS: &str = "Claude builds: Claude edits the project's files directly. Me: you write the code with Claude's guidance.";
+const NO_PROJECT: &str = "Open a folder to start a conversation with Claude.";
+const IGNORED_NOT_TRACKED: &str = "Files in ignored folders (like target/ or node_modules/) aren’t tracked, so Undo can’t restore them.";
+const WHO_BUILDS: &str = "Claude builds: Claude edits the project’s files directly. I build: you write the code with Claude’s guidance.";
 
 /// A menu item handler that sends `command` to the companion.
 fn on_command(
@@ -138,7 +141,7 @@ fn copied_label(side: CopiedSide, p: Palette, cx: &App) -> Div {
     .flex()
     .items_center()
     .child(
-        interface_text(-1., cx)
+        interface_text(TextRole::Small, cx)
             .px_2()
             .py(px(2.))
             .rounded(px(RADIUS_CONTROL))
@@ -348,7 +351,7 @@ impl ConversationView {
                 cx,
             );
             let label = fence_label(block.lang().as_deref()).map(|label| {
-                interface_text(-2., cx)
+                interface_text(TextRole::Caption, cx)
                     .text_color(p.secondary_foreground)
                     .child(label)
             });
@@ -852,6 +855,7 @@ impl ConversationView {
                                         )
                                         .icon(IconName::Check)
                                         .primary()
+                                        .tooltip(tooltip("Allow", shortcut("Allow Request")))
                                         .on_click(
                                             cx.listener(|this, _, _, _| {
                                                 this.send(Command::Permission { allow: true })
@@ -861,6 +865,7 @@ impl ConversationView {
                                     .child(
                                         compact_button(Button::new(("chat-deny", id)), "Deny", cx)
                                             .icon(IconName::Ban)
+                                            .tooltip(tooltip("Deny", shortcut("Deny Request")))
                                             .on_click(cx.listener(|this, _, _, _| {
                                                 this.send(Command::Permission { allow: false })
                                             })),
@@ -960,6 +965,10 @@ impl ConversationView {
         self.with_header(gutter, row, cx)
     }
 
+    /// What the chat shows while Claude is not ready: what happened and what to do, the
+    /// technical detail smaller under it, the command to run, and Reconnect when it can
+    /// help. A problem the user can fix is in the warning colours, a stop or a refusal in
+    /// the error colours, and Starting has a spinner beside its title.
     fn connection_card(
         &self,
         notice: ConnectionNotice,
@@ -970,17 +979,28 @@ impl ConversationView {
         let can_retry = notice.can_retry;
         let (size, _, _) = self.chat_sizes(cx);
         let code = &ui_fonts(cx).chat_code;
-        solid_section(div(), cx)
-            .v_flex()
+        let title = div().font_semibold().child(notice.title);
+        let card = match notice.tone {
+            NoticeTone::Progress => solid_section(div(), cx).min_w_0().p_3().child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(Spinner::new().xsmall())
+                    .child(title),
+            ),
+            NoticeTone::Warning => panel_warning(title, cx),
+            NoticeTone::Error => panel_error(title, cx),
+        };
+        card.v_flex()
             .flex_shrink_0()
-            .min_w_0()
             .gap_2()
             .m_2()
-            .p_3()
             .border_1()
-            .child(div().font_semibold().child(notice.title))
             .when(!notice.body.is_empty(), |d| {
                 d.child(div().text_size(size).child(notice.body))
+            })
+            .when_some(notice.detail, |d, detail| {
+                d.child(panel_metadata(detail, cx))
             })
             .when_some(command, |d, command| {
                 let copied = command.clone();
@@ -1044,7 +1064,7 @@ impl ConversationView {
                         .child(
                             compact_button(
                                 Button::new(("chat-write-it", item_id as usize)),
-                                "I'll write it",
+                                "I’ll write it",
                                 cx,
                             )
                             .icon(Lucide::Pencil)
@@ -1118,11 +1138,10 @@ impl ConversationView {
             .p_3()
             .border_1()
             .when(card.undecided > 0, |d| d.border_color(p.warning))
-            .child(
-                div()
-                    .font_semibold()
-                    .child(format!("Claude changed {} file(s)", card.rows.len())),
-            )
+            .child(div().font_semibold().child(format!(
+                "Claude changed {}",
+                count(card.rows.len(), "file", "files")
+            )))
             .children(rows)
             .children(footer)
             .child(
@@ -1229,7 +1248,7 @@ impl ConversationView {
                 div()
                     .flex_none()
                     .px_1()
-                    .rounded(px(4.))
+                    .rounded(px(RADIUS_SMALL))
                     .border_1()
                     .border_color(colour)
                     .bg(surface)
@@ -1480,13 +1499,12 @@ impl ConversationView {
                     )),
             )
             .child(
-                div()
-                    .id(("chat-step-body", index))
+                vertical_scroll(("chat-step-body", index))
                     .track_scroll(&self.step_scroll)
+                    .aria_label("Step")
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .vertical_only()
                     .child(body.flex_shrink_0()),
             )
             .child(
@@ -1538,35 +1556,21 @@ impl ConversationView {
     }
 
     /// The step's guidance: summary, why, then code, pseudocode or the command, whose parts
-    /// are explained when the user points at them, and the explanations of the parts that
-    /// are in none of them.
+    /// are explained when the user points at them or lists them with Explain the parts, and
+    /// the explanations of the parts that are in none of them.
     fn guidance_view(&self, card: &StepCard, guidance: &Guidance, cx: &mut Context<Self>) -> Div {
         let index = card.index;
         let blocks = view::step_blocks(guidance, &card.language);
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
-        let code = &ui_fonts(cx).chat_code;
         let unmatched = (!blocks.unmatched.is_empty()).then(|| {
-            // The part's name on its own line, its explanation under it.
-            let rows = blocks.unmatched.iter().map(|item| {
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .min_w_0()
-                    .child(
-                        div().h_flex().min_w_0().child(
-                            div()
-                                .max_w_full()
-                                .truncate()
-                                .px_1()
-                                .rounded(px(4.))
-                                .bg(p.content)
-                                .face(code)
-                                .child(item.part.clone()),
-                        ),
-                    )
-                    .child(div().min_w_0().child(item.explanation.clone()))
-            });
+            let rows = self.part_rows(
+                blocks
+                    .unmatched
+                    .iter()
+                    .map(|item| (item.part.as_str(), item.explanation.as_str())),
+                cx,
+            );
             div()
                 .v_flex()
                 .min_w_0()
@@ -1610,9 +1614,36 @@ impl ConversationView {
             .children(unmatched)
     }
 
+    /// One row per part: the part's name on its own line, its explanation under it.
+    fn part_rows<'a>(&self, items: impl Iterator<Item = (&'a str, &'a str)>, cx: &App) -> Vec<Div> {
+        let p = palette(cx.theme().mode);
+        let code = &ui_fonts(cx).chat_code;
+        items
+            .map(|(part, explanation)| {
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .child(
+                        div().h_flex().min_w_0().child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .px_1()
+                                .rounded(px(RADIUS_SMALL))
+                                .bg(p.content)
+                                .face(code)
+                                .child(part.to_owned()),
+                        ),
+                    )
+                    .child(div().min_w_0().child(explanation.to_owned()))
+            })
+            .collect()
+    }
+
     /// One code block of the step's guidance with what goes with it: the Pseudocode label,
-    /// how to read the explanations of its parts, or the row of buttons under code and
-    /// commands.
+    /// how to read the explanations of its parts, Explain the parts with the parts it lists,
+    /// or the row of buttons under code and commands.
     fn step_block(&self, index: usize, block: &StepBlock, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
@@ -1621,21 +1652,25 @@ impl ConversationView {
             div()
                 .text_size(small)
                 .text_color(p.secondary_foreground)
-                .child("Point at a part to see what it does.")
+                .child("Point at a part to see what it does, or select Explain the parts.")
         });
+        let explain = (!block.parts.is_empty()).then(|| self.explain_parts(index, block, cx));
         let column = div().v_flex().min_w_0().gap_2();
         match block.kind {
-            BlockKind::Code => column
-                .child(code)
-                .children(hint)
-                .child(div().h_flex().child(self.copy_button(
-                    ("chat-step-copy-code", index),
-                    CopyKey::Step(index),
-                    block.copy.clone(),
-                    ControlSize::Small,
-                    CopiedSide::Right,
-                    cx,
-                ))),
+            BlockKind::Code => {
+                column
+                    .child(code)
+                    .children(hint)
+                    .children(explain)
+                    .child(div().h_flex().child(self.copy_button(
+                        ("chat-step-copy-code", index),
+                        CopyKey::Step(index),
+                        block.copy.clone(),
+                        ControlSize::Small,
+                        CopiedSide::Right,
+                        cx,
+                    )))
+            }
             BlockKind::Pseudocode => column
                 .child(
                     div()
@@ -1645,8 +1680,9 @@ impl ConversationView {
                         .child("Pseudocode"),
                 )
                 .child(code)
-                .children(hint),
-            BlockKind::Command => column.child(code).children(hint).child(
+                .children(hint)
+                .children(explain),
+            BlockKind::Command => column.child(code).children(hint).children(explain).child(
                 div()
                     .h_flex()
                     .flex_wrap()
@@ -1662,7 +1698,7 @@ impl ConversationView {
                     .child(
                         compact_button(
                             Button::new(("chat-step-terminal", index)),
-                            "Open Terminal",
+                            "Open terminal",
                             cx,
                         )
                         .icon(IconName::SquareTerminal)
@@ -1673,6 +1709,42 @@ impl ConversationView {
             ),
         }
         .into_any_element()
+    }
+
+    /// Explain the parts under a block that has explained parts: it lists each part once,
+    /// with its explanation, under the button, and Hide explanations takes the list away.
+    fn explain_parts(&self, index: usize, block: &StepBlock, cx: &mut Context<Self>) -> Div {
+        let (_, small, _) = self.chat_sizes(cx);
+        let key = (index, block.kind);
+        let listed = self.explained.contains(&key);
+        let label = if listed {
+            "Hide explanations"
+        } else {
+            "Explain the parts"
+        };
+        let toggle = Button::new(("chat-explain-parts", index * 4 + block.kind as usize))
+            .ghost()
+            .xsmall()
+            .child(div().text_size(small).child(label))
+            .accessibility_label(label)
+            .toggled(listed)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.explained.remove(&key) {
+                    this.explained.insert(key);
+                }
+                cx.notify();
+            }));
+        let rows = if listed {
+            self.part_rows(listed_parts(&block.parts).into_iter(), cx)
+        } else {
+            Vec::new()
+        };
+        div()
+            .v_flex()
+            .min_w_0()
+            .gap_2()
+            .child(div().h_flex().child(toggle))
+            .children(rows)
     }
 
     /// The step before its guidance arrives: the plan's summary, and either a note that
@@ -1712,12 +1784,12 @@ impl ConversationView {
     fn final_card(&self, can_act: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
-        solid_section(div().id("chat-final-card"), cx)
+        solid_section(vertical_scroll("chat-final-card"), cx)
             .track_scroll(&self.step_scroll)
+            .aria_label("Check the finished task")
             .v_flex()
             .min_w_0()
             .min_h_0()
-            .vertical_only()
             .gap_2()
             .p_3()
             .border_1()
@@ -1732,7 +1804,7 @@ impl ConversationView {
                     .flex_shrink_0()
                     .text_size(small)
                     .text_color(p.secondary_foreground)
-                    .child("Claude checks the \"done when\" criteria."),
+                    .child("Claude checks the “done when” criteria."),
             )
             .child(
                 div()
@@ -1760,8 +1832,8 @@ impl ConversationView {
     }
 
     /// The task passed its final check: the goal, what the task took, and Commit and Commit
-    /// & push (in a git project), which Claude carries out, and Close task. It sits on the
-    /// timeline with a green dot, like the cards in the transcript.
+    /// & push (in a git project), which Claude carries out, and Close conversation. It sits on
+    /// the timeline with a green dot, like the cards in the transcript.
     fn done_card(&self, card: DoneCard, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let (_, small, _) = self.chat_sizes(cx);
@@ -1776,9 +1848,9 @@ impl ConversationView {
                 .disabled(!card.can_act)
                 .on_click(cx.listener(move |this, _, _, _| this.send(Command::CommitWork { push })))
         };
-        let close = compact_button(Button::new("chat-close-task"), "Close task", cx)
+        let close = compact_button(Button::new("chat-close-task"), "Close conversation", cx)
             .icon(Lucide::CircleCheckBig)
-            .tooltip("Mark the task closed. Its chat stays open.")
+            .tooltip("Mark the conversation closed. Its chat stays open.")
             .disabled(!card.can_close)
             .on_click(cx.listener(|this, _, _, _| this.send(Command::CloseTask)));
         let buttons = div()
@@ -1792,7 +1864,7 @@ impl ConversationView {
                         "chat-commit",
                         "Commit",
                         false,
-                        "Claude commits this task's changes",
+                        "Claude commits this conversation’s changes",
                     )
                     .primary(),
                 )
@@ -1800,16 +1872,16 @@ impl ConversationView {
                     "chat-commit-push",
                     "Commit & push",
                     true,
-                    "Claude commits this task's changes and pushes the branch",
+                    "Claude commits this conversation’s changes and pushes the branch",
                 ))
             })
             .child(if card.git { close } else { close.primary() });
-        let content = solid_section(div().id("chat-done-card"), cx)
+        let content = solid_section(vertical_scroll("chat-done-card"), cx)
             .track_scroll(&self.step_scroll)
+            .aria_label("Task complete")
             .v_flex()
             .min_w_0()
             .min_h_0()
-            .vertical_only()
             .gap_2()
             .p_3()
             .border_1()
@@ -1843,9 +1915,10 @@ impl ConversationView {
     }
 
     /// The composer: on the Chat tab the build card's bar (`bar`), the panel of the work
-    /// Claude Code runs (`job_panel`), the queued messages, then one box with the message
-    /// and, inside it at the bottom right, Send with Stop beside it while Claude works; under
-    /// the box the row of pickers and usage rings (`composer_footer`).
+    /// Claude Code runs (`job_panel`), the queued messages, then one box with the message,
+    /// why Send is off under it (`shown_send_reason`) and, inside the box at the bottom
+    /// right, Send with Stop beside it while Claude works; under the box the row of pickers
+    /// and usage rings (`composer_footer`).
     fn chat_composer(
         &self,
         state: &ChatState,
@@ -1859,6 +1932,9 @@ impl ConversationView {
             &self.composer.read(cx).value(),
             !self.draft_attachments.is_empty(),
         );
+        // Why Send is off shows under the message: a disabled button takes no focus, so
+        // its tooltip never reaches a keyboard user.
+        let send_reason = buttons.send.err().and_then(view::shown_send_reason);
         let focused = self.composer.focus_handle(cx).is_focused(window);
         let focus = p.focus;
         // The box draws the field's border, fill and focus ring, so the button sits inside
@@ -1902,7 +1978,16 @@ impl ConversationView {
                             .appearance(false)
                             .aria_label("Message Claude")
                             .face(&ui_fonts(cx).chat),
-                    ),
+                    )
+                    .children(send_reason.map(|reason| {
+                        // Inset like the message's text, and as far from the box's bottom
+                        // edge as the buttons beside it.
+                        interface_text(TextRole::Small, cx)
+                            .px(ControlSize::default().input_px())
+                            .pb(px(6.))
+                            .text_color(p.secondary_foreground)
+                            .child(reason)
+                    })),
             )
             .child(
                 div()
@@ -1964,7 +2049,14 @@ impl ConversationView {
                 .read(cx)
                 .caption_texts()
                 .iter()
-                .map(|caption| text_width(window, &face, face.size - 2., caption))
+                .map(|caption| {
+                    text_width(
+                        window,
+                        &face,
+                        role_size(TextRole::Caption, face.size),
+                        caption,
+                    )
+                })
                 .collect(),
         };
         let fit = self
@@ -2020,14 +2112,15 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// Stop, while a turn runs, then Send, which steers or queues while Claude works.
+    /// Stop, while a turn runs, then Send, which steers or queues while Claude works and is
+    /// named for what it does; a list icon marks a message that will wait in the queue.
     fn composer_actions(&self, buttons: ComposerButtons, cx: &mut Context<Self>) -> AnyElement {
         let stop = buttons.stop.map(|stop| match stop {
             StopButton::Stop => Button::new("chat-stop")
                 .icon(IconName::Square)
                 .danger()
                 .small()
-                .accessibility_label("Stop")
+                .accessibility_label("Stop Claude")
                 .tooltip(tooltip("Stop Claude", shortcut("Stop Claude")))
                 .on_click(cx.listener(|this, _, _, _| this.send(Command::Stop))),
             StopButton::Stopping => Button::new("chat-stopping")
@@ -2038,12 +2131,15 @@ impl ConversationView {
                 .tooltip("Stopping…"),
         });
         let send = Button::new("chat-send")
-            .icon(Lucide::ArrowUp)
+            .icon(match buttons.send {
+                Ok(SendAction::Queue) => Lucide::ListEnd,
+                _ => Lucide::ArrowUp,
+            })
             .primary()
-            .small()
-            .accessibility_label("Send");
+            .small();
         let send = match buttons.send {
             Ok(action) => send
+                .accessibility_label(action.label())
                 .tooltip(match action {
                     SendAction::Send => tooltip("Send", "↵"),
                     SendAction::Steer => {
@@ -2052,7 +2148,12 @@ impl ConversationView {
                     SendAction::Queue => tooltip("Queue: sends when Claude finishes", "↵"),
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.chat_send(window, cx))),
-            Err(reason) => send.disabled(true).tooltip(reason),
+            // The toolkit's Button takes no accessible description, so the name carries
+            // the reason.
+            Err(reason) => send
+                .disabled(true)
+                .accessibility_label(format!("Send. {reason}"))
+                .tooltip(reason),
         };
         h_flex()
             .gap_1()
@@ -2174,8 +2275,8 @@ fn model_menu(
         .into_any_element()
 }
 
-/// The Who builds picker: Claude, who edits the project's files directly, or Me, the guided
-/// flow.
+/// The Who builds picker: "Claude builds", where Claude edits the project's files directly,
+/// or "I build", the guided flow.
 fn builder_menu(
     state: &ChatState,
     text: &PickerText,

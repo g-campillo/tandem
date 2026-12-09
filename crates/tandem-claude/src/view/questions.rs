@@ -10,8 +10,12 @@ pub const OWN_ANSWER_MAX: usize = 4000;
 /// The answer Claude reads as "no answer". The helper uses the same text.
 pub const NO_PREFERENCE: &str = "[No preference]";
 pub const NO_PREVIEWS: &str = "This question has no previews.";
-pub const POINT_AT_OPTION: &str = "Point at an option to see its preview.";
+pub const POINT_AT_OPTION: &str = "Point at an option, or move to it with Tab, to see its preview.";
 pub const NO_PREVIEW: &str = "This option has no preview.";
+pub const CHOOSE_ONE: &str = "Choose one.";
+pub const CHOOSE_MANY: &str = "Choose one or more.";
+/// Follows the choose hint until the user engages with the dialog (`question_key`).
+const PRESS_TAB: &str = "Press Tab to answer with the keyboard.";
 
 /// What the user chose for one question.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -145,20 +149,34 @@ pub enum QuestionKey {
     Dismiss,
 }
 
-/// What key `key` (GPUI's name, such as "1", "enter" or "escape") does. Digits 1 to 4
-/// choose an option of the current question, which has `options`. While the user types
-/// their own answer only Escape counts: the input keeps the digits, and its Enter comes as
-/// its PressEnter event. The caller passes only keys without ⌘, ⌃ or ⌥.
-pub fn question_key(key: &str, typing: bool, options: usize) -> Option<QuestionKey> {
+/// What key `key` (GPUI's name, such as "1", "enter" or "escape") does. Escape always
+/// dismisses. Digits 1 to 4 choose an option of the current question, which has `options`.
+/// Digits and Enter count only once the user has `engaged` with the dialog (clicked in it
+/// or pressed Tab), so keys meant for the window behind do not answer a dialog that opened
+/// by itself, and never while the user types their own answer: the input keeps the digits,
+/// and its Enter comes as its PressEnter event. The caller passes only keys without ⌘, ⌃
+/// or ⌥.
+pub fn question_key(key: &str, typing: bool, engaged: bool, options: usize) -> Option<QuestionKey> {
     match key {
         "escape" => Some(QuestionKey::Dismiss),
-        _ if typing => None,
+        _ if typing || !engaged => None,
         "enter" => Some(QuestionKey::Enter),
         _ => key
             .parse::<usize>()
             .ok()
             .filter(|digit| (1..=4).contains(digit) && *digit <= options)
             .map(|digit| QuestionKey::Pick(digit - 1)),
+    }
+}
+
+/// The hint over the options: how many the user may choose and, until they have `engaged`
+/// with the dialog, that Tab lets the keys answer.
+pub fn choose_hint(multiple: bool, engaged: bool) -> String {
+    let choose = if multiple { CHOOSE_MANY } else { CHOOSE_ONE };
+    if engaged {
+        choose.to_owned()
+    } else {
+        format!("{choose} {PRESS_TAB}")
     }
 }
 
@@ -233,6 +251,12 @@ pub enum PreviewShown<'a> {
     Page(&'a str),
     /// A note in place of a page.
     Note(&'static str),
+}
+
+/// The option whose preview shows: the one under the pointer, else the one with the
+/// keyboard focus.
+pub fn previewed_option(hovered: Option<usize>, focused: Option<usize>) -> Option<usize> {
+    hovered.or(focused)
 }
 
 /// The preview of the option under the pointer, else of the first chosen option.
@@ -464,20 +488,65 @@ mod tests {
 
     #[test]
     fn digits_choose_options_unless_the_user_types() {
-        assert_eq!(question_key("2", false, 3), Some(QuestionKey::Pick(1)));
         assert_eq!(
-            question_key("4", false, 3),
+            question_key("2", false, true, 3),
+            Some(QuestionKey::Pick(1))
+        );
+        assert_eq!(
+            question_key("4", false, true, 3),
             None,
             "an option it does not have"
         );
-        assert_eq!(question_key("0", false, 3), None, "zero");
-        assert_eq!(question_key("5", false, 4), None, "past 4");
-        assert_eq!(question_key("2", true, 3), None, "a digit while typing");
-        assert_eq!(question_key("enter", false, 3), Some(QuestionKey::Enter));
-        assert_eq!(question_key("enter", true, 3), None, "Enter while typing");
-        assert_eq!(question_key("escape", true, 3), Some(QuestionKey::Dismiss));
-        assert_eq!(question_key("escape", false, 3), Some(QuestionKey::Dismiss));
-        assert_eq!(question_key("a", false, 3), None, "a letter");
+        assert_eq!(question_key("0", false, true, 3), None, "zero");
+        assert_eq!(question_key("5", false, true, 4), None, "past 4");
+        assert_eq!(
+            question_key("2", true, true, 3),
+            None,
+            "a digit while typing"
+        );
+        assert_eq!(
+            question_key("enter", false, true, 3),
+            Some(QuestionKey::Enter)
+        );
+        assert_eq!(
+            question_key("enter", true, true, 3),
+            None,
+            "Enter while typing"
+        );
+        assert_eq!(
+            question_key("escape", true, true, 3),
+            Some(QuestionKey::Dismiss)
+        );
+        assert_eq!(
+            question_key("escape", false, true, 3),
+            Some(QuestionKey::Dismiss)
+        );
+        assert_eq!(question_key("a", false, true, 3), None, "a letter");
+    }
+
+    #[test]
+    fn digits_and_enter_wait_for_engagement() {
+        assert_eq!(question_key("2", false, false, 3), None, "a digit");
+        assert_eq!(question_key("enter", false, false, 3), None, "Enter");
+        assert_eq!(
+            question_key("escape", false, false, 3),
+            Some(QuestionKey::Dismiss),
+            "Escape"
+        );
+    }
+
+    #[test]
+    fn choose_hint_asks_for_tab_until_engaged() {
+        assert!(
+            choose_hint(false, false).ends_with("Press Tab to answer with the keyboard."),
+            "not engaged"
+        );
+        assert_eq!(
+            choose_hint(false, false),
+            format!("{CHOOSE_ONE} Press Tab to answer with the keyboard.")
+        );
+        assert_eq!(choose_hint(false, true), CHOOSE_ONE, "a single choice");
+        assert_eq!(choose_hint(true, true), CHOOSE_MANY, "a multiple choice");
     }
 
     #[test]
@@ -604,6 +673,13 @@ mod tests {
             preview_shown(&single(), &Picks::default(), Some(1)),
             PreviewShown::Note(NO_PREVIEW)
         );
+    }
+
+    #[test]
+    fn previewed_option_prefers_the_pointer() {
+        assert_eq!(previewed_option(Some(2), Some(0)), Some(2));
+        assert_eq!(previewed_option(None, Some(1)), Some(1));
+        assert_eq!(previewed_option(None, None), None);
     }
 
     #[test]

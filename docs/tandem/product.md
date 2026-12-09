@@ -37,7 +37,7 @@ One local project per window, initially one window and one foreground AI operati
 | Navigation/search | Current-file find/replace; project text search and quick-open; definition/references and symbol outline where LSP supports them | Cross-project indexing, semantic search |
 | Language tools | Rust and Python highlighting, diagnostics, hover, definition, ordinary symbol completion; explicit formatting and safe code actions | Debug adapters, exhaustive LSP coverage |
 | Commands | Registered validation recipes, streaming output, exit status, cancellation, diagnostic links | General workflow graph/task automation |
-| Terminal | One local shell PTY pane, resize, scrollback, selection/copy/paste and Ctrl-C; clearly human-controlled | Multiplexing, remote sessions, image protocols |
+| Terminal | One local shell PTY pane, resize, scrollback, paste and Ctrl-C; clearly human-controlled | Selecting and copying terminal text, multiplexing, remote sessions, image protocols |
 | Changes | Disk-versus-buffer, Git worktree status/diff if available, takeover diff and undo | Stage/commit/rebase UI, merge management beyond import conflicts |
 | Companion | Analyze, editable plan, meaningful steps, hints/explanations, optional solution, questions, review and validation | Background multi-task agents |
 | Improvement | Explicit clarity/speed/balanced review; small, evidence-labelled proposals | Automated benchmark laboratory |

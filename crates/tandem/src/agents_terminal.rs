@@ -1,9 +1,13 @@
 //! The Agents view's terminal pane: the Shell's shell of each project, the title bar button
 //! that shows or hides the pane, the pane's drawing and the drag of its edge.
 
-use super::terminal_pane::{TOGGLE_TERMINAL, dragged_width, pane_width, terminal_unavailable};
+use super::terminal_pane::{
+    TOGGLE_TERMINAL, TOGGLE_TERMINAL_LABEL, dragged_width, pane_width, terminal_unavailable,
+};
 use super::{Shell, SidebarSideGlobal, TerminalWidthGlobal, agents_view};
 use crate::appearance::{glass_panel, palette, ui_fonts};
+use crate::confirm::{Confirm, open_confirm};
+use crate::failures;
 use crate::workspace::commands::shortcut;
 use crate::workspace::fonts::FaceStyle as _;
 use crate::workspace::{terminal_font, tooltip};
@@ -22,9 +26,9 @@ use tandem_terminal::{Terminal, TerminalView};
 /// The pane's name in its header.
 const TERMINAL: &str = "Terminal";
 /// The header button that ends the shell.
-const STOP_TERMINAL: &str = "Stop Terminal";
+const STOP_TERMINAL: &str = "Stop terminal";
 /// The header button that hides the pane.
-const HIDE_TERMINAL: &str = "Hide Terminal";
+const HIDE_TERMINAL: &str = "Hide terminal";
 
 /// The drag of the terminal pane's left edge.
 #[derive(Clone)]
@@ -80,7 +84,7 @@ impl Shell {
             .map(|selected| selected.project.clone());
         if let Some(reason) = terminal_unavailable(project.as_deref(), agents_view::folder_missing)
         {
-            return self.notice(reason, cx);
+            return self.inform(reason, cx);
         }
         let Some(terminal) = project.and_then(|project| self.project_terminal(&project, cx)) else {
             return;
@@ -121,18 +125,50 @@ impl Shell {
                 Some(view)
             }
             Err(error) => {
-                self.notice(format!("Could not start a terminal: {error:#}"), cx);
+                self.fail(failures::START_TERMINAL, error, cx);
                 None
             }
         }
     }
 
-    /// Stop: ends the selected project's shell and hides the pane.
+    /// Stop: ends the selected project's shell and hides the pane. While the shell runs a
+    /// command, it asks first.
     fn stop_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(selected) = &self.selected {
-            self.terminals.remove(&selected.project);
+        let Some(project) = self
+            .selected
+            .as_ref()
+            .map(|selected| selected.project.clone())
+        else {
+            return self.hide_terminal_pane(window, cx);
+        };
+        let busy = self
+            .terminals
+            .get(&project)
+            .is_some_and(|terminal| terminal.read(cx).is_busy());
+        if !busy {
+            return self.end_terminal(&project, window, cx);
         }
-        self.hide_terminal_pane(window, cx);
+        let shell = cx.entity().downgrade();
+        open_confirm(
+            Confirm::stop_terminal(),
+            move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.end_terminal(&project, window, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Ends the shell of `project`, and hides the pane when it shows that project.
+    fn end_terminal(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminals.remove(project);
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.project == project)
+        {
+            self.hide_terminal_pane(window, cx);
+        }
     }
 
     /// After a conversation is selected, an open pane shows that project's shell, started
@@ -168,15 +204,16 @@ impl Shell {
             .ghost()
             .xsmall()
             .selected(self.terminal_open)
+            .toggled(self.terminal_open)
             .disabled(unavailable.is_some())
-            .accessibility_label(TOGGLE_TERMINAL)
+            .accessibility_label(TOGGLE_TERMINAL_LABEL)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal_pane(window, cx)));
         let wrapper = div()
             .id("agents-terminal-button")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match unavailable {
             None => wrapper
-                .child(button.tooltip(tooltip(TOGGLE_TERMINAL, shortcut(TOGGLE_TERMINAL))))
+                .child(button.tooltip(tooltip(TOGGLE_TERMINAL_LABEL, shortcut(TOGGLE_TERMINAL))))
                 .into_any_element(),
             // A disabled button shows no tooltip, so the wrapper shows the reason.
             Some(reason) => {
@@ -200,12 +237,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let side = cx.global::<SidebarSideGlobal>().0;
+        let sidebar = agents_view::sidebar_width(f32::from(window.rem_size()));
         let wanted = dragged_width(
             f32::from(event.event.position.x),
             f32::from(event.bounds.right()),
             side,
+            sidebar,
         );
-        let width = pane_width(wanted, f32::from(window.viewport_size().width));
+        let width = pane_width(wanted, f32::from(window.viewport_size().width), sidebar);
         if width != cx.global::<TerminalWidthGlobal>().0.0 {
             cx.set_global(TerminalWidthGlobal(TerminalPaneWidth(width)));
             cx.notify();
@@ -221,7 +260,7 @@ impl Shell {
             .map_err(|_| anyhow!("Recovery store unavailable"))
             .and_then(|mut store| store.save_terminal_pane_width(width));
         if let Err(error) = result {
-            self.notice(format!("Could not save the terminal width: {error:#}"), cx);
+            self.fail(failures::SAVE_TERMINAL_WIDTH, error, cx);
         }
     }
 

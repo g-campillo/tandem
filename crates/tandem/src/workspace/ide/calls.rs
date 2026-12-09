@@ -3,7 +3,9 @@
 //! whose branches the language server fills in as they are expanded.
 use super::icons::symbol_icon;
 use super::*;
-use crate::appearance::{compact_button, interface_text, palette, panel_heading, panel_metadata};
+use crate::appearance::{
+    TextRole, compact_button, interface_text, palette, panel_heading, panel_metadata,
+};
 use crate::workspace::panels::note;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -65,17 +67,17 @@ struct CallSource {
 }
 
 /// The language server of the target's file when it is ready and shows call hierarchies;
-/// otherwise what the status line says instead.
+/// otherwise the notice that says why.
 fn call_manager(target: &IdeTarget) -> Result<LanguageManager, &'static str> {
     let manager = target
         .manager
         .as_ref()
-        .ok_or("Turn on language tools for this file's language in Settings → Language tools.")?;
+        .ok_or("Turn on language tools for this file’s language in Settings → Language tools.")?;
     if manager.health().state != "ready" {
         return Err("The call hierarchy needs a running language server for this file.");
     }
     if !manager.capabilities().has(CALL_HIERARCHY_PROVIDER) {
-        return Err("This file's language server does not show call hierarchies.");
+        return Err("This file’s language server does not show call hierarchies.");
     }
     Ok(manager.clone())
 }
@@ -231,7 +233,7 @@ impl Workspace {
     /// Asks the language server of the active file for the function at the cursor and
     /// shows its calls in `direction` in the Problems panel (Show Call Hierarchy, Show
     /// Outgoing Calls). No function there, or no server that shows call hierarchies, is
-    /// said in the status line.
+    /// said in a notice.
     pub(in crate::workspace) fn show_call_hierarchy(
         &mut self,
         direction: CallDirection,
@@ -241,7 +243,7 @@ impl Workspace {
         // An earlier request still waiting for the server must not show its tree later.
         self.ide.calls.preparing = None;
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let manager = match call_manager(&target) {
@@ -307,11 +309,7 @@ impl Workspace {
             return;
         }
         match reply {
-            Err(error) => self.message(
-                format!("Could not show the call hierarchy: {error:#}"),
-                true,
-                cx,
-            ),
+            Err(error) => self.fail(failures::CALL_HIERARCHY, error, cx),
             Ok(None) => self.message(STALE, false, cx),
             Ok(Some(items)) => match items.into_iter().next() {
                 None => self.message("No call hierarchy is available here.", false, cx),
@@ -440,11 +438,7 @@ impl Workspace {
             }
             Err(error) => {
                 self.calls_not_listed(node);
-                self.message(
-                    format!("Could not list the calls of {name}: {error:#}"),
-                    true,
-                    cx,
-                );
+                self.fail(&failures::calls_failed(&name), error, cx);
             }
         }
         cx.notify();
@@ -526,6 +520,7 @@ impl Workspace {
             |id: &'static str, label: &'static str, direction| {
                 compact_button(Button::new(id), label, cx)
                     .selected(tree.direction == direction)
+                    .toggled(tree.direction == direction)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.reroot_calls(direction, window, cx)
                     }))
@@ -587,7 +582,7 @@ impl Workspace {
                         .justify_start()
                         .accessibility_label(format!("{}, {place}", row.name))
                         .child(
-                            interface_text(0., cx)
+                            interface_text(TextRole::Body, cx)
                                 .h_flex()
                                 .items_center()
                                 .gap_1()

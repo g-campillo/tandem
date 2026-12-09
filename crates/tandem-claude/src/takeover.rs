@@ -4,7 +4,7 @@
 //! or undoes each file. These are methods of the companion controller; `companion.rs`
 //! routes the commands, the `step_done` tool and every ending takeover turn here.
 
-use crate::companion::{CLAUDE_BUILDS, Controller, lock};
+use crate::companion::{CLAUDE_BUILDS, Controller, failure, lock};
 use crate::guided::FollowUp;
 use crate::prompts;
 use crate::protocol::{Policy, TurnStatus};
@@ -29,8 +29,31 @@ const ALL_RECORDED: &str = "Every step is already recorded. Check each \"done wh
 const STEP_RECORDED: &str = "Recorded. Stop here; the user continues with the next step.";
 const LAST_RECORDED: &str =
     "Recorded. Now check every \"done when\" criterion and call report_check with scope \"task\".";
+/// A finished takeover's snapshot wasn't deleted from the state folder.
+const DISCARD_FAILED: &str = "Couldn’t delete the copy of your files from before Claude’s changes.";
+/// The snapshot wasn't taken, so the takeover didn't start.
+const CAPTURE_FAILED: &str =
+    "Couldn’t copy your files before Claude’s changes, so Claude didn’t start.";
+/// The snapshot didn't open, so Undo changed nothing.
+const UNDO_OPEN_FAILED: &str =
+    "Couldn’t open the copy of your files from before Claude’s changes, so nothing was undone.";
 const EARLIER_KEPT: &str = "Earlier changes from Claude were kept.";
 const CLOSED_DURING: &str = "Tandem closed during a takeover. Review what Claude changed.";
+
+/// Why a takeover doesn't start while the files `dirty` have unsaved changes.
+fn save_first(dirty: &[String]) -> String {
+    format!("Save or close these files first: {}.", dirty.join(", "))
+}
+
+/// The summary when Keep failed for `path`.
+fn keep_failed(path: &str) -> String {
+    format!("Couldn’t keep Claude’s change to {path}.")
+}
+
+/// The summary when Undo failed for `path`.
+fn undo_failed(path: &str) -> String {
+    format!("Couldn’t undo Claude’s change to {path}.")
+}
 
 /// The `step_done` tool input; `step` is 1-based.
 #[derive(Deserialize)]
@@ -125,15 +148,21 @@ pub(crate) fn recover(project: &Project, store: &Mutex<Store>) -> Option<String>
     let open = match open {
         Ok(open) => open,
         Err(error) => {
-            return Some(format!(
-                "Could not check for an unfinished takeover: {error:#}"
+            return Some(failure(
+                "Couldn’t check for a takeover left unfinished.",
+                &error,
             ));
         }
     };
     let problems: Vec<String> = open
         .into_iter()
         .filter_map(|mut set| recover_set(project, store, &state_dir, &mut set).err())
-        .map(|error| format!("Could not recover a takeover: {error:#}"))
+        .map(|error| {
+            failure(
+                "Couldn’t recover a takeover left unfinished. Check the files Claude was editing before you go on.",
+                &error,
+            )
+        })
         .collect();
     (!problems.is_empty()).then(|| problems.join(" "))
 }
@@ -211,7 +240,10 @@ impl Controller {
         self.update(|state| match sets {
             Ok(sets) => state.change_sets = sets,
             Err(error) => {
-                state.banner = Some(format!("Could not load Claude's changes: {error:#}"))
+                state.banner = Some(failure(
+                    "Couldn’t load the list of Claude’s changes.",
+                    &error,
+                ))
             }
         });
     }
@@ -222,7 +254,10 @@ impl Controller {
         match self.with_store(|store| store.change_sets(&task_id)) {
             Ok(sets) => sets.into_iter().find(|set| set.id == id),
             Err(error) => {
-                self.set_banner(format!("Could not load Claude's changes: {error:#}"));
+                self.set_banner(failure(
+                    "Couldn’t load the list of Claude’s changes.",
+                    &error,
+                ));
                 None
             }
         }
@@ -232,7 +267,10 @@ impl Controller {
         match self.with_store(|store| store.save_change_set(set)) {
             Ok(()) => true,
             Err(error) => {
-                self.set_banner(format!("Could not save Claude's changes: {error:#}"));
+                self.set_banner(failure(
+                    "Couldn’t save the list of Claude’s changes.",
+                    &error,
+                ));
                 false
             }
         }
@@ -240,7 +278,7 @@ impl Controller {
 
     fn discard_snapshot(&self, id: &str) {
         if let Err(error) = self.snapshot_dir(id).and_then(|dir| discard_snapshot(&dir)) {
-            self.set_banner(format!("{error:#}"));
+            self.set_banner(failure(DISCARD_FAILED, &error));
         }
     }
 
@@ -251,7 +289,10 @@ impl Controller {
             .and_then(|dir| diff(&self.project, &dir))
         {
             Ok(changes) => merge(set, changes),
-            Err(error) => self.set_banner(format!("Could not list Claude's changes: {error:#}")),
+            Err(error) => self.set_banner(failure(
+                "Couldn’t compare the files with how they were before Claude’s changes.",
+                &error,
+            )),
         }
     }
 
@@ -294,10 +335,7 @@ impl Controller {
         // Claude edits the files on disk.
         let dirty = self.dirty_paths();
         if !dirty.is_empty() {
-            return self.set_banner(format!(
-                "Save or close these files first: {}",
-                dirty.join(", ")
-            ));
+            return self.set_banner(save_first(&dirty));
         }
         // Before the task changes: a refused handover leaves it as it was.
         if !self.claim_turn(true) {
@@ -348,10 +386,7 @@ impl Controller {
         };
         let dirty = self.dirty_paths();
         if !dirty.is_empty() {
-            return self.set_banner(format!(
-                "Save or close these files first: {}",
-                dirty.join(", ")
-            ));
+            return self.set_banner(save_first(&dirty));
         }
         let open = match self.with_store(|store| store.change_sets(&task.id)) {
             Ok(sets) => sets
@@ -359,7 +394,10 @@ impl Controller {
                 .rev()
                 .find(|set| set.status == ChangeSetStatus::Open),
             Err(error) => {
-                return self.set_banner(format!("Could not load Claude's changes: {error:#}"));
+                return self.set_banner(failure(
+                    "Couldn’t load the list of Claude’s changes.",
+                    &error,
+                ));
             }
         };
         // A refused handover adds nothing to the transcript.
@@ -386,7 +424,10 @@ impl Controller {
         let sets = match self.with_store(|store| store.change_sets(task_id)) {
             Ok(sets) => sets,
             Err(error) => {
-                return self.set_banner(format!("Could not load Claude's changes: {error:#}"));
+                return self.set_banner(failure(
+                    "Couldn’t load the list of Claude’s changes.",
+                    &error,
+                ));
             }
         };
         let mut kept = false;
@@ -484,7 +525,7 @@ impl Controller {
             let mut task = task;
             task.mode = Mode::Guided;
             self.save_task(task);
-            self.set_banner(format!("{error:#}"));
+            self.set_banner(failure(CAPTURE_FAILED, &error));
             return None;
         }
         self.refresh_change_sets();
@@ -612,7 +653,7 @@ impl Controller {
             if let Some(snapshot) = &mut snapshot
                 && let Err(error) = snapshot.keep(&self.project, &file.path)
             {
-                self.set_banner(format!("{error:#}"));
+                self.set_banner(failure(&keep_failed(&file.path), &error));
                 continue;
             }
             file.decision = Decision::Kept;
@@ -642,13 +683,13 @@ impl Controller {
             .and_then(|dir| Snapshot::open(&dir))
         {
             Ok(snapshot) => snapshot,
-            Err(error) => return self.set_banner(format!("{error:#}")),
+            Err(error) => return self.set_banner(failure(UNDO_OPEN_FAILED, &error)),
         };
         let mut changed = false;
         for file in set.files.iter_mut().filter(|file| targeted(file, path)) {
             if dirty.contains(&file.path) {
                 self.set_banner(format!(
-                    "Save or close {} before undoing Claude's change.",
+                    "Save or close {} before undoing Claude’s change.",
                     file.path
                 ));
                 continue;
@@ -661,7 +702,7 @@ impl Controller {
                     file.decision = Decision::Undone;
                     changed = true;
                 }
-                Err(error) => self.set_banner(format!("{error:#}")),
+                Err(error) => self.set_banner(failure(&undo_failed(&file.path), &error)),
             }
         }
         if changed {
@@ -708,7 +749,7 @@ impl Controller {
         self.save_task(task);
         self.append_item(ItemKind::Notice {
             text: format!(
-                "Claude's changes were undone. The plan is back at step {}.",
+                "Claude’s changes were undone. The plan is back at step {}.",
                 start + 1
             ),
         });
@@ -834,6 +875,27 @@ mod tests {
         );
         for id in ["", "..", "../x", "a/b", "a b"] {
             assert_eq!(snapshot_dir(state, id), None, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn banners_say_what_did_not_happen() {
+        assert_eq!(
+            save_first(&["src/cli.rs".into(), "src/main.rs".into()]),
+            "Save or close these files first: src/cli.rs, src/main.rs."
+        );
+        assert_eq!(
+            keep_failed("src/cli.rs"),
+            "Couldn’t keep Claude’s change to src/cli.rs."
+        );
+        assert_eq!(
+            undo_failed("src/cli.rs"),
+            "Couldn’t undo Claude’s change to src/cli.rs."
+        );
+        for summary in [DISCARD_FAILED, CAPTURE_FAILED, UNDO_OPEN_FAILED] {
+            assert!(summary.starts_with("Couldn’t "), "{summary}");
+            assert!(summary.ends_with('.'), "{summary}");
+            assert!(!summary.contains('\''), "{summary}");
         }
     }
 }

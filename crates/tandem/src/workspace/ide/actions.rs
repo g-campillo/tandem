@@ -86,8 +86,7 @@ struct ActionRequest {
     pyright: bool,
 }
 
-/// What the user asked for, which decides what the status bar says once its changes are
-/// made.
+/// What the user asked for, which decides what the notice says once its changes are made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asked {
     /// A code action chosen in the Quick Fix menu.
@@ -140,13 +139,13 @@ impl Workspace {
         } else {
             match &target.manager {
                 None => {
-                    "Turn on language tools for this file's language in Settings → Language tools."
+                    "Turn on language tools for this file’s language in Settings → Language tools."
                 }
                 Some(manager) if manager.health().state != "ready" => {
                     "Code actions need a running language server for this file."
                 }
                 Some(manager) if !manager.capabilities().has("codeActionProvider") => {
-                    "This file's language server does not offer code actions."
+                    "This file’s language server does not offer code actions."
                 }
                 Some(manager) => return Some(manager.clone()),
             }
@@ -243,7 +242,7 @@ impl Workspace {
                 return Vec::new();
             }
             Err(error) => {
-                self.message(format!("Could not get code actions: {error:#}"), true, cx);
+                self.fail(failures::QUICK_FIXES, error, cx);
                 return Vec::new();
             }
         };
@@ -277,7 +276,7 @@ impl Workspace {
         // An earlier action still waiting for the server must not apply later.
         self.ide.acting = None;
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let editor = target.editor.entity_id();
@@ -314,10 +313,7 @@ impl Workspace {
         let actions = match reply {
             Ok(Some(value)) => server::code_actions(&value),
             Ok(None) => return self.message(STALE, false, cx),
-            Err(error) => {
-                let message = format!("Could not organize the imports: {error:#}");
-                return self.message(message, true, cx);
-            }
+            Err(error) => return self.fail(failures::ORGANIZE_IMPORTS, error, cx),
         };
         match imports_plan(&actions, request.pyright, &request.file) {
             Ok(ImportsPlan::Action(action)) => self.resolve_and_apply(request, *action, window, cx),
@@ -366,11 +362,7 @@ impl Workspace {
                 match resolved {
                     Ok(Some(action)) => view.apply_code_action(request, action, window, cx),
                     Ok(None) => view.message(STALE, false, cx),
-                    Err(error) => view.message(
-                        format!("Could not apply the code action: {error:#}"),
-                        true,
-                        cx,
-                    ),
+                    Err(error) => view.fail(failures::APPLY_FIX, error, cx),
                 }
             })
             .ok();
@@ -387,9 +379,10 @@ impl Workspace {
     ) {
         let files = match &action.edit {
             None => Ok(Vec::new()),
-            Some(edit) => serde_json::to_value(edit)
-                .map_err(|error| format!("Could not read the language server's edit: {error}."))
-                .and_then(|edit| workspace_edit(&edit).map_err(|refusal| refusal.to_string())),
+            Some(edit) => match serde_json::to_value(edit) {
+                Ok(edit) => workspace_edit(&edit).map_err(|refusal| refusal.to_string()),
+                Err(error) => return self.fail(failures::READ_SERVER_CHANGE, error, cx),
+            },
         };
         match files {
             Ok(files) => self.apply_then_run(request, files, action.command, 0, window, cx),
@@ -517,10 +510,7 @@ impl Workspace {
                             CommandReach::OwnFile => own_file_edits(files, &request.file),
                         }),
                     Ok(None) => Err(STALE.to_string()),
-                    Err(error) => Err(format!(
-                        "The language server could not run {}: {error:#}",
-                        command.title
-                    )),
+                    Err(error) => return view.fail(command_failure(request.asked), error, cx),
                 };
                 match files {
                     Ok(files) => view.apply_then_run(request, files, None, before, window, cx),
@@ -561,7 +551,7 @@ fn own_file_edits(files: Vec<FileEdits>, file: &Path) -> Result<Vec<FileEdits>, 
     }
 }
 
-/// What the status bar says once the changes `asked` for edited `changed` files; nothing
+/// What the notice says once the changes `asked` for edited `changed` files; nothing
 /// for an accepted completion.
 fn applied_message(asked: Asked, changed: usize) -> Option<String> {
     let message = match (asked, changed) {
@@ -575,6 +565,15 @@ fn applied_message(asked: Asked, changed: usize) -> Option<String> {
         (Asked::OrganizeImports, _) => "Organized the imports.".to_string(),
     };
     Some(message)
+}
+
+/// The summary when the language server fails to run the command of what `asked` for.
+fn command_failure(asked: Asked) -> &'static str {
+    match asked {
+        Asked::QuickFix => failures::APPLY_FIX,
+        Asked::OrganizeImports => failures::ORGANIZE_IMPORTS,
+        Asked::Completion => failures::COMPLETION_EXTRAS,
+    }
 }
 
 /// Whether `action` must be resolved before it is applied: it has no edit yet, carries
@@ -659,9 +658,10 @@ mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
     use super::{
-        Asked, ImportsPlan, NO_ORGANIZE, applied_message, command_params, imports_plan,
-        lsp_diagnostic, needs_resolve, own_file_edits, range_diagnostics,
+        Asked, ImportsPlan, NO_ORGANIZE, applied_message, command_failure, command_params,
+        imports_plan, lsp_diagnostic, needs_resolve, own_file_edits, range_diagnostics,
     };
+    use crate::failures;
     use gpui_kit::component::highlighter::{Diagnostic, DiagnosticEntry, DiagnosticSeverity};
     use lsp_types::{CodeAction, CodeActionKind, NumberOrString, Position, Range, TextEdit};
     use serde_json::json;
@@ -847,6 +847,19 @@ mod tests {
             Some("The imports are already organized.")
         );
         assert_eq!(applied_message(Asked::Completion, 2), None);
+    }
+
+    #[test]
+    fn command_failures_say_what_did_not_happen() {
+        assert_eq!(command_failure(Asked::QuickFix), failures::APPLY_FIX);
+        assert_eq!(
+            command_failure(Asked::OrganizeImports),
+            failures::ORGANIZE_IMPORTS
+        );
+        assert_eq!(
+            command_failure(Asked::Completion),
+            failures::COMPLETION_EXTRAS
+        );
     }
 
     fn organize_action() -> CodeAction {

@@ -51,7 +51,7 @@ impl Workspace {
         }
         self.snapshot_live(cx);
         if let Err(error) = self.flush(cx) {
-            self.message(format!("Could not preserve drafts: {error:#}"), true, cx);
+            self.fail(failures::KEEP_DRAFTS_CLOSE_ALL, error, cx);
             return;
         }
         let active = self
@@ -72,7 +72,6 @@ impl Workspace {
         self.active = active
             .and_then(|path| self.tabs.iter().position(|tab| tab.document.path == path))
             .or_else(|| (!self.tabs.is_empty()).then_some(0));
-        self.close_pending = false;
         self.diff = None;
         if self.active.is_some() {
             self.go_to_line(None, window, cx);
@@ -100,7 +99,7 @@ impl Workspace {
     /// Copies the active file's absolute path, or its project-relative path (⌘K P, ⇧⌥⌘C).
     pub(super) fn copy_file_path(&mut self, relative: bool, cx: &mut Context<Self>) {
         let Some((absolute, relative_path)) = self.active_file() else {
-            self.message("Open a file first.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let text = if relative {
@@ -115,7 +114,7 @@ impl Workspace {
     /// Shows the active file in Finder (⌘K R).
     pub(super) fn reveal_in_finder(&mut self, cx: &mut Context<Self>) {
         let Some((absolute, _)) = self.active_file() else {
-            self.message("Open a file first.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         cx.reveal_path(&absolute);

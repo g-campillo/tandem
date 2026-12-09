@@ -95,6 +95,37 @@ fn tool_dots_follow_the_result_and_the_turn() {
 }
 
 #[test]
+fn dot_marks_differ_by_shape() {
+    assert_eq!(dot_mark(DotState::Plain), (DotMark::Filled, None));
+    assert_eq!(
+        dot_mark(DotState::Working),
+        (DotMark::Ring, Some("Running"))
+    );
+    assert_eq!(dot_mark(DotState::Done), (DotMark::Check, Some("Done")));
+    assert_eq!(dot_mark(DotState::Failed), (DotMark::Cross, Some("Failed")));
+    assert_eq!(
+        dot_mark(DotState::Stopped),
+        (DotMark::Square, Some("Stopped"))
+    );
+    assert_eq!(dot_mark(DotState::Notice), (DotMark::Square, None));
+    // A notice shares the stopped square: its own text names it.
+    let states = [
+        DotState::Plain,
+        DotState::Working,
+        DotState::Done,
+        DotState::Failed,
+        DotState::Stopped,
+    ];
+    let marks: Vec<DotMark> = states.into_iter().map(|state| dot_mark(state).0).collect();
+    for (index, mark) in marks.iter().enumerate() {
+        assert!(
+            !marks[index + 1..].contains(mark),
+            "{mark:?} marks two states"
+        );
+    }
+}
+
+#[test]
 fn old_history_tool_calls_get_a_plain_dot() {
     let old = ItemKind::activity(ActivityKind::Read, "src/cli.rs");
     assert_eq!(dot_state(&old, false), DotState::Plain);
@@ -104,7 +135,11 @@ fn old_history_tool_calls_get_a_plain_dot() {
 #[test]
 fn text_cards_and_notices_have_fixed_dots() {
     assert_eq!(dot_state(&reply("hi"), true), DotState::Plain);
-    assert_eq!(dot_state(&notice("Stopped."), false), DotState::Stopped);
+    assert_eq!(dot_state(&notice("Stopped."), false), DotState::Notice);
+    assert_eq!(
+        dot_state(&notice("Step 2 done: add the flag."), true),
+        DotState::Notice
+    );
     let check = |passed| ItemKind::Check {
         result: CheckResult {
             step: Some(0),

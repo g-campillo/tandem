@@ -304,7 +304,7 @@ fn undo_refuses_when_the_file_changed_after_the_diff() {
     let error = undo(&fixture, &snapshot, find(&changes, "src/a.rs")).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "src/a.rs changed after Claude's edit, so it was not restored."
+        "src/a.rs changed after Claude’s edit, so it wasn’t restored."
     );
     assert_eq!(
         fixture.read("src/a.rs"),
@@ -316,7 +316,7 @@ fn undo_refuses_when_the_file_changed_after_the_diff() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "notes.txt changed after Claude's edit, so it was not restored."
+        "notes.txt changed after Claude’s edit, so it wasn’t restored."
     );
     assert_eq!(fixture.read("notes.txt"), b"notes\n");
 
@@ -325,7 +325,7 @@ fn undo_refuses_when_the_file_changed_after_the_diff() {
     let error = undo(&fixture, &snapshot, find(&changes, "src/b.rs")).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "src/b.rs changed after Claude's edit, so it was not restored."
+        "src/b.rs changed after Claude’s edit, so it wasn’t restored."
     );
     assert_eq!(fixture.read("src/b.rs"), b"fn b2() {}\n");
 }

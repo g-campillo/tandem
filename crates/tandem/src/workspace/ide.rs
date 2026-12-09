@@ -2,7 +2,7 @@
 //! corrections made right after a keystroke (indentation and tag closing), Tandem's own
 //! completion list, the tab stops of inserted snippets, the parameter hints, the
 //! highlights of the symbol under the cursor, Rename Symbol, Quick Fix and Organize
-//! Imports, Format Document and Format on Save, the type and parameter-name hints at the
+//! Imports, Format Buffer and Format on Save, the type and parameter-name hints at the
 //! end of the line, the language server's edits to several files, the Outline section of
 //! the Explorer, the workspace symbols of the command center, Go to Type Definition and Go
 //! to Implementation, the call hierarchy of the Problems panel, and the Editor section of
@@ -31,6 +31,7 @@ pub(in crate::workspace) use complete::{move_selection, scrolled_top, visible_to
 pub(super) use rules::register_language_rules;
 pub(crate) use settings::EditorPrefsVersion;
 
+use super::commands::{MoveLineDown, MoveLineUp};
 use super::fonts::Face;
 use super::*;
 use gpui_kit::component::input::{
@@ -59,7 +60,7 @@ pub(super) struct IdeUi {
     completion: Option<complete::CompletionState>,
     /// The user's snippet folder, set up on the first completion.
     snippets: Option<UserSnippets>,
-    /// The snippet file errors already shown in the status bar.
+    /// The snippet file errors already shown in a notification.
     snippet_errors: HashSet<String>,
     /// Counts the completion lists opened, so each one's documentation starts afresh.
     lists: u64,
@@ -80,7 +81,7 @@ pub(super) struct IdeUi {
     /// A step of a code action or Organize Imports waiting for the language server;
     /// dropping it cancels it.
     acting: Option<Task<()>>,
-    /// Format Document waiting for the language server; dropping it cancels it.
+    /// Format Buffer waiting for the language server; dropping it cancels it.
     formatting: Option<Task<()>>,
     /// The type and parameter-name hints of the active tab's editor.
     inlay: Option<inlay::InlayState>,
@@ -103,16 +104,16 @@ impl IdeUi {
     /// Tells the key listeners which popups are on screen now and which editor fills in a
     /// snippet.
     fn sync_keys(&self) {
+        let hints = self.signature.as_ref().filter(|hints| hints.shown());
         self.keys.set(KeyClaim {
             list: self
                 .completion
                 .as_ref()
                 .filter(|list| list.shown())
                 .map(|list| list.editor_id),
-            hints: self
-                .signature
-                .as_ref()
-                .filter(|hints| hints.shown())
+            hints: hints.map(|hints| hints.editor_id),
+            overloads: hints
+                .filter(|hints| hints.overloaded())
                 .map(|hints| hints.editor_id),
             session: self
                 .tabs
@@ -174,6 +175,9 @@ pub(in crate::workspace) enum IdeKey {
     Tab,
     ShiftTab,
     Escape,
+    /// ⌥↑ and ⌥↓, which are Move Line Up and Down unless a popup takes them.
+    AltUp,
+    AltDown,
 }
 
 /// The popups on screen, as the key listeners see them. The listeners run while an action
@@ -186,6 +190,8 @@ struct KeyClaim {
     list: Option<EntityId>,
     /// The editor whose parameter hints are on screen.
     hints: Option<EntityId>,
+    /// The editor whose parameter hints show more than one signature.
+    overloads: Option<EntityId>,
     /// The editor whose snippet is being filled in.
     session: Option<EntityId>,
     /// The editor whose rename box is open.
@@ -194,17 +200,21 @@ struct KeyClaim {
 
 impl KeyClaim {
     /// Whether `ide_key` takes `key` pressed in `editor`: the completion list takes every
-    /// key but ⇧Tab, the rename box Escape and leaves the rest no key while it is open, the
-    /// parameter hints Escape, a snippet session Tab, ⇧Tab and Escape.
+    /// key but ⇧Tab, ⌥↑ and ⌥↓, the rename box Escape and leaves the rest no key while it
+    /// is open, the parameter hints Escape, and ⌥↑ and ⌥↓ when they show more than one
+    /// signature, a snippet session Tab, ⇧Tab and Escape.
     fn takes(&self, editor: EntityId, key: IdeKey) -> bool {
-        let list = self.list == Some(editor) && key != IdeKey::ShiftTab;
+        let list = self.list == Some(editor)
+            && !matches!(key, IdeKey::ShiftTab | IdeKey::AltUp | IdeKey::AltDown);
         if self.rename == Some(editor) {
             return list || key == IdeKey::Escape;
         }
         let hints = self.hints == Some(editor) && key == IdeKey::Escape;
+        let overloads =
+            self.overloads == Some(editor) && matches!(key, IdeKey::AltUp | IdeKey::AltDown);
         let session = self.session == Some(editor)
             && matches!(key, IdeKey::Tab | IdeKey::ShiftTab | IdeKey::Escape);
-        list || hints || session
+        list || hints || overloads || session
     }
 
     /// Whether `ide_key` has a popup to close in an editor other than `editor`.
@@ -231,9 +241,11 @@ pub(in crate::workspace) struct IdeLayer {
 
 impl IdeLayer {
     /// Adds `capture_action` listeners for MoveUp, MoveDown, MovePageUp, MovePageDown,
-    /// Enter, IndentInline, OutdentInline and Escape that hand the key to `ide_key` and
-    /// stop it from reaching the editor when an IDE popup takes it; then the overlays.
-    /// Enter counts only without ⌘, ⇧ or the secondary flag, so ⌘↵ stays Insert Line Below.
+    /// Enter, IndentInline, OutdentInline, Escape, MoveLineUp and MoveLineDown that hand
+    /// the key to `ide_key` and stop it from reaching the editor when an IDE popup takes
+    /// it; then the overlays. Enter counts only without ⌘, ⇧ or the secondary flag, so ⌘↵
+    /// stays Insert Line Below. Move Line Up and Down run as before when no popup takes ⌥↑
+    /// and ⌥↓.
     pub fn apply(self, container: Div) -> Div {
         let route = KeyRoute {
             workspace: self.workspace,
@@ -254,6 +266,8 @@ impl IdeLayer {
             .capture_action(route.listener(|_: &IndentInline, _| Some(IdeKey::Tab)))
             .capture_action(route.listener(|_: &OutdentInline, _| Some(IdeKey::ShiftTab)))
             .capture_action(route.listener(|_: &Escape, _| Some(IdeKey::Escape)))
+            .capture_action(route.listener(|_: &MoveLineUp, _| Some(IdeKey::AltUp)))
+            .capture_action(route.listener(|_: &MoveLineDown, _| Some(IdeKey::AltDown)))
             .children(self.overlays)
     }
 }
@@ -436,7 +450,7 @@ impl Workspace {
     /// exists, so the document snapshot is taken before `ide_edits` sees an edit. The
     /// tab's completion source stays for the life of the tab; it offers the language's
     /// snippets while language tools are off. So does its code-action source, which says
-    /// in the status bar why there are no code actions while language tools are off.
+    /// in a notice why there are no code actions while language tools are off.
     pub(super) fn attach_ide(
         &mut self,
         editor: &Entity<EditorState>,
@@ -1012,11 +1026,59 @@ mod tests {
             IdeKey::Enter,
             IdeKey::Tab,
             IdeKey::ShiftTab,
+            IdeKey::AltUp,
+            IdeKey::AltDown,
         ] {
             assert!(!hints.takes(ours, key), "{key:?}");
         }
         // Blurring the editor closes them, so there is nothing to close elsewhere.
         assert!(!hints.elsewhere(other));
+    }
+
+    #[test]
+    fn parameter_hints_with_overloads_take_option_arrows() {
+        let (ours, other) = (EntityId::from(1), EntityId::from(2));
+        let overloads = KeyClaim {
+            hints: Some(ours),
+            overloads: Some(ours),
+            ..KeyClaim::default()
+        };
+        for key in [IdeKey::AltUp, IdeKey::AltDown, IdeKey::Escape] {
+            assert!(overloads.takes(ours, key), "{key:?}");
+            assert!(!overloads.takes(other, key), "{key:?}");
+        }
+        for key in [IdeKey::Up, IdeKey::Down, IdeKey::Enter, IdeKey::Tab] {
+            assert!(!overloads.takes(ours, key), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn parameter_hints_with_one_signature_leave_option_arrows_to_move_line() {
+        let ours = EntityId::from(1);
+        let one = KeyClaim {
+            hints: Some(ours),
+            ..KeyClaim::default()
+        };
+        assert!(!one.takes(ours, IdeKey::AltUp));
+        assert!(!one.takes(ours, IdeKey::AltDown));
+    }
+
+    #[test]
+    fn an_open_list_leaves_option_arrows_to_the_parameter_hints() {
+        let ours = EntityId::from(1);
+        let open = KeyClaim {
+            list: Some(ours),
+            ..KeyClaim::default()
+        };
+        assert!(!open.takes(ours, IdeKey::AltUp));
+        assert!(!open.takes(ours, IdeKey::AltDown));
+        let both = KeyClaim {
+            hints: Some(ours),
+            overloads: Some(ours),
+            ..open
+        };
+        assert!(both.takes(ours, IdeKey::AltUp));
+        assert!(both.takes(ours, IdeKey::AltDown));
     }
 
     #[test]

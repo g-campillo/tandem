@@ -18,7 +18,7 @@ use tandem_claude::{
     gate,
 };
 use tandem_core::Store;
-use tandem_core::chat::{ChangeSet, ChatPrefs, Decision, NEW_TASK_TITLE, TaskSummary};
+use tandem_core::chat::{ChangeSet, ChatPrefs, Decision, TaskSummary, is_untitled};
 
 /// How long a conversation that no view shows stays idle before its helper closes.
 pub const IDLE_CLOSE: Duration = Duration::from_secs(60);
@@ -252,7 +252,7 @@ impl Conversations {
             for summary in store.chat_tasks(&key)? {
                 // The first message names a task, so only a task that still has the new
                 // task's title can be empty. This reads the items of no other task.
-                if summary.title != NEW_TASK_TITLE {
+                if !is_untitled(&summary.title) {
                     continue;
                 }
                 let items = store.chat_items(&summary.id)?.len();

@@ -10,7 +10,10 @@ use super::conversation::ConversationView;
 use super::fonts::FaceStyle as _;
 use super::ide::{move_selection, scrolled_top, visible_top};
 use super::*;
-use crate::appearance::{Palette, RADIUS_CONTROL, palette, row_height, ui_fonts};
+use crate::appearance::{
+    Palette, RADIUS_CONTROL, RADIUS_SMALL, palette, popup_surface, row_height, selected_text,
+    ui_fonts,
+};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
@@ -231,7 +234,7 @@ impl ConversationView {
             },
             cx,
         );
-        ListRows::Note("Listing the project's files…".to_owned())
+        ListRows::Note("Listing the project’s files…".to_owned())
     }
 
     /// Runs `read` in the background, unless the read of `target` already runs, then hands
@@ -441,25 +444,24 @@ impl ConversationView {
                 .map(|index| list_row(rows, index, index == list.selected, height, &p, cx))
                 .collect(),
         };
-        let card = div()
-            .id("composer-list")
-            .occlude()
-            .w(px(LIST_WIDTH))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .p(px(4.))
-            .rounded(px(RADIUS_CONTROL))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .shadow_lg()
-            .face(&interface)
-            .children(rows)
-            .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
-                cx.stop_propagation();
-                view.scroll_list(event.delta.pixel_delta(px(height)).y, px(height), cx);
-            }));
+        let card = popup_surface(
+            div()
+                .id("composer-list")
+                .occlude()
+                .w(px(LIST_WIDTH))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .p(px(4.)),
+            RADIUS_CONTROL,
+            cx,
+        )
+        .face(&interface)
+        .children(rows)
+        .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+            cx.stop_propagation();
+            view.scroll_list(event.delta.pixel_delta(px(height)).y, px(height), cx);
+        }));
         Some(
             deferred(
                 anchored()
@@ -499,21 +501,24 @@ fn list_row(
     p: &Palette,
     cx: &Context<ConversationView>,
 ) -> AnyElement {
-    let (text, muted) = if selected {
-        (p.selected_foreground, p.selected_foreground.opacity(0.75))
+    let (text, weight) = selected_text(selected, p);
+    let muted = if selected {
+        p.selected_foreground.opacity(0.75)
     } else {
-        (p.foreground, p.secondary_foreground)
+        p.secondary_foreground
     };
     let icon = |name: Lucide| Icon::new(name).with_size(px(14.)).text_color(muted);
     let row = div()
         .id(("composer-list-row", index))
+        .role(Role::ListBoxOption)
+        .aria_selected(selected)
         .h(px(height))
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(6.))
         .px(px(6.))
-        .rounded(px(4.))
+        .rounded(px(RADIUS_SMALL))
         .text_color(text)
         .when(selected, |row| row.bg(p.selected))
         .on_mouse_down(
@@ -544,6 +549,7 @@ fn list_row(
                     .flex_shrink_0()
                     .max_w(px(LIST_WIDTH * 0.5))
                     .truncate()
+                    .font_weight(weight)
                     .child(label),
             )
             .when(!command.hint.is_empty(), |row| {
@@ -574,7 +580,7 @@ fn list_row(
                 (Lucide::File, entry.name.clone())
             };
             row.child(icon(kind))
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().min_w_0().truncate().font_weight(weight).child(name))
         }
         ListRows::Files { rows, .. } => {
             let file = &rows[index];
@@ -584,6 +590,7 @@ fn list_row(
                         .flex_shrink_0()
                         .max_w(px(LIST_WIDTH * 0.5))
                         .truncate()
+                        .font_weight(weight)
                         .child(file.label.clone()),
                 )
                 .child(

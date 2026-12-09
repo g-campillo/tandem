@@ -51,13 +51,12 @@ impl Workspace {
         }
         let wrap = !self.editor_prefs().word_wrap;
         self.set_word_wrap(wrap, window, cx);
-        self.message(
+        self.progress(
             if wrap {
                 "Word wrap on."
             } else {
                 "Word wrap off."
             },
-            false,
             cx,
         );
     }

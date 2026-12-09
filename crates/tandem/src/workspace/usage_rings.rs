@@ -1,13 +1,18 @@
 //! The usage rings under the composer: the session's context, the plan limits and the
-//! prompt cache, each a small ring with a card of details on hover. The rings are their
-//! own view with their own timer, which redraws them just after every whole second while
-//! any ring shows. Each redraw draws the window again, the workspace included, but only
-//! while the window shows the rings: with the chat panel hidden, or the window hidden,
-//! nothing is drawn. Where the row is narrow, the rings show without captions.
+//! prompt cache, each a small ring that opens a card of details when clicked, or pressed
+//! with Space. The rings are their own view with their own timer, which redraws them just
+//! after every whole second while any ring shows. Each redraw draws the window again, the
+//! workspace included, but only while the window shows the rings: with the chat panel
+//! hidden, or the window hidden, nothing is drawn. Where the row is narrow, the rings show
+//! without captions.
 
-use crate::appearance::{Palette, RADIUS_CARD, RADIUS_CONTROL, interface_text, palette, ui_fonts};
+use crate::appearance::{
+    Palette, RADIUS_CARD, RADIUS_CONTROL, TextRole, interface_text, palette, popup_surface,
+    role_size, ui_fonts,
+};
 use gpui_kit::component::ThemeMode;
-use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -19,7 +24,7 @@ use tandem_claude::view::{PartLine, PartTone, StackBar};
 use tandem_claude::{ChatState, UsageState};
 use tandem_core::now_ms;
 
-/// The hover card's narrowest and widest: it fits its longest line in between.
+/// The card's narrowest and widest: it fits its longest line in between.
 const CARD_MIN_WIDTH: f32 = 200.;
 const CARD_MAX_WIDTH: f32 = 340.;
 /// The narrowest a card with the context breakdown is; it grows with the interface font.
@@ -133,32 +138,36 @@ impl UsageRings {
         let color = ring_color(ring.level, p);
         let key = ring.kind.key();
         let caption = self.captions_shown.then(|| {
-            interface_text(-2., cx)
+            interface_text(TextRole::Caption, cx)
                 .text_color(p.secondary_foreground)
                 .child(ring.caption.clone())
         });
-        let trigger = div()
-            .id(SharedString::from(format!("usage-ring-trigger-{key}")))
-            .h_flex()
-            .items_center()
-            .gap(px(4.))
+        // The button carries the ring's name, so the circle has none of its own and is not
+        // read twice.
+        let trigger = Button::new(SharedString::from(format!("usage-ring-trigger-{key}")))
+            .ghost()
             .h(px((face.size + 15.).max(28.)))
             .px(px(5.))
             .rounded(px(RADIUS_CONTROL))
-            .hover(|style| style.bg(p.hover()))
+            .accessibility_label(ring.label.clone())
             .child(
-                ProgressCircle::new(SharedString::from(format!("usage-ring-{key}")))
-                    .value(ring.fill)
-                    .color(color)
-                    .size(px(face.size + 1.))
-                    .accessibility_label(ring.label.clone()),
-            )
-            .children(caption);
-        HoverCard::new(SharedString::from(format!("usage-ring-card-{key}")))
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        ProgressCircle::new(SharedString::from(format!("usage-ring-{key}")))
+                            .value(ring.fill)
+                            .color(color)
+                            .size(px(face.size + 1.)),
+                    )
+                    .children(caption),
+            );
+        // A click, or Space with the ring focused, opens the card; Escape or a click outside
+        // closes it.
+        Popover::new(SharedString::from(format!("usage-ring-card-{key}")))
             .anchor(Anchor::BottomCenter)
             .appearance(false)
-            .open_delay(Duration::from_millis(250))
-            .close_delay(Duration::from_millis(150))
             .trigger(trigger)
             .content(move |_, _, cx| ring_card(&ring, cx))
             .into_any_element()
@@ -337,7 +346,16 @@ fn part_row(part: &PartLine, mode: ThemeMode, size: f32) -> Div {
         )
 }
 
-/// The card shown over a ring: its title, then its lines in the interface face.
+/// A card's note: secondary text at the small size for an interface size of `size`.
+fn note_line(text: String, size: f32, p: Palette) -> Div {
+    div()
+        .text_size(px(role_size(TextRole::Small, size)))
+        .text_color(p.secondary_foreground)
+        .child(text)
+}
+
+/// The card shown over a ring once it is clicked, or pressed with Space: its title, then
+/// its lines in the interface face.
 fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
     let mode = cx.theme().mode;
     let p = palette(mode);
@@ -349,10 +367,7 @@ fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
             .font_weight(FontWeight::MEDIUM)
             .child(text.clone()),
         CardLine::Text(text) => div().child(text.clone()),
-        CardLine::Note(text) => div()
-            .text_size(px(face.size - 1.))
-            .text_color(p.secondary_foreground)
-            .child(text.clone()),
+        CardLine::Note(text) => note_line(text.clone(), face.size, p),
         CardLine::Bar(pct) => div()
             .my(px(2.))
             .h(px(4.))
@@ -373,58 +388,50 @@ fn ring_card(ring: &RingView, cx: &App) -> Stateful<Div> {
         .lines
         .iter()
         .any(|line| matches!(line, CardLine::Part(_)));
-    interface_text(0., cx)
-        .font_features(tabular_figures(&face.features))
-        .id(SharedString::from(format!(
-            "usage-card-{}",
-            ring.kind.key()
-        )))
-        .v_flex()
-        .gap(px(4.))
-        .map(|card| {
-            if wide {
-                card.w(px(breakdown_width(face.size)))
-            } else {
-                card.min_w(px(CARD_MIN_WIDTH)).max_w(px(CARD_MAX_WIDTH))
-            }
-        })
-        .p(px(12.))
-        .line_height(px((face.size * 1.4).round()))
-        .whitespace_normal()
-        .rounded(px(RADIUS_CARD))
-        .border_1()
-        .border_color(p.glass_border)
-        .bg(p.surface)
-        .shadow(vec![BoxShadow {
-            color: p.glass_shadow,
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(16.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .text_color(p.foreground)
-        .child(
-            // A filler rather than `justify_between`, which toolkit rows have not always
-            // honoured.
-            div()
-                .h_flex()
-                .items_center()
-                .gap(px(12.))
-                .child(
+    popup_surface(
+        interface_text(TextRole::Body, cx)
+            .font_features(tabular_figures(&face.features))
+            .id(SharedString::from(format!(
+                "usage-card-{}",
+                ring.kind.key()
+            )))
+            .v_flex()
+            .gap(px(4.))
+            .map(|card| {
+                if wide {
+                    card.w(px(breakdown_width(face.size)))
+                } else {
+                    card.min_w(px(CARD_MIN_WIDTH)).max_w(px(CARD_MAX_WIDTH))
+                }
+            })
+            .p(px(12.))
+            .line_height(px((face.size * 1.4).round()))
+            .whitespace_normal(),
+        RADIUS_CARD,
+        cx,
+    )
+    .child(
+        // A filler rather than `justify_between`, which toolkit rows have not always
+        // honoured.
+        div()
+            .h_flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(ring.title.clone()),
+            )
+            .when_some(ring.aside.clone(), |header, aside| {
+                header.child(div().flex_1()).child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(ring.title.clone()),
+                        .flex_shrink_0()
+                        .text_color(p.secondary_foreground)
+                        .child(aside),
                 )
-                .when_some(ring.aside.clone(), |header, aside| {
-                    header.child(div().flex_1()).child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(p.secondary_foreground)
-                            .child(aside),
-                    )
-                }),
-        )
-        .children(lines)
+            }),
+    )
+    .children(lines)
 }
 
 /// `features` with tabular figures, so a countdown keeps its width as its digits change.
@@ -443,9 +450,9 @@ fn tabular_figures(features: &FontFeatures) -> FontFeatures {
 mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
-    use super::{breakdown_width, palette, part_color, tabular_figures};
+    use super::{breakdown_width, note_line, palette, part_color, tabular_figures};
     use gpui_kit::component::ThemeMode;
-    use gpui_kit::{FontFeatures, Hsla};
+    use gpui_kit::{AbsoluteLength, FontFeatures, Hsla, Styled as _, px};
     use std::sync::Arc;
     use tandem_claude::view::PartTone;
 
@@ -463,6 +470,19 @@ mod tests {
                 ("liga".to_owned(), 0),
                 ("tnum".to_owned(), 1)
             ]
+        );
+    }
+
+    #[test]
+    fn a_cards_note_never_draws_under_the_10px_floor() {
+        let mut note = note_line(
+            "Resets in 2 hours".to_owned(),
+            10.,
+            palette(ThemeMode::Dark),
+        );
+        assert_eq!(
+            note.style().text.font_size,
+            Some(AbsoluteLength::Pixels(px(10.)))
         );
     }
 

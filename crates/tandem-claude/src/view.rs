@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
+use crate::companion::STOPPED_UNEXPECTEDLY;
 use crate::prompts::kind_label;
 use crate::protocol::{ModelChoice, ProgressState};
 use crate::state::{CacheState, ChatState, Connection, Progress, TurnKind};
@@ -87,7 +88,7 @@ pub fn permission_picker(state: &ChatState) -> PermissionPicker {
             "Claude asks before it runs a command that Tandem does not allow by itself."
         }
         PermissionMode::Auto => {
-            "Claude Code's safety check lets routine commands run and asks only about risky ones. A command that runs outside a takeover has no snapshot, so Undo cannot reverse what it changes."
+            "Claude Code’s safety check lets routine commands run and asks only about risky ones. A command that runs outside a takeover has no snapshot, so Undo cannot reverse what it changes."
         }
         PermissionMode::Bypass => {
             "Nothing asks: every command runs, and Claude may edit project files in any turn. Outside a takeover there is no snapshot, so there is no Keep or Undo for what Claude changes."
@@ -117,50 +118,86 @@ pub fn permission_picker(state: &ChatState) -> PermissionPicker {
 pub struct ConnectionNotice {
     pub title: String,
     pub body: String,
+    /// Technical detail, shown smaller under the body.
+    pub detail: Option<String>,
     /// A command for the user to run in a terminal.
     pub command: Option<String>,
     /// Whether a Reconnect button is offered.
     pub can_retry: bool,
+    pub tone: NoticeTone,
 }
 
+/// How the connection card looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeTone {
+    /// Claude is starting: a spinner beside the title.
+    Progress,
+    /// The user can fix it: the warning colours.
+    Warning,
+    /// Claude stopped or refused: the error colours.
+    Error,
+}
+
+/// What the chat shows instead of the composer for `connection`: what happened and the one
+/// thing to do about it. `None` once Claude is ready.
 pub fn connection_notice(connection: &Connection) -> Option<ConnectionNotice> {
-    let notice = |title: &str, body: String, command: Option<String>, can_retry: bool| {
-        Some(ConnectionNotice {
-            title: title.to_owned(),
-            body,
-            command,
-            can_retry,
-        })
+    let notice = |title: &str, body: String, tone: NoticeTone, can_retry: bool| ConnectionNotice {
+        title: title.to_owned(),
+        body,
+        detail: None,
+        command: None,
+        can_retry,
+        tone,
     };
-    match connection {
-        Connection::Ready { .. } => None,
+    Some(match connection {
+        Connection::Ready { .. } => return None,
         Connection::Starting | Connection::Suspended => {
-            notice("Starting Claude…", String::new(), None, false)
+            notice("Starting Claude…", String::new(), NoticeTone::Progress, false)
         }
-        Connection::Unavailable { reason, hint } => {
+        Connection::Unavailable {
+            reason,
+            hint,
+            can_retry,
+        } => {
             let body = if hint.is_empty() {
                 reason.clone()
             } else {
                 format!("{reason} {hint}")
             };
-            notice("Claude is unavailable", body, None, true)
+            notice("Claude is unavailable", body, NoticeTone::Warning, *can_retry)
         }
-        Connection::SignedOut { hint } => notice(
-            "Sign in to Claude",
-            "Tandem uses your Claude subscription through Claude Code. Run this command in a terminal, then press Reconnect.".to_owned(),
-            Some(hint.clone()),
-            true,
-        ),
+        Connection::SignedOut { hint } => ConnectionNotice {
+            command: Some(hint.clone()),
+            ..notice(
+                "Sign in to Claude",
+                "Tandem uses your Claude subscription through Claude Code. Run this command in a terminal, then press Reconnect.".to_owned(),
+                NoticeTone::Warning,
+                true,
+            )
+        },
         Connection::Refused { reason } => notice(
             "Claude subscription required",
             format!(
-                "{reason} Tandem only works with a Claude subscription and never uses an API key."
+                "{reason} Tandem works only with a Claude subscription and never uses an API key. Sign in to Claude Code with a subscription account, then press Reconnect."
             ),
-            None,
+            NoticeTone::Error,
             true,
         ),
-        Connection::Failed { message } => notice("Claude stopped", message.clone(), None, true),
-    }
+        Connection::Failed { message } => {
+            let detail = message
+                .strip_prefix(STOPPED_UNEXPECTEDLY)
+                .map_or(message.as_str(), str::trim_start);
+            ConnectionNotice {
+                detail: (!detail.is_empty()).then(|| detail.to_owned()),
+                ..notice(
+                    "Claude stopped",
+                    "Press Reconnect to start Claude again.".to_owned(),
+                    NoticeTone::Error,
+                    true,
+                )
+            }
+        }
+    })
 }
 
 /// Whether Claude builds in the active task. Its guided cards and the plan's choices are
@@ -262,7 +299,7 @@ pub struct DoneCard {
     pub git: bool,
     /// Claude is connected and no turn runs: Commit and Commit & push work.
     pub can_act: bool,
-    /// No turn runs: Close task works, also without Claude.
+    /// No turn runs: Close conversation works, also without Claude.
     pub can_close: bool,
 }
 
@@ -575,7 +612,7 @@ pub const FENCE_ALIASES: [(&str, &str); 20] = [
     ("javascriptreact", "javascript"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockKind {
     Code,
     Pseudocode,
@@ -1292,27 +1329,39 @@ mod tests {
 
         let starting = connection_notice(&Connection::Starting).unwrap();
         assert_eq!(starting.title, "Starting Claude…");
+        assert_eq!(starting.body, "");
+        assert_eq!(starting.detail, None);
         assert!(!starting.can_retry);
+        assert_eq!(starting.tone, NoticeTone::Progress);
         assert_eq!(connection_notice(&Connection::Suspended), Some(starting));
 
-        let unavailable = connection_notice(&Connection::Unavailable {
+        let offline = connection_notice(&Connection::Unavailable {
             reason: "Claude is switched off for this run.".into(),
             hint: "Unset TANDEM_CLAUDE_OFFLINE and restart Tandem.".into(),
+            can_retry: false,
         })
         .unwrap();
-        assert_eq!(unavailable.title, "Claude is unavailable");
+        assert_eq!(offline.title, "Claude is unavailable");
         assert_eq!(
-            unavailable.body,
+            offline.body,
             "Claude is switched off for this run. Unset TANDEM_CLAUDE_OFFLINE and restart Tandem."
         );
-        assert_eq!(unavailable.command, None);
-        assert!(unavailable.can_retry);
+        assert_eq!(offline.detail, None);
+        assert_eq!(offline.command, None);
+        assert!(!offline.can_retry);
+        assert_eq!(offline.tone, NoticeTone::Warning);
         let no_hint = connection_notice(&Connection::Unavailable {
-            reason: "Node.js 20 or newer was not found.".into(),
+            reason: "Tandem needs Node.js 20 or newer and didn’t find it.".into(),
             hint: String::new(),
+            can_retry: true,
         })
         .unwrap();
-        assert_eq!(no_hint.body, "Node.js 20 or newer was not found.");
+        assert_eq!(
+            no_hint.body,
+            "Tandem needs Node.js 20 or newer and didn’t find it."
+        );
+        assert!(no_hint.can_retry);
+        assert_eq!(no_hint.tone, NoticeTone::Warning);
 
         let signed_out = connection_notice(&Connection::SignedOut {
             hint: "claude auth login".into(),
@@ -1324,7 +1373,9 @@ mod tests {
             "Tandem uses your Claude subscription through Claude Code. Run this command in a terminal, then press Reconnect."
         );
         assert_eq!(signed_out.command.as_deref(), Some("claude auth login"));
+        assert_eq!(signed_out.detail, None);
         assert!(signed_out.can_retry);
+        assert_eq!(signed_out.tone, NoticeTone::Warning);
 
         let refused = connection_notice(&Connection::Refused {
             reason: "Claude Code would bill an API key (ANTHROPIC_API_KEY) instead of your subscription.".into(),
@@ -1333,17 +1384,35 @@ mod tests {
         assert_eq!(refused.title, "Claude subscription required");
         assert_eq!(
             refused.body,
-            "Claude Code would bill an API key (ANTHROPIC_API_KEY) instead of your subscription. Tandem only works with a Claude subscription and never uses an API key."
+            "Claude Code would bill an API key (ANTHROPIC_API_KEY) instead of your subscription. Tandem works only with a Claude subscription and never uses an API key. Sign in to Claude Code with a subscription account, then press Reconnect."
         );
+        assert_eq!(refused.detail, None);
         assert!(refused.can_retry);
+        assert_eq!(refused.tone, NoticeTone::Error);
 
         let failed = connection_notice(&Connection::Failed {
-            message: "Claude stopped unexpectedly.".into(),
+            message: "Claude stopped unexpectedly. The Claude helper stopped.".into(),
         })
         .unwrap();
         assert_eq!(failed.title, "Claude stopped");
-        assert_eq!(failed.body, "Claude stopped unexpectedly.");
+        assert_eq!(failed.body, "Press Reconnect to start Claude again.");
+        assert_eq!(failed.detail.as_deref(), Some("The Claude helper stopped."));
         assert!(failed.can_retry);
+        assert_eq!(failed.tone, NoticeTone::Error);
+        let no_detail = connection_notice(&Connection::Failed {
+            message: "Claude stopped unexpectedly.".into(),
+        })
+        .unwrap();
+        assert_eq!(no_detail.body, "Press Reconnect to start Claude again.");
+        assert_eq!(no_detail.detail, None);
+        let spawn_failed = connection_notice(&Connection::Failed {
+            message: "No such file or directory (os error 2)".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            spawn_failed.detail.as_deref(),
+            Some("No such file or directory (os error 2)")
+        );
     }
 
     #[test]

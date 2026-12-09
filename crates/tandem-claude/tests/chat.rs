@@ -810,6 +810,31 @@ fn a_task_that_already_has_a_title_is_not_named() {
 }
 
 #[test]
+fn a_conversation_saved_as_new_task_is_still_named_by_its_first_message() {
+    let mut harness = Harness::new();
+    let key = harness.key();
+    harness.with_store(|store| {
+        let mut task = store.create_chat_task(&key).unwrap();
+        // The title new conversations had before they were called conversations.
+        task.title = "New task".into();
+        store.save_chat_task(&task).unwrap();
+    });
+    harness.start(
+        &[
+            preamble(),
+            turn_ok(),
+            vec![assistant("ok"), turn_finished(3, "completed")],
+        ]
+        .concat(),
+    );
+    harness.wait_ready();
+    harness.send(Command::Send("Add a --json flag".into()));
+    let state = finished_with(&harness, "ok");
+    assert_eq!(state.task.as_ref().unwrap().title, "Add a --json flag");
+    harness.finish();
+}
+
+#[test]
 fn a_long_first_message_is_cut_before_naming_and_a_long_name_is_cut() {
     let mut harness = Harness::new();
     harness.name_tasks = true;
@@ -1663,6 +1688,7 @@ fn another_protocol_version_is_unavailable() {
         Connection::Unavailable {
             reason: "The Claude helper speaks protocol 2; this Tandem needs 1.".into(),
             hint: "Reinstall Tandem, or run npm ci in the helper folder.".into(),
+            can_retry: false,
         }
     );
     assert!(harness.sent_of("open_session").is_empty());
@@ -1890,6 +1916,7 @@ fn offline_never_starts_the_helper() {
         Connection::Unavailable {
             reason: "Claude is switched off for this run.".into(),
             hint: "Unset TANDEM_CLAUDE_OFFLINE and restart Tandem.".into(),
+            can_retry: false,
         }
     );
     assert!(state.task.is_some(), "the task still loads offline");

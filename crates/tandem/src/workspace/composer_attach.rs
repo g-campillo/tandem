@@ -43,7 +43,7 @@ impl ConversationView {
                     Ok(Ok(Some(paths))) => view.attach_paths(paths, cx),
                     Ok(Ok(None)) => {}
                     _ => cx.emit(ConversationRequest::Refused(
-                        "Could not open the file picker.".to_owned(),
+                        failures::FILE_PICKER.to_owned(),
                     )),
                 });
             })
@@ -104,7 +104,8 @@ impl ConversationView {
 }
 
 /// A file attached to a message: its icon and name, then `remove` when it can be taken
-/// off. The tooltip shows its whole path.
+/// off. The tooltip shows its whole path. Assistive tech reads the chip as a group named
+/// after the file, with the whole path as its description.
 pub(super) fn attachment_chip(
     id: impl Into<ElementId>,
     attachment: &Attachment,
@@ -119,8 +120,13 @@ pub(super) fn attachment_chip(
         AttachmentKind::Pdf => Lucide::File,
     };
     let path = SharedString::from(attachment.path.clone());
+    let name = chip_label(&attachment.path);
     div()
         .id(id)
+        // A div without a role is left out of the accessibility tree, and its description
+        // with it.
+        .role(Role::Group)
+        .aria_label(name.clone())
         .h(px(24.))
         .flex()
         .items_center()
@@ -130,6 +136,7 @@ pub(super) fn attachment_chip(
         .border_1()
         .border_color(p.border)
         .bg(p.surface)
+        .aria_description(path.clone())
         .tooltip(move |window, cx| {
             Tooltip::new(path.clone())
                 .face_family(&face)
@@ -140,13 +147,7 @@ pub(super) fn attachment_chip(
                 .size(px(14.))
                 .text_color(p.secondary_foreground),
         )
-        .child(
-            div()
-                .min_w_0()
-                .max_w(px(180.))
-                .truncate()
-                .child(chip_label(&attachment.path)),
-        )
+        .child(div().min_w_0().max_w(px(180.)).truncate().child(name))
         .children(remove)
         .into_any_element()
 }

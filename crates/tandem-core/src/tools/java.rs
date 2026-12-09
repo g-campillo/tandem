@@ -98,7 +98,7 @@ fn build_notes(project: &Path, home: &Path) -> Vec<ToolNote> {
         };
         return vec![ToolNote {
             text: format!(
-                "{offline} Not downloaded yet: {}. Run this in the project folder, then choose Restart Java Tools.",
+                "{offline} Not downloaded yet: {}. Run this in the project folder, then choose Restart Java tools.",
                 missing.join(", ")
             ),
             command: Some(format!("{maven} dependency:resolve")),
@@ -120,7 +120,7 @@ fn build_notes(project: &Path, home: &Path) -> Vec<ToolNote> {
         };
         return vec![ToolNote {
             text: format!(
-                "{offline} This Gradle project has not been built here yet. Run this in the project folder, then choose Restart Java Tools."
+                "{offline} This Gradle project has not been built here yet. Run this in the project folder, then choose Restart Java tools."
             ),
             command: Some(command.into()),
         }];
@@ -564,7 +564,7 @@ mod tests {
         assert_eq!(
             build_notes(project, home),
             vec![ToolNote {
-                text: "Tandem imports Java projects offline, so their libraries resolve only once a build has downloaded them. Not downloaded yet: org.jsoup:jsoup:1.18.3. Run this in the project folder, then choose Restart Java Tools.".into(),
+                text: "Tandem imports Java projects offline, so their libraries resolve only once a build has downloaded them. Not downloaded yet: org.jsoup:jsoup:1.18.3. Run this in the project folder, then choose Restart Java tools.".into(),
                 command: Some("mvn dependency:resolve".into()),
             }]
         );

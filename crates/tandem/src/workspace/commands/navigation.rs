@@ -1,9 +1,11 @@
 //! Commands that move between tabs, problems, search matches, lines and earlier locations.
-use super::history::{Location, NavHistory, parse_line_target};
+use super::history::{Location, NavHistory, go_to_line_target};
 use super::*;
+use crate::appearance::{TextRole, interface_text, palette};
 use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{RopeExt as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, RopeExt as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use std::cell::Cell;
 
 /// The tab after (or before) `active` among `count` tabs, wrapping around.
@@ -38,6 +40,11 @@ fn next_problem(lines: &[usize], current: usize, forward: bool) -> Option<usize>
             .max()
             .or_else(|| lines.max())
     }
+}
+
+/// What the Go to Line dialog says under a number it cannot use.
+pub fn go_to_line_hint(lines: usize) -> String {
+    format!("Enter a line from 1 to {lines}, or line:column.")
 }
 
 impl Workspace {
@@ -219,7 +226,7 @@ impl Workspace {
             .flatten()
             .map(|tab| tab.editor.clone());
         let Some(editor) = editor else {
-            self.message("Open a file first.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         if window.has_active_dialog(cx) {
@@ -238,6 +245,7 @@ impl Workspace {
             input.set_value("", window, cx);
             input.set_placeholder(format!("Line or line:column (1–{lines})"), window, cx);
         });
+        self.commands.line_error = false;
         let weak = cx.entity().downgrade();
         let first = Cell::new(true);
         // Dialogs are drawn outside the workspace, so they do not inherit its font features.
@@ -247,37 +255,54 @@ impl Workspace {
                 input.focus_handle(cx).focus(window, cx);
             }
             let weak = weak.clone();
+            let line_error = weak
+                .upgrade()
+                .is_some_and(|view| view.read(cx).commands.line_error);
+            let p = palette(cx.theme().mode);
             // Enter in the single-line input reaches the dialog's Confirm binding, which
-            // calls `on_ok`; returning `true` closes the dialog.
+            // calls `on_ok`; returning `true` closes the dialog, and `false` keeps it open
+            // with the input for another try.
             dialog
-                .title("Go to Line")
+                .title("Go to line")
                 .face_family(&face)
                 .w(px(360.))
-                .child(Input::new(&input))
+                .child(Input::new(&input).aria_label("Line number"))
+                .when(line_error, |dialog| {
+                    dialog.child(
+                        interface_text(TextRole::Small, cx)
+                            .mt_2()
+                            .text_color(p.error)
+                            .child(go_to_line_hint(lines)),
+                    )
+                })
                 .on_ok(move |_, window, cx| {
-                    let _ = weak.update(cx, |view, cx| view.confirm_go_to_line(window, cx));
-                    true
+                    weak.update(cx, |view, cx| view.confirm_go_to_line(window, cx))
+                        .unwrap_or(true)
                 })
         });
     }
 
-    /// Moves the cursor to the line (and column) typed into the Go to Line dialog.
-    fn confirm_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Moves the cursor to the line (and column) typed into the Go to Line dialog. Returns
+    /// false, so the dialog stays open, when the entry is not a line of the file, and
+    /// marks the entry for the dialog's hint; true otherwise, including when the file has
+    /// closed meanwhile and there is nothing to move.
+    fn confirm_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(input) = self.commands.line_input.clone() else {
-            return;
+            return true;
         };
         let Some(editor) = self
             .active
             .and_then(|i| self.tabs.get(i))
             .map(|tab| tab.editor.clone())
         else {
-            return;
+            return true;
         };
         let value = input.read(cx).value();
         let lines = editor.read(cx).text().lines_len();
-        let Some((line, column)) = parse_line_target(&value, lines) else {
-            self.message("Enter a line number.", false, cx);
-            return;
+        let Some((line, column)) = go_to_line_target(&value, lines) else {
+            self.commands.line_error = true;
+            cx.notify();
+            return false;
         };
         self.record_jump(cx);
         editor.update(cx, |editor, cx| {
@@ -285,6 +310,7 @@ impl Workspace {
             editor.unfold_at(position, cx);
             editor.set_cursor_position(position, window, cx);
         });
+        true
     }
 }
 
@@ -292,7 +318,7 @@ impl Workspace {
 mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
-    use super::{cycle, next_problem};
+    use super::{cycle, go_to_line_hint, next_problem};
 
     #[test]
     fn cycle_moves_forward_and_backward_in_the_middle() {
@@ -354,6 +380,14 @@ mod tests {
         assert_eq!(next_problem(&lines, 15, false), Some(10));
         assert_eq!(next_problem(&lines, 21, true), Some(3));
         assert_eq!(next_problem(&lines, 2, false), Some(20));
+    }
+
+    #[test]
+    fn go_to_line_hint_names_the_range() {
+        assert_eq!(
+            go_to_line_hint(120),
+            "Enter a line from 1 to 120, or line:column."
+        );
     }
 
     #[test]

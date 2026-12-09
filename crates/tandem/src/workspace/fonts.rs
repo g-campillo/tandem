@@ -33,9 +33,11 @@ pub trait FaceStyle: Styled + Sized {
         self.face_sized(face, face.size)
     }
 
-    /// Draws the element's text in `face`'s family and features at `size` pixels.
+    /// Draws the element's text in `face`'s family and features at `size` pixels, or at
+    /// `MIN_TEXT_SIZE` when `size` is smaller.
     fn face_sized(self, face: &Face, size: f32) -> Self {
-        self.face_family(face).text_size(px(size))
+        self.face_family(face)
+            .text_size(px(size.max(crate::appearance::MIN_TEXT_SIZE)))
     }
 
     /// Draws the element's text in `face`'s family and features, leaving its size to the
@@ -413,6 +415,16 @@ mod tests {
         assert_eq!(
             element.style().text.font_size,
             Some(AbsoluteLength::Pixels(px(11.)))
+        );
+    }
+
+    #[test]
+    fn a_face_never_draws_text_under_the_10px_floor() {
+        let code = face("Menlo", 13., false);
+        let mut element = div().face_sized(&code, 8.);
+        assert_eq!(
+            element.style().text.font_size,
+            Some(AbsoluteLength::Pixels(px(10.)))
         );
     }
 

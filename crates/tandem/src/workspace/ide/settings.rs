@@ -9,7 +9,7 @@ const WORD_WRAP_NOTE: &str =
     "Off: long lines scroll sideways. ⌥Z turns it on or off from the editor.";
 const FORMAT_ON_SAVE_NOTE: &str =
     "⌘S formats the file with its language server first. Save All does not format.";
-const SNIPPETS_NOTE: &str = "VS Code's format: one file per language id, such as rust.json, or all.json for every language.";
+const SNIPPETS_NOTE: &str = "VS Code’s format: one file per language id, such as rust.json, or all.json for every language.";
 
 /// Counts the saved changes to the editor settings. Each Workspace observes it and reads
 /// the settings from the store again, so a change made in one project holds in all of them.
@@ -39,7 +39,7 @@ impl Workspace {
     /// Changes the editor settings with `change` and saves them, then tells every
     /// Workspace to read them again. The change applies to the settings the store holds
     /// now, so a change made in another Workspace is not lost. It holds for this session
-    /// even when it could not be saved, which the status bar then says.
+    /// even when it could not be saved, which a notification then says.
     fn change_editor_prefs(
         &mut self,
         change: impl FnOnce(&mut EditorPrefs),
@@ -67,11 +67,7 @@ impl Workspace {
                     .map_or(0, |version| version.0);
                 cx.set_global(EditorPrefsVersion(version.wrapping_add(1)));
             }
-            Err(error) => self.message(
-                format!("Could not save the editor settings: {error:#}"),
-                true,
-                cx,
-            ),
+            Err(error) => self.fail(failures::SAVE_EDITOR_SETTINGS, error, cx),
         }
         cx.notify();
     }
@@ -95,18 +91,14 @@ impl Workspace {
     fn reveal_snippets_folder(&mut self, cx: &mut Context<Self>) {
         let folder = self.store.lock().unwrap().directory.join("snippets");
         if let Err(error) = std::fs::create_dir_all(&folder) {
-            self.message(
-                format!("Could not create the snippets folder: {error}"),
-                true,
-                cx,
-            );
+            self.fail(failures::SNIPPETS_FOLDER, error, cx);
             return;
         }
         if let Err(error) = std::process::Command::new("/usr/bin/open")
             .arg(folder)
             .spawn()
         {
-            self.message(format!("Could not open location: {error}"), true, cx);
+            self.fail(failures::SHOW_IN_FINDER, error, cx);
         }
     }
 
@@ -153,14 +145,14 @@ impl Workspace {
                 switch("Parameter names", prefs.parameter_hints, |prefs, on| {
                     prefs.parameter_hints = on
                 })
-                .description("The names of the parameters the line's arguments go to.")
+                .description("The names of the parameters the line’s arguments go to.")
                 .keywords(["inlay hints", "parameter hints", "arguments"]),
             ]);
         let snippets = SettingGroup::new().title("Snippets").item(
             SettingItem::new(
                 "Your snippets",
                 action_field(
-                    "Reveal Snippets Folder",
+                    "Reveal snippets folder",
                     Some(IconName::FolderOpen),
                     &weak,
                     |view, _, cx| view.reveal_snippets_folder(cx),

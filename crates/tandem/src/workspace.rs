@@ -40,16 +40,22 @@ pub(crate) use chrome_logic::tooltip;
 pub(crate) use conversation::{ConversationLayout, ConversationRequest, ConversationView};
 pub(crate) use ide::EditorPrefsVersion;
 use look::LookUi;
-pub(crate) use look::{SharedLook, apply_look_to_window, terminal_font};
+pub(crate) use look::{
+    DisplayGlobal, SharedLook, apply_look_to_window, refresh_display, terminal_font,
+};
 use panes::PaneUi;
 pub(crate) use panes::SharedPanes;
 pub use panes::SwapPanes;
+pub(crate) use settings::SettingsPageKey;
 use settings::SettingsUi;
 pub use settings::runtime_status;
 use tools::Development;
 
+use crate::confirm::{Confirm, open_confirm};
+use crate::failures;
 use crate::routing::{self, Target};
 use anyhow::{Context as _, Result, anyhow};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{
     EditorState, InputEditsEvent, InputEvent, InputState, Position, TabSize,
 };
@@ -81,6 +87,7 @@ actions!(
         CloseFile,
         ToggleTerminal,
         Changes,
+        UseDiskVersion,
         ZoomIn,
         ZoomOut,
         FormatFile,
@@ -92,12 +99,29 @@ actions!(
         NewTask,
         StopClaude,
         ShowProblems,
-        CheckMyWork
+        CheckMyWork,
+        AllowPermission,
+        DenyPermission
     ]
 );
 
 /// Claude edits the files on disk during a takeover, so the editor writes none of them.
 const TAKEOVER_SAVE_PAUSED: &str = "Claude is editing files; saving is paused.";
+
+/// What a command that works on the open file says when no file is open.
+const OPEN_FILE_FIRST: &str = "Open a file first.";
+
+/// What ⌘W says on a tab with unsaved changes while a dialog is open.
+const CLOSE_DIALOG_FIRST: &str = "Close the open dialog first.";
+
+/// How a message from the editor shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    /// Something failed: a notification that stays until the user closes it.
+    Error,
+    /// A refusal or a short outcome: a notification that hides by itself.
+    Info,
+}
 
 /// What a Workspace asks of the Shell that shows it.
 pub(crate) enum WorkspaceEvent {
@@ -105,6 +129,12 @@ pub(crate) enum WorkspaceEvent {
     OpenFolder(PathBuf),
     /// Open the Settings window.
     OpenSettings,
+    /// Show this message in a notification, with `detail` (the error) under it.
+    Notice {
+        text: String,
+        kind: NoticeKind,
+        detail: Option<String>,
+    },
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -113,10 +143,7 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 /// temporarily absent from the view tree (for example while showing a diff). The Shell
 /// installs the commands that also work in the Agents view (`shell::install_actions`).
 pub fn install_actions(cx: &mut App) {
-    routing::on_workspace::<ShowRecent>(cx, |v, _, c| {
-        v.show_recent = !v.show_recent;
-        c.notify();
-    });
+    routing::on_workspace::<ShowRecent>(cx, |v, w, c| v.open_recent(w, c));
     routing::on_workspace::<Save>(cx, |v, w, c| v.save_formatted(w, c));
     routing::on_workspace::<SaveAll>(cx, |v, _, c| v.save_all(c));
     routing::on_workspace::<SaveCopy>(cx, |v, w, c| v.save_copy(w, c));
@@ -125,17 +152,19 @@ pub fn install_actions(cx: &mut App) {
     routing::on_workspace::<FindInFile>(cx, |v, w, c| v.find_in_file(false, w, c));
     routing::on_workspace::<ReplaceInFile>(cx, |v, w, c| v.find_in_file(true, w, c));
     routing::on_workspace::<NewFile>(cx, |v, w, c| v.set_sidebar(Sidebar::New, w, c));
-    // ⌘W closes the Settings window when it is in front, and the active file otherwise.
+    // ⌘W closes the Settings window when it is in front, the active file when the Code view
+    // has one, and the window otherwise.
     cx.on_action(|_: &CloseFile, cx| match routing::action_target(cx) {
         Target::Settings(settings) => cx.defer(move |cx| {
             let _ = settings.update(cx, |_, window, _| window.remove_window());
         }),
         Target::Root(handle) => {
-            routing::defer_on_workspace(handle, |v, w, c| v.close_file(false, w, c), cx)
+            routing::defer_on_shell(handle, |s, w, c| s.close_file_or_window(w, c), cx)
         }
         Target::Nothing => {}
     });
     routing::on_workspace::<Changes>(cx, |v, w, c| v.show_diff(w, c));
+    routing::on_workspace::<UseDiskVersion>(cx, |v, w, c| v.use_disk(w, c));
     routing::on_workspace::<ZoomIn>(cx, |v, w, c| v.zoom(1.0, w, c));
     routing::on_workspace::<ZoomOut>(cx, |v, w, c| v.zoom(-1.0, w, c));
     routing::on_workspace::<ToggleChat>(cx, |v, _, c| {
@@ -196,7 +225,6 @@ pub struct Workspace {
     status: String,
     error: bool,
     recent: Vec<String>,
-    show_recent: bool,
     panes: PaneUi,
     look: LookUi,
     look_controls: settings_look::LookControls,
@@ -219,7 +247,6 @@ pub struct Workspace {
     /// The visible tab of the panel below the editor; `None` hides the panel.
     bottom: Option<BottomTab>,
     diff: Option<Entity<EditorState>>,
-    close_pending: bool,
     hover: Entity<hover::HoverTip>,
     ide: ide::IdeUi,
     dev: Development,
@@ -300,7 +327,6 @@ impl Workspace {
             status: "Open a folder to start. Editing works without AI.".into(),
             error: false,
             recent,
-            show_recent: false,
             panes,
             look,
             look_controls,
@@ -321,11 +347,10 @@ impl Workspace {
             terminal: None,
             bottom: None,
             diff: None,
-            close_pending: false,
             hover: cx.new(hover::HoverTip::new),
             ide: ide::IdeUi::default(),
         };
-        view.apply_window_look(window);
+        view.apply_window_look(window, cx);
         view.apply_fonts(cx);
         let weak = cx.entity().downgrade();
         window
@@ -387,9 +412,48 @@ impl Workspace {
         }
     }
 
+    /// Shows `text` in a notification: an error stays until the user closes it, any other
+    /// message hides by itself.
     pub(crate) fn message(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         self.status = text.into();
         self.error = error;
+        if !self.status.is_empty() {
+            let kind = if error {
+                NoticeKind::Error
+            } else {
+                NoticeKind::Info
+            };
+            cx.emit(WorkspaceEvent::Notice {
+                text: self.status.clone(),
+                kind,
+                detail: None,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Reports a failure: `summary` (from `failures`) titles an error notification whose
+    /// body is the error, with its causes.
+    pub(crate) fn fail(
+        &mut self,
+        summary: &str,
+        error: impl std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = summary.to_owned();
+        self.error = true;
+        cx.emit(WorkspaceEvent::Notice {
+            text: summary.to_owned(),
+            kind: NoticeKind::Error,
+            detail: Some(format!("{error:#}")),
+        });
+        cx.notify();
+    }
+
+    /// Records what runs now, which no notification shows: the work shows on screen by itself.
+    pub(crate) fn progress(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.status = text.into();
+        self.error = false;
         cx.notify();
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -445,8 +509,8 @@ impl Workspace {
         }
         Ok(())
     }
-    /// Saves the drafts and the layout before the window closes. Refuses, with the reason in
-    /// the status bar, while a file operation runs.
+    /// Saves the drafts and the layout before the window closes. Refuses, with a notice
+    /// that says why, while a file operation runs.
     pub fn flush_for_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.tabs.iter().any(|t| t.saving) || self.loading || self.copy_inflight {
             self.message(
@@ -461,11 +525,7 @@ impl Workspace {
         match self.flush(cx) {
             Ok(()) => true,
             Err(error) => {
-                self.message(
-                    format!("Could not preserve drafts: {error:#}. The window remains open."),
-                    true,
-                    cx,
-                );
+                self.fail(failures::KEEP_DRAFTS_CLOSE_WINDOW, error, cx);
                 false
             }
         }
@@ -494,12 +554,40 @@ impl Workspace {
                 view.checkpoint_inflight = false;
                 match result {
                     Ok(()) => view.checkpointed = view.checkpointed.max(generation),
-                    Err(error) => view.message(format!("Draft backup failed: {error:#}"), true, cx),
+                    Err(error) => view.fail(failures::BACK_UP_DRAFTS, error, cx),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Whether the Code view's terminal runs a command.
+    pub(crate) fn terminal_busy(&self, cx: &App) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.read(cx).is_busy())
+    }
+
+    /// Whether a file is open in a tab: ⌘W then closes it rather than the window.
+    pub(crate) fn has_tab(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Fills in what the menu bar needs from this Workspace (`commands::MenuState`).
+    pub(crate) fn fill_menu_state(&self, state: &mut commands::MenuState) {
+        use commands::Check;
+        state.has_tab = self.has_tab();
+        let on = [
+            (self.chat.visible, Check::Chat),
+            (self.commands.explorer_visible, Check::Explorer),
+            (self.bottom.is_some(), Check::Panel),
+            (self.bottom == Some(BottomTab::Terminal), Check::Terminal),
+            (self.editor_prefs().word_wrap, Check::WordWrap),
+        ];
+        state
+            .on
+            .extend(on.into_iter().filter(|(on, _)| *on).map(|(_, check)| check));
     }
 
     /// Opens the project at `path`, once, when the Workspace is created: the Shell shows
@@ -513,11 +601,7 @@ impl Workspace {
             );
             return;
         }
-        if self
-            .terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal.read(cx).is_busy())
-        {
+        if self.terminal_busy(cx) {
             self.message(
                 "A terminal command is running. Interrupt it before switching projects.",
                 true,
@@ -534,11 +618,7 @@ impl Workspace {
             return;
         }
         if let Err(error) = self.flush(cx) {
-            self.message(
-                format!("Could not preserve current drafts: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::KEEP_DRAFTS_SWITCH, error, cx);
             return;
         }
         self.epoch += 1;
@@ -548,54 +628,141 @@ impl Workspace {
         // event must not become a source edit in a workspace being replaced.
         self.query.update(cx, |query, cx| query.focus(window, cx));
         self.search_cancel.store(true, Ordering::Relaxed);
-        self.message("Opening project and recovering workspace…", false, cx);
+        self.progress("Opening project and recovering workspace…", cx);
         let store = self.store.clone();
         let operation = cx.background_spawn(async move { load_project(path, store) });
         let weak = cx.entity().downgrade();
-        window.spawn(cx, async move |cx| {
-            let result = operation.await;
-            let _ = weak.update_in(cx, |view, window, cx| {
-                if view.epoch != epoch { return; } view.loading = false;
-                match result {
-                    Err(error) => view.message(format!("Cannot open project: {error:#}"), true, cx),
-                    Ok(loaded) => {
-                        if view.project.as_ref().is_some_and(|current| current.root == loaded.project.root) {
-                            view.index = loaded.index; view.show_recent = false;
-                            view.go_to_line(None, window, cx);
-                            view.message("Project already open; existing tabs and undo history kept.", false, cx);
-                            return;
-                        }
-                        // Capture any edit that arrived between the initial
-                        // checkpoint and the loading-state render.
-                        if let Err(error) = view.flush(cx) {
-                            view.message(format!("Project switch stopped; drafts could not be preserved: {error:#}"), true, cx);
-                            return;
-                        }
-                        view.stop_language(cx);
-                        view.clear_chat_host(cx);
-                        view.tabs.clear(); view.active = None; view.diff = None; view.close_pending = false; view.branch = None;
-                        view.terminal = None; view.bottom = None; view._watcher = None;
-                        view.project = Some(loaded.project.clone()); view.index = loaded.index; view.show_recent = false;
-                        view.dev.reset(loaded.tools, window, cx);
-                        view.host_conversations(cx);
-                        view.expanded.clear(); view.search_hits.clear();
-                        view.set_sidebar(Sidebar::Files, window, cx);
-                        for document in loaded.documents { view.add_tab(document, window, cx); }
-                        view.active = loaded.state.active.and_then(|path| view.tabs.iter().position(|t| t.document.path == path)).or_else(|| (!view.tabs.is_empty()).then_some(0));
-                        let signal = view.disk_events.clone(); let source_generation=view.source_generation.clone(); let watched_root = loaded.project.root.clone();
-                        if let Ok(mut watcher) = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                            if let Ok(event) = event && event.paths.iter().any(|path| !path.strip_prefix(&watched_root).unwrap_or(path).components().any(|part| matches!(part.as_os_str().to_str(), Some("target" | ".git" | "node_modules" | ".tandem-local")))) { source_generation.fetch_add(1,Ordering::Relaxed); signal.store(true, Ordering::Relaxed); }
-                        }) && watcher.watch(&loaded.project.root, notify::RecursiveMode::Recursive).is_ok() { view._watcher = Some(watcher); }
-                        view.recent.retain(|root| root != loaded.project.key()); view.recent.insert(0, loaded.project.key().into()); view.recent.truncate(12);
-                        let recovered = view.tabs.iter().filter(|t| t.document.recovered).count();
-                        let message = if !loaded.warnings.is_empty() { loaded.warnings.join(" · ") } else if recovered > 0 { format!("Recovered {recovered} unsaved draft(s). Project files were not changed.") } else { format!("{} file{} · local editing ready", view.index.files.len(), if view.index.files.len() == 1 { "" } else { "s" }) };
-                        view.last_index = Instant::now(); view.go_to_line(None, window, cx); view.changed(cx); view.message(message, !loaded.warnings.is_empty(), cx);
-                        view.discover_tools(cx);
+        window
+            .spawn(cx, async move |cx| {
+                let result = operation.await;
+                let _ = weak.update_in(cx, |view, window, cx| {
+                    if view.epoch != epoch {
+                        return;
                     }
-                }
-            });
-            let _ = weak.update_in(cx, |view, window, cx| view.run_after_load(window, cx));
-        }).detach();
+                    view.loading = false;
+                    match result {
+                        Err(error) => view.fail(failures::OPEN_PROJECT, error, cx),
+                        Ok(loaded) => {
+                            if view
+                                .project
+                                .as_ref()
+                                .is_some_and(|current| current.root == loaded.project.root)
+                            {
+                                view.index = loaded.index;
+                                view.go_to_line(None, window, cx);
+                                view.message(
+                                    "Project already open; existing tabs and undo history kept.",
+                                    false,
+                                    cx,
+                                );
+                                return;
+                            }
+                            // Capture any edit that arrived between the initial
+                            // checkpoint and the loading-state render.
+                            if let Err(error) = view.flush(cx) {
+                                view.fail(failures::KEEP_DRAFTS_SWITCH, error, cx);
+                                return;
+                            }
+                            view.stop_language(cx);
+                            view.clear_chat_host(cx);
+                            view.tabs.clear();
+                            view.active = None;
+                            view.diff = None;
+                            view.branch = None;
+                            view.terminal = None;
+                            view.bottom = None;
+                            view._watcher = None;
+                            view.project = Some(loaded.project.clone());
+                            view.index = loaded.index;
+                            view.dev.reset(loaded.tools, window, cx);
+                            view.host_conversations(cx);
+                            view.expanded.clear();
+                            view.search_hits.clear();
+                            view.set_sidebar(Sidebar::Files, window, cx);
+                            for document in loaded.documents {
+                                view.add_tab(document, window, cx);
+                            }
+                            view.active = loaded
+                                .state
+                                .active
+                                .and_then(|path| {
+                                    view.tabs.iter().position(|t| t.document.path == path)
+                                })
+                                .or_else(|| (!view.tabs.is_empty()).then_some(0));
+                            let signal = view.disk_events.clone();
+                            let source_generation = view.source_generation.clone();
+                            let watched_root = loaded.project.root.clone();
+                            if let Ok(mut watcher) = notify::recommended_watcher(
+                                move |event: notify::Result<notify::Event>| {
+                                    if let Ok(event) = event
+                                        && event.paths.iter().any(|path| {
+                                            !path
+                                                .strip_prefix(&watched_root)
+                                                .unwrap_or(path)
+                                                .components()
+                                                .any(|part| {
+                                                    matches!(
+                                                        part.as_os_str().to_str(),
+                                                        Some(
+                                                            "target"
+                                                                | ".git"
+                                                                | "node_modules"
+                                                                | ".tandem-local"
+                                                        )
+                                                    )
+                                                })
+                                        })
+                                    {
+                                        source_generation.fetch_add(1, Ordering::Relaxed);
+                                        signal.store(true, Ordering::Relaxed);
+                                    }
+                                },
+                            ) && watcher
+                                .watch(&loaded.project.root, notify::RecursiveMode::Recursive)
+                                .is_ok()
+                            {
+                                view._watcher = Some(watcher);
+                            }
+                            view.recent.retain(|root| root != loaded.project.key());
+                            view.recent.insert(0, loaded.project.key().into());
+                            view.recent.truncate(12);
+                            let recovered =
+                                view.tabs.iter().filter(|t| t.document.recovered).count();
+                            view.last_index = Instant::now();
+                            view.go_to_line(None, window, cx);
+                            view.changed(cx);
+                            if !loaded.warnings.is_empty() {
+                                view.message(loaded.warnings.join(" · "), true, cx);
+                            } else if recovered > 0 {
+                                view.message(
+                                    format!(
+                                        "Recovered {}. Project files were not changed.",
+                                        chrome_logic::count(
+                                            recovered,
+                                            "unsaved draft",
+                                            "unsaved drafts"
+                                        )
+                                    ),
+                                    false,
+                                    cx,
+                                );
+                            } else {
+                                view.progress(
+                                    format!(
+                                        "{} file{} · local editing ready",
+                                        view.index.files.len(),
+                                        if view.index.files.len() == 1 { "" } else { "s" }
+                                    ),
+                                    cx,
+                                );
+                            }
+                            view.discover_tools(cx);
+                        }
+                    }
+                });
+                let _ = weak.update_in(cx, |view, window, cx| view.run_after_load(window, cx));
+            })
+            .detach();
     }
 
     fn add_tab(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
@@ -647,7 +814,6 @@ impl Workspace {
         self.attach_ide(&editor, language, unit, window, cx);
         self.active = Some(self.tabs.len() - 1);
         self.diff = None;
-        self.close_pending = false;
         self.changed(cx);
         self.sync_language(cx);
     }
@@ -692,7 +858,7 @@ impl Workspace {
                 if view.epoch != epoch { return; }
                 match result {
                     Ok(document) => { let recovered = document.recovered; view.add_tab(document, window, cx); view.go_to_line(line, window, cx); view.apply_step_reveal(window, cx); if recovered { view.message("Recovered an unsaved draft; inspect disk differences before saving.", false, cx); } }
-                    Err(error) => view.message(format!("Cannot open file: {error:#}"), true, cx),
+                    Err(error) => view.fail(failures::OPEN_FILE, error, cx),
                 }
             });
         }).detach();
@@ -717,7 +883,6 @@ impl Workspace {
         self.active = Some(index);
         self.invalidate_language(cx);
         self.diff = None;
-        self.close_pending = false;
         self.go_to_line(None, window, cx);
         self.changed(cx);
     }
@@ -754,7 +919,7 @@ impl Workspace {
                 );
             (saved, conflict)
         });
-        self.message("Saving…", false, cx);
+        self.progress("Saving…", cx);
         cx.spawn(async move |view, cx| {
             let (result, conflict) = operation.await;
             let _ = view.update(cx, |view, cx| {
@@ -779,11 +944,12 @@ impl Workspace {
                             format!("Saved {name}")
                         };
                         view.changed(cx);
-                        view.message(message, false, cx);
+                        view.progress(message, cx);
                     }
                     Err(error) => {
                         tab.document.conflict |= conflict;
-                        view.message(format!("Save stopped: {error:#}"), true, cx);
+                        let name = tab.document.path.clone();
+                        view.fail(&failures::save_failed(&name), error, cx);
                     }
                 }
             });
@@ -833,7 +999,7 @@ impl Workspace {
                 let Ok(Ok(Some(path))) = selected.await else {
                     let _ = weak.update(cx, |view, cx| {
                         view.copy_inflight = false;
-                        view.message("Copy cancelled; the draft is preserved.", false, cx);
+                        view.message("Copy canceled. Your draft is kept.", false, cx);
                     });
                     return;
                 };
@@ -861,13 +1027,18 @@ impl Workspace {
                             false,
                             cx,
                         ),
-                        Err(error) => view.message(format!("Copy not saved: {error:#}"), true, cx),
+                        Err(error) => view.fail(failures::SAVE_COPY, error, cx),
                     }
                 });
             })
             .detach();
     }
-    fn close_file(&mut self, keep_draft: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_file(
+        &mut self,
+        keep_draft: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading || self.copy_inflight {
             return;
         }
@@ -880,12 +1051,11 @@ impl Workspace {
         }
         self.snapshot_live(cx);
         if self.tabs[index].document.dirty() && !keep_draft {
-            self.close_pending = true;
-            cx.notify();
+            self.ask_to_close(index, window, cx);
             return;
         }
         if let Err(error) = self.flush(cx) {
-            self.message(format!("Could not preserve draft: {error:#}"), true, cx);
+            self.fail(failures::KEEP_DRAFTS_CLOSE_FILE, error, cx);
             return;
         }
         self.note_closed(self.tabs[index].document.path.clone());
@@ -893,7 +1063,6 @@ impl Workspace {
         self.invalidate_language(cx);
         self.active =
             (!self.tabs.is_empty()).then_some(index.min(self.tabs.len().saturating_sub(1)));
-        self.close_pending = false;
         self.diff = None;
         if self.active.is_some() {
             self.go_to_line(None, window, cx);
@@ -902,6 +1071,46 @@ impl Workspace {
         }
         self.changed(cx);
     }
+
+    /// Asks before the tab at `index`, which has unsaved changes, closes. Enter and Escape
+    /// keep editing; **Close and keep draft** closes it and keeps its draft.
+    fn ask_to_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A second ⌘W while a dialog shows does not ask again on top of it; it says why.
+        if window.has_active_dialog(cx) {
+            self.message(CLOSE_DIALOG_FIRST, false, cx);
+            return;
+        }
+        let paths: Vec<&str> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.document.path.as_str())
+            .collect();
+        let Some(name) = chrome_logic::tab_labels(&paths).into_iter().nth(index) else {
+            return;
+        };
+        let instance = self.tabs[index].instance.clone();
+        let workspace = cx.entity().downgrade();
+        open_confirm(
+            Confirm {
+                title: format!("Close “{name}”?").into(),
+                detail: "It has unsaved changes. They stay as a draft, which comes back when you open the file again.".into(),
+                keep: "Keep editing".into(),
+                act: "Close and keep draft".into(),
+            },
+            move |window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    // Only the file the question named closes.
+                    let asked = workspace.active.and_then(|i| workspace.tabs.get(i));
+                    if asked.is_some_and(|tab| tab.instance == instance) {
+                        workspace.close_file(true, window, cx);
+                    }
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
     fn show_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.diff.is_some() {
             self.diff = None;
@@ -944,7 +1153,7 @@ impl Workspace {
                             editor.update(cx, |editor, cx| editor.focus(window, cx));
                             view.diff = Some(editor);
                         }
-                        Err(error) => view.message(format!("Cannot compare: {error:#}"), true, cx),
+                        Err(error) => view.fail(failures::COMPARE, error, cx),
                     }
                     cx.notify();
                 });
@@ -953,12 +1162,12 @@ impl Workspace {
     }
 
     fn use_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.and_then(|i| self.tabs.get(i)).is_none() {
+            self.message(OPEN_FILE_FIRST, false, cx);
+            return;
+        }
         if let Err(error) = self.flush(cx) {
-            self.message(
-                format!("Cannot preserve current draft: {error:#}"),
-                true,
-                cx,
-            );
+            self.fail(failures::KEEP_DRAFTS_RELOAD, error, cx);
             return;
         }
         let Some(project) = self.project.clone() else {
@@ -984,7 +1193,7 @@ impl Workspace {
                     Ok(mut document) => { document.revision = revision.saturating_add(1); let text = document.text.clone(); tab.document = document;
                         tab.editor.update(cx, |editor, cx| editor.replace_all(text, window, cx)); view.diff = None; view.changed(cx);
                         view.message("Loaded disk contents. Undo restores the prior draft in this session.", false, cx); }
-                    Err(error) => view.message(format!("Could not reload disk: {error:#}"), true, cx),
+                    Err(error) => view.fail(failures::RELOAD, error, cx),
                 }
             });
         }).detach();
@@ -1185,10 +1394,10 @@ impl Workspace {
                 let operation = cx.background_spawn(async move {
                     project.search_with_overlays(&files, &query, &overlays, &cancelled)
                 });
-                self.message("Searching project text…", false, cx);
+                self.progress("Searching project text…", cx);
                 cx.spawn(async move |view, cx| { let hits = operation.await; let _ = view.update(cx, |view, cx| {
                     if view.epoch != epoch || view.search_id != search_id { return; } view.search_hits = hits;
-                    view.message(format!("{} matching lines (up to {MAX_SEARCH_RESULTS}); includes captured unsaved buffers.", view.search_hits.len()), false, cx);
+                    view.progress(format!("{} matching lines (up to {MAX_SEARCH_RESULTS}); includes captured unsaved buffers.", view.search_hits.len()), cx);
                 }); }).detach();
             }
         }
@@ -1220,7 +1429,7 @@ impl Workspace {
                     }));
                 }
                 Err(error) => {
-                    self.message(format!("Cannot start terminal: {error:#}"), true, cx);
+                    self.fail(failures::START_TERMINAL, error, cx);
                     return;
                 }
             }
@@ -1263,41 +1472,10 @@ impl Workspace {
         let change = look::zoom_change(&self.look.prefs.fonts, delta);
         self.change_font(change, window, cx);
     }
-    fn navigation(&self, cx: &App) -> Vec<(String, String, usize, bool)> {
-        let query = self.query.read(cx).text().to_string().to_lowercase();
-        if !query.is_empty() {
-            return self
-                .index
-                .files
-                .iter()
-                .filter(|path| path.to_lowercase().contains(&query))
-                .take(250)
-                .map(|path| (path.clone(), path.clone(), 0, false))
-                .collect();
-        }
-        let mut seen = HashSet::new();
-        let mut rows = Vec::new();
-        for path in &self.index.files {
-            let parts: Vec<_> = path.split('/').collect();
-            let mut prefix = String::new();
-            for (depth, part) in parts.iter().enumerate() {
-                if depth > 0 {
-                    prefix.push('/');
-                }
-                prefix.push_str(part);
-                let directory = depth + 1 < parts.len();
-                if seen.insert(prefix.clone()) {
-                    rows.push((prefix.clone(), part.to_string(), depth, directory));
-                }
-                if directory && !self.expanded.contains(&prefix) {
-                    break;
-                }
-            }
-            if rows.len() >= 250 {
-                break;
-            }
-        }
-        rows
+    /// The file tree's rows for the quick-open query, at most 250 of them.
+    fn navigation(&self, cx: &App) -> chrome_logic::TreeRows {
+        let query = self.query.read(cx).text().to_string();
+        chrome_logic::tree_rows(&self.index.files, &self.expanded, &query, 250)
     }
 }
 
@@ -1364,7 +1542,7 @@ fn load_project(path: PathBuf, store: Arc<Mutex<Store>>) -> Result<LoadedProject
         } else {
             match project.open_document(&path, false) {
                 Ok(document) => documents.push(document),
-                Err(_) => warnings.push(format!("Could not restore {path}")),
+                Err(_) => warnings.push(failures::restore_failed(&path)),
             }
         }
     }

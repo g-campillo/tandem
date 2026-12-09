@@ -5,14 +5,18 @@
 
 use crate::appearance::ui_fonts;
 use crate::conversations::conversations;
+use crate::failures::{self, note_parts};
 use crate::routing;
-use crate::workspace::commands::{ToggleBottomPanel, shortcut};
+use crate::workspace::commands::{
+    self, Check, CloseAction, MenuState, ToggleBottomPanel, close_action, shortcut,
+};
 use crate::workspace::fonts::{FaceStyle as _, Fonts};
 use crate::workspace::settings_window::open_or_retarget;
 use crate::workspace::{
-    CheckMyWork, ConversationLayout, ConversationRequest, ConversationView, FocusChat, NewTask,
-    OpenProject, Settings, SharedLook, StopClaude, ToggleTerminal, Workspace, WorkspaceEvent,
-    apply_look_to_window, terminal_font, tooltip,
+    AllowPermission, CheckMyWork, ConversationLayout, ConversationRequest, ConversationView,
+    DenyPermission, DisplayGlobal, FocusChat, NewTask, NoticeKind, OpenProject, Settings,
+    SettingsPageKey, SharedLook, StopClaude, ToggleTerminal, Workspace, WorkspaceEvent,
+    apply_look_to_window, refresh_display, terminal_font, tooltip,
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonGroup};
@@ -61,6 +65,28 @@ impl Global for TerminalWidthGlobal {}
 /// The title of the command that switches the view, as the registry lists it.
 const SWITCH_VIEW: &str = "Switch Agents and Code";
 
+/// What Allow Request and Deny Request say when no permission request waits.
+const NO_REQUEST: &str = "No request is waiting for an answer.";
+
+/// The notification id of info notices, so a new one replaces the last one instead of
+/// stacking.
+struct InfoNotice;
+
+/// The notification id of error notices, with their text as the key: errors stack, but one
+/// that repeats (a backup that fails at every try) replaces its own notice.
+struct ErrorNotice;
+
+/// An error notification that stays until the user closes it: `text` titles `detail` (the
+/// error itself) when there is one, and is the whole notification otherwise.
+pub(crate) fn error_notification(text: &str, detail: Option<&str>) -> Notification {
+    let (title, body) = note_parts(text, detail);
+    let note = Notification::error(body).autohide(false);
+    match title {
+        Some(title) => note.title(title),
+        None => note,
+    }
+}
+
 /// The commands that work in both views. Each has one app-wide listener, which finds the
 /// window when it runs (see `routing`).
 pub(crate) fn install_actions(cx: &mut App) {
@@ -71,6 +97,8 @@ pub(crate) fn install_actions(cx: &mut App) {
     routing::on_shell::<NewTask>(cx, |s, w, c| s.new_task(w, c));
     routing::on_shell::<StopClaude>(cx, |s, _, c| s.send(Command::Stop, c));
     routing::on_shell::<CheckMyWork>(cx, |s, _, c| s.send(Command::CheckMyWork, c));
+    routing::on_shell::<AllowPermission>(cx, |s, _, c| s.answer_permission(true, c));
+    routing::on_shell::<DenyPermission>(cx, |s, _, c| s.answer_permission(false, c));
     routing::on_shell::<FocusChat>(cx, |s, w, c| s.focus_chat(w, c));
     routing::on_shell::<Settings>(cx, |s, w, c| s.open_settings(w, c));
     routing::on_shell::<ToggleTerminal>(cx, |s, w, c| s.toggle_terminal(w, c));
@@ -142,6 +170,10 @@ impl Shell {
             cx.observe_global_in::<SharedLook>(window, |this, window, cx| {
                 this.apply_look(window, cx)
             }),
+            // Reduce transparency and Increase contrast, as last read from macOS.
+            cx.observe_global_in::<DisplayGlobal>(window, |this, window, cx| {
+                this.apply_look(window, cx)
+            }),
             // The Agents view moves its sidebar to the side chosen in Settings at once.
             cx.observe_global_in::<SidebarSideGlobal>(window, |_, _, cx| cx.notify()),
             // The Agents view's conversation takes the width chosen in Settings at once.
@@ -149,11 +181,18 @@ impl Shell {
             // The terminal pane takes the width dragged in another window at once.
             cx.observe_global_in::<TerminalWidthGlobal>(window, |_, _, cx| cx.notify()),
             // With no window in front, shortcuts and menu commands go to the window that was
-            // in front last, and an open Settings window shows its settings.
+            // in front last, and an open Settings window shows its settings. A change to the
+            // display settings in System Settings arrives when a window comes to the front.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     routing::set_last_active(window.window_handle(), cx);
                     this.retarget_settings(window, cx);
+                    // macOS posts no notification when Reduce motion changes, so read it
+                    // again whenever a Tandem window comes to the front.
+                    gpui_kit::base::apply_system_reduce_motion(cx);
+                    refresh_display(cx);
+                    // The window in front draws, and so shows its menus.
+                    cx.notify();
                 }
             }),
         ];
@@ -234,7 +273,7 @@ impl Shell {
 
     /// Lets the project at `root` (its key) go to a window of its own. Its editor saves and
     /// closes, and when this window shows the project it shows the next project in the
-    /// sidebar, or none. Refuses, and says why, while the editor cannot close.
+    /// sidebar, or none. Refuses while the editor cannot close; its notice says why.
     pub(crate) fn detach_project(
         &mut self,
         root: &str,
@@ -243,21 +282,6 @@ impl Shell {
     ) -> bool {
         if let Some(workspace) = self.workspaces.get(root).cloned() {
             if !workspace.update(cx, |workspace, cx| workspace.flush_for_close(cx)) {
-                // The editor says why in its status bar, which shows only in its Code view.
-                let on_screen = self.view == ViewKind::Code
-                    && self
-                        .selected
-                        .as_ref()
-                        .is_some_and(|selected| selected.project == root);
-                if !on_screen {
-                    self.notice(
-                        format!(
-                            "Could not open {} in a new window: its editor cannot close now.",
-                            project_name(root)
-                        ),
-                        cx,
-                    );
-                }
                 return false;
             }
             self.workspaces.remove(root);
@@ -283,6 +307,18 @@ impl Shell {
             }
         }
         true
+    }
+
+    /// Whether a terminal of the project at `root` (its key) runs a command: its shell in
+    /// the Agents view or its terminal in the Code view.
+    pub(crate) fn busy_terminal_for(&self, root: &str, cx: &App) -> bool {
+        self.terminals
+            .get(root)
+            .is_some_and(|terminal| terminal.read(cx).is_busy())
+            || self
+                .workspaces
+                .get(root)
+                .is_some_and(|workspace| workspace.read(cx).terminal_busy(cx))
     }
 
     /// Shows no conversation: the Agents view offers to open a folder, and the Code view
@@ -382,7 +418,7 @@ impl Shell {
         match conversations(cx).update(cx, |registry, cx| registry.create(Path::new(&project), cx))
         {
             Ok(task) => self.select(project, task, window, cx),
-            Err(error) => self.notice(format!("Could not start a conversation: {error:#}"), cx),
+            Err(error) => self.fail(failures::START_CONVERSATION, error, cx),
         }
     }
 
@@ -406,7 +442,7 @@ impl Shell {
         let project = match Project::open(&path) {
             Ok(project) => project,
             Err(error) => {
-                self.notice(format!("Cannot open project: {error:#}"), cx);
+                self.fail(failures::OPEN_PROJECT, error, cx);
                 return;
             }
         };
@@ -416,10 +452,7 @@ impl Shell {
         }
         match conversations(cx).read(cx).initial_task(&project.root) {
             Ok(task) => self.select(project.key().to_owned(), task, window, cx),
-            Err(error) => self.notice(
-                format!("Could not open the project's conversation: {error:#}"),
-                cx,
-            ),
+            Err(error) => self.fail(failures::OPEN_CONVERSATIONS, error, cx),
         }
     }
 
@@ -439,10 +472,7 @@ impl Shell {
         };
         match task {
             Ok(task) => self.select(project, task, window, cx),
-            Err(error) => self.notice(
-                format!("Could not open the project's conversation: {error:#}"),
-                cx,
-            ),
+            Err(error) => self.fail(failures::OPEN_CONVERSATIONS, error, cx),
         }
     }
 
@@ -474,7 +504,7 @@ impl Shell {
                         }
                     }
                     Ok(Ok(None)) => {}
-                    _ => shell.notice("Could not open the folder picker.", cx),
+                    _ => shell.notice(failures::FOLDER_PICKER, cx),
                 });
             })
             .detach();
@@ -544,6 +574,9 @@ impl Shell {
             |this, _, event: &WorkspaceEvent, window, cx| match event {
                 WorkspaceEvent::OpenFolder(path) => this.open_folder(path.clone(), window, cx),
                 WorkspaceEvent::OpenSettings => this.open_settings(window, cx),
+                WorkspaceEvent::Notice { text, kind, detail } => {
+                    this.show_notice(text.clone(), *kind, detail.clone(), cx)
+                }
             },
         ));
         workspace
@@ -590,7 +623,8 @@ impl Shell {
     }
 
     /// Opens the app's Settings window on this window's settings source, or brings it to
-    /// the front and shows that source. Either way the status lines are checked again.
+    /// the front and shows that source. Either way, Settings reads the saved Claude
+    /// preferences and checks the setup again (`Workspace::refresh_settings`).
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.settings_source(window, cx);
         source.update(cx, |workspace, cx| workspace.refresh_settings(cx));
@@ -604,21 +638,48 @@ impl Shell {
         open_or_retarget(source, cx);
     }
 
+    /// Tandem → About Tandem: opens Settings on its About page. Settings starts a new page
+    /// state (`SettingsPageKey`), so the page picked afterwards stays picked.
+    pub fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.default_global::<SettingsPageKey>().0 += 1;
+        self.open_settings(window, cx);
+    }
+
     /// Makes an open Settings window show this window's settings source again, after the
     /// selection or the view changed or the window came to the front. Settings shows only
-    /// the window that was in front last (`routing::settings_shell_window`).
+    /// the window that was in front last (`routing::settings_shell_window`). The source
+    /// also reads its setup and the saved Claude preferences again, so About and the
+    /// Claude page show this window's.
     pub(crate) fn retarget_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if routing::settings_window(cx).is_some()
             && routing::settings_shell_window(cx) == Some(self.window)
         {
             let source = self.settings_source(window, cx);
-            open_or_retarget(source, cx);
+            open_or_retarget(source.clone(), cx);
+            source.update(cx, |workspace, cx| workspace.refresh_settings(cx));
         }
     }
 
     /// Sends `command` to the shown conversation.
     fn send(&self, command: Command, cx: &App) {
         self.conversation.read(cx).send(command);
+    }
+
+    /// Whether a permission request waits in the shown conversation.
+    fn permission_pending(&self, cx: &App) -> bool {
+        self.conversation
+            .read(cx)
+            .state()
+            .is_some_and(|state| state.pending_permission.is_some())
+    }
+
+    /// ⌥⌘↩ and ⌥⌘⌫: allows or denies the request waiting in the shown conversation, or says
+    /// that none waits.
+    fn answer_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
+        match permission_answer(self.permission_pending(cx), allow) {
+            Some(command) => self.send(command, cx),
+            None => self.inform(NO_REQUEST, cx),
+        }
     }
 
     /// ⌘L: shows the chat pane and focuses its composer in the Code view, and focuses the
@@ -636,21 +697,76 @@ impl Shell {
         }
     }
 
+    /// What the menu bar shows while this window is in front (`commands::sync_menus`).
+    /// `workspace` is the Workspace the Code view draws.
+    fn menu_state(
+        &self,
+        workspace: Option<&Entity<Workspace>>,
+        window: &Window,
+        cx: &App,
+    ) -> MenuState {
+        let mut state = MenuState {
+            view: Some(self.view),
+            permission_pending: self.permission_pending(cx),
+            ..Default::default()
+        };
+        match self.view {
+            ViewKind::Code => {
+                if let Some(workspace) = workspace {
+                    workspace.read(cx).fill_menu_state(&mut state);
+                }
+            }
+            // The Agents view's terminal pane is its panel.
+            ViewKind::Agents if self.terminal_open => {
+                state.on.extend([Check::Terminal, Check::Panel]);
+            }
+            ViewKind::Agents => {}
+        }
+        if window.is_fullscreen() {
+            state.on.push(Check::FullScreen);
+        }
+        state
+    }
+
+    /// ⌘W: closes the Code view's active file, or the window when no file is open, after
+    /// the same checks as its close button (`should_close`).
+    pub(crate) fn close_file_or_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.code_workspace(window, cx);
+        let has_tab = workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.read(cx).has_tab());
+        match close_action(Some(self.view), has_tab) {
+            CloseAction::File => {
+                if let Some(workspace) = workspace {
+                    workspace.update(cx, |workspace, cx| workspace.close_file(false, window, cx));
+                }
+            }
+            CloseAction::Window => {
+                // When it asks first, its prompt closes the window after "Stop and Close".
+                if self.should_close(window, cx) {
+                    window.remove_window();
+                }
+            }
+        }
+    }
+
     /// Whether the window closes now. While Claude works in a conversation of the window's
-    /// projects, the window stays open and asks first: "Stop and Close" stops those
-    /// conversations, saves the window and closes it. Else the window saves and closes, as
-    /// `flush_for_close` allows.
+    /// projects, or a terminal of the window runs a command, the window stays open and asks
+    /// first, with Keep Running on Escape: "Stop and Close" stops those
+    /// conversations, saves the window and closes it, which ends its terminals. Else the
+    /// window saves and closes, as `flush_for_close` allows.
     pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing_prompt {
             return false;
         }
-        let Some((question, answers)) = stop_question(self.running_here(cx), false) else {
+        let question = close_question(self.running_here(cx), self.busy_terminals_here(cx), false);
+        let Some((question, answers)) = question else {
             return self.flush_for_close(cx);
         };
         self.closing_prompt = true;
         let answer = window.prompt(PromptLevel::Warning, &question, None, &answers, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let stop = matches!(answer.await, Ok(0));
+            let stop = matches!(answer.await, Ok(1));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.closing_prompt = false;
                 if stop {
@@ -671,6 +787,22 @@ impl Shell {
         conversations(cx)
             .read(cx)
             .running_where(|project| shows_project(&self.kind, project, &own_windows))
+    }
+
+    /// The number of the window's terminals that run a command: the Agents view's shells
+    /// and the Code view's terminals.
+    pub(crate) fn busy_terminals_here(&self, cx: &App) -> usize {
+        let shells = self
+            .terminals
+            .values()
+            .filter(|terminal| terminal.read(cx).is_busy())
+            .count();
+        let code = self
+            .all_workspaces()
+            .iter()
+            .filter(|workspace| workspace.read(cx).terminal_busy(cx))
+            .count();
+        shells + code
     }
 
     /// Stops every conversation of the window's projects that runs a turn.
@@ -701,11 +833,11 @@ impl Shell {
         }
     }
 
-    /// Applies the shared look's opacity and blur to the window, and the terminal font to the
-    /// Agents view's shells.
+    /// Applies the shared look's opacity and blur to the window, as the display settings
+    /// allow, and the terminal font to the Agents view's shells.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = cx.global::<SharedLook>().0.clone();
-        apply_look_to_window(&prefs, window, &mut self.look_background);
+        apply_look_to_window(&prefs, window, &mut self.look_background, cx);
         let font = terminal_font(ui_fonts(cx));
         for terminal in self.terminals.values() {
             terminal.update(cx, |terminal, cx| terminal.set_font(font.clone(), cx));
@@ -713,17 +845,61 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows `text` as an error in a notification, in either view. The Code view's status
-    /// bar shows no message, so a notice there would not be seen.
-    pub(crate) fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+    /// Shows `text` in a notification: an error stays until the user closes it, any other
+    /// notice hides by itself and replaces the last one. An error with a `detail` (the
+    /// error itself) has `text` as its title and the detail below it (`error_notification`).
+    /// It shows in the Settings window when that is in front and shows this window's
+    /// settings (`routing::notice_window`).
+    pub(crate) fn show_notice(
+        &self,
+        text: impl Into<String>,
+        kind: NoticeKind,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let text = text.into();
-        let handle = self.window;
+        let own = self.window;
         // The window may be busy with what got here.
         cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                window.push_notification(Notification::error(text), cx)
-            });
+            let handle = routing::notice_window(
+                own,
+                cx.active_window(),
+                routing::settings_window(cx),
+                routing::settings_shell_window(cx),
+            );
+            let note = match kind {
+                NoticeKind::Error => {
+                    let key = match &detail {
+                        Some(detail) => format!("{text}\n{detail}"),
+                        None => text.clone(),
+                    };
+                    error_notification(&text, detail.as_deref()).id1::<ErrorNotice>(key)
+                }
+                NoticeKind::Info => Notification::info(text).autohide(true).id::<InfoNotice>(),
+            };
+            let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
         });
+    }
+
+    /// Shows `text` as an error that stays until the user closes it.
+    pub(crate) fn notice(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_notice(text, NoticeKind::Error, None, cx)
+    }
+
+    /// Reports a failure: `summary` (from `failures`) titles an error notification whose
+    /// body is the error, with its causes.
+    pub(crate) fn fail(
+        &self,
+        summary: &str,
+        error: impl std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_notice(summary, NoticeKind::Error, Some(format!("{error:#}")), cx)
+    }
+
+    /// Shows `text` as a short note that hides by itself: a refusal or an outcome.
+    pub(crate) fn inform(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_notice(text, NoticeKind::Info, None, cx)
     }
 
     /// Carries out what the conversation view asks: what needs the editor shows the Code
@@ -806,7 +982,7 @@ impl Shell {
                     self.select(project, task.clone(), window, cx);
                 }
             }
-            ConversationRequest::Refused(reason) => self.notice(reason.clone(), cx),
+            ConversationRequest::Refused(reason) => self.inform(reason.clone(), cx),
         }
     }
 
@@ -841,6 +1017,19 @@ impl Render for Shell {
             ViewKind::Code => self.shown_workspace(),
             ViewKind::Agents => None,
         };
+        // The menus follow this window while it is in front, and while Settings is in front
+        // showing this window's settings: commands go here then, and ⌘W closes Settings.
+        let settings_in_front = routing::settings_in_front_of(
+            self.window,
+            cx.active_window(),
+            routing::settings_window(cx),
+            routing::settings_shell_window(cx),
+        );
+        if window.is_window_active() || settings_in_front {
+            let mut state = self.menu_state(workspace.as_ref(), window, cx);
+            state.settings_in_front = settings_in_front;
+            commands::sync_menus(state, cx);
+        }
         let content = match (workspace, self.view, &self.selected) {
             // The Workspace draws its own title bar, panes and status bar.
             (Some(workspace), _, _) => workspace.into_any_element(),
@@ -870,6 +1059,7 @@ pub(crate) fn view_switch(view: ViewKind) -> impl IntoElement {
             .icon(icon)
             .xsmall()
             .selected(view == shows)
+            .toggled(view == shows)
             .tooltip(hint.clone())
             .on_click(move |_, window, cx| {
                 let action: Box<dyn Action> = match shows {
@@ -916,14 +1106,42 @@ fn initial_window(
     }
 }
 
-/// The question before Claude stops, and its answers, with the one that stops first: before
-/// Quit when `quitting`, else before a window closes. `running` counts the conversations
-/// that run a turn; with none there is no question.
-pub(crate) fn stop_question(running: usize, quitting: bool) -> Option<(String, [&'static str; 2])> {
-    let (conversations, them) = match running {
-        0 => return None,
-        1 => ("1 conversation".to_owned(), "it"),
-        _ => (format!("{running} conversations"), "them"),
+/// The safe answer of a native question, which keeps things as they are. It is the
+/// question's Cancel button: AppKit and gpui-pre give it Escape, and no button answers
+/// Return.
+const KEEP_RUNNING: &str = "Keep Running";
+
+/// The question before a window closes (or, when `quitting`, before Quit), and its answers
+/// with Keep Running first, which Escape chooses. `conversations` counts the conversations
+/// that run a turn, `terminals` the terminals that run a command. With neither there is
+/// no question. The second answer stops them.
+pub(crate) fn close_question(
+    conversations: usize,
+    terminals: usize,
+    quitting: bool,
+) -> Option<(String, [PromptButton; 2])> {
+    let working = match conversations {
+        0 => None,
+        1 => Some("Claude is working in 1 conversation".to_owned()),
+        _ => Some(format!(
+            "Claude is working in {conversations} conversations"
+        )),
+    };
+    let running = match terminals {
+        0 => None,
+        1 => Some("a command is running in 1 terminal".to_owned()),
+        _ => Some(format!("commands are running in {terminals} terminals")),
+    };
+    let what = match (working, running) {
+        (None, None) => return None,
+        (Some(working), None) => working,
+        (None, Some(running)) => sentence_start(&running),
+        (Some(working), Some(running)) => format!("{working} and {running}"),
+    };
+    let them = if conversations + terminals == 1 {
+        "it"
+    } else {
+        "them"
     };
     let (action, stop) = if quitting {
         ("quit", "Stop and Quit")
@@ -931,9 +1149,31 @@ pub(crate) fn stop_question(running: usize, quitting: bool) -> Option<(String, [
         ("close this window", "Stop and Close")
     };
     Some((
-        format!("Claude is working in {conversations}. Stop {them} and {action}?"),
-        [stop, "Cancel"],
+        format!("{what}. Stop {them} and {action}?"),
+        [PromptButton::cancel(KEEP_RUNNING), PromptButton::new(stop)],
     ))
+}
+
+/// The question before a project with a running command moves to its own window, and
+/// its answers, Keep Running first, which Escape chooses.
+pub(crate) fn detach_question(name: &str) -> (String, [PromptButton; 2]) {
+    (
+        format!(
+            "A command is running in {name}’s terminal. Stop it and open {name} in a new window?"
+        ),
+        [
+            PromptButton::cancel(KEEP_RUNNING),
+            PromptButton::new("Stop and Open"),
+        ],
+    )
+}
+
+/// `text` with its first letter in upper case, to start a sentence.
+fn sentence_start(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// Whether a window of `kind` shows the project `project`: a project window shows only its
@@ -954,11 +1194,16 @@ fn toggled(view: ViewKind) -> ViewKind {
 }
 
 /// The name of the project at `root`: its folder's name, or the root itself.
-fn project_name(root: &str) -> String {
+pub(crate) fn project_name(root: &str) -> String {
     Path::new(root).file_name().map_or_else(
         || root.to_owned(),
         |name| name.to_string_lossy().into_owned(),
     )
+}
+
+/// Pure: the command that answers a permission request, or `None` when none waits.
+fn permission_answer(pending: bool, allow: bool) -> Option<Command> {
+    pending.then_some(Command::Permission { allow })
 }
 
 /// The window's title: "<project name> — Tandem", or "Tandem" with no project.
@@ -971,8 +1216,13 @@ fn window_title(project: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window, shows_project, stop_question, toggled, window_title};
+    use super::{
+        close_question, detach_question, initial_window, permission_answer, shows_project, toggled,
+        window_title,
+    };
+    use gpui_kit::PromptButton;
     use std::collections::HashSet;
+    use tandem_claude::Command;
     use tandem_core::windows::{OpenWindow, Selected, ViewKind, WindowKind};
 
     fn saved(view: ViewKind, project: Option<&str>) -> OpenWindow {
@@ -1091,45 +1341,91 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_asked_while_claude_works_in_no_conversation() {
-        assert_eq!(stop_question(0, true), None);
-        assert_eq!(stop_question(0, false), None);
+    fn close_question_counts_conversations_and_terminals() {
+        assert_eq!(close_question(0, 0, false), None);
+        assert_eq!(close_question(0, 0, true), None);
+        let closing = |question: &str| {
+            Some((
+                question.to_owned(),
+                [
+                    PromptButton::cancel("Keep Running"),
+                    PromptButton::new("Stop and Close"),
+                ],
+            ))
+        };
+        assert_eq!(
+            close_question(1, 0, false),
+            closing("Claude is working in 1 conversation. Stop it and close this window?")
+        );
+        assert_eq!(
+            close_question(3, 0, false),
+            closing("Claude is working in 3 conversations. Stop them and close this window?")
+        );
+        assert_eq!(
+            close_question(0, 1, false),
+            closing("A command is running in 1 terminal. Stop it and close this window?")
+        );
+        assert_eq!(
+            close_question(0, 2, false),
+            closing("Commands are running in 2 terminals. Stop them and close this window?")
+        );
+        assert_eq!(
+            close_question(1, 1, false),
+            closing(
+                "Claude is working in 1 conversation and a command is running in 1 terminal. \
+                 Stop them and close this window?"
+            )
+        );
     }
 
     #[test]
-    fn quit_asks_to_stop_the_conversations_where_claude_works() {
-        assert_eq!(
-            stop_question(1, true),
+    fn close_question_before_quit() {
+        let quitting = |question: &str| {
             Some((
-                "Claude is working in 1 conversation. Stop it and quit?".to_owned(),
-                ["Stop and Quit", "Cancel"]
+                question.to_owned(),
+                [
+                    PromptButton::cancel("Keep Running"),
+                    PromptButton::new("Stop and Quit"),
+                ],
             ))
+        };
+        assert_eq!(
+            close_question(1, 0, true),
+            quitting("Claude is working in 1 conversation. Stop it and quit?")
         );
         assert_eq!(
-            stop_question(3, true),
-            Some((
-                "Claude is working in 3 conversations. Stop them and quit?".to_owned(),
-                ["Stop and Quit", "Cancel"]
-            ))
+            close_question(0, 2, true),
+            quitting("Commands are running in 2 terminals. Stop them and quit?")
         );
     }
 
     #[test]
-    fn closing_a_window_asks_to_stop_the_conversations_where_claude_works() {
+    fn detach_question_names_the_project() {
         assert_eq!(
-            stop_question(1, false),
-            Some((
-                "Claude is working in 1 conversation. Stop it and close this window?".to_owned(),
-                ["Stop and Close", "Cancel"]
-            ))
+            detach_question("tandem"),
+            (
+                "A command is running in tandem’s terminal. Stop it and open tandem in a new window?"
+                    .to_owned(),
+                [
+                    PromptButton::cancel("Keep Running"),
+                    PromptButton::new("Stop and Open"),
+                ]
+            )
         );
-        assert_eq!(
-            stop_question(3, false),
-            Some((
-                "Claude is working in 3 conversations. Stop them and close this window?".to_owned(),
-                ["Stop and Close", "Cancel"]
-            ))
-        );
+    }
+
+    #[test]
+    fn keep_running_answers_escape_and_the_stop_answer_does_not() {
+        let questions = [
+            close_question(1, 0, false),
+            close_question(0, 2, true),
+            Some(detach_question("tandem")),
+        ];
+        for (_, [safe, stop]) in questions.into_iter().flatten() {
+            assert_eq!(safe, PromptButton::cancel("Keep Running"));
+            assert!(safe.is_cancel());
+            assert!(!stop.is_cancel(), "{stop:?} would answer Escape");
+        }
     }
 
     #[test]
@@ -1140,5 +1436,18 @@ mod tests {
         );
         assert_eq!(window_title(Some("/")), "/ — Tandem");
         assert_eq!(window_title(None), "Tandem");
+    }
+
+    #[test]
+    fn permission_answer_needs_a_waiting_request() {
+        assert_eq!(
+            permission_answer(true, true),
+            Some(Command::Permission { allow: true })
+        );
+        assert_eq!(
+            permission_answer(true, false),
+            Some(Command::Permission { allow: false })
+        );
+        assert_eq!(permission_answer(false, true), None);
     }
 }

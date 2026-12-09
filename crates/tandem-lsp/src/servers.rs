@@ -76,7 +76,7 @@ fn launch_config(server: &tandem_core::ServerTools, project: &Path, cache: &Path
             config.diagnostics = DiagnosticMode::Settled;
             config.start_timeout = Duration::from_secs(30);
             config.request_timeout = Duration::from_secs(30);
-            config.ready_detail = format!("{} ready · indexes in Tandem's cache", server.title);
+            config.ready_detail = format!("{} ready · indexes in Tandem’s cache", server.title);
             config
         }
         Launch::Jdtls {
@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(config.request_timeout, Duration::from_secs(30));
         assert_eq!(
             config.ready_detail,
-            "SourceKit-LSP (Xcode 26.1) ready · indexes in Tandem's cache"
+            "SourceKit-LSP (Xcode 26.1) ready · indexes in Tandem’s cache"
         );
         assert!(config.initialization_options.is_null());
         assert!(!config.push_configuration);

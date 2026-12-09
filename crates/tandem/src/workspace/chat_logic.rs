@@ -2,9 +2,10 @@
 //! are tested directly.
 
 use crate::conversations::ConversationActivity;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
-use tandem_claude::view::{BlockKind, ChatTabFacts, OpenJump};
+use tandem_claude::view::{BlockKind, BlockPart, ChatTabFacts, OpenJump};
 use tandem_core::chat::{
     CheckResult, EditAction, Finding, HELP_LANGUAGES, Phase, Placement, locate,
 };
@@ -146,12 +147,12 @@ pub fn help_languages<'a>(saved: impl IntoIterator<Item = &'a str>) -> Vec<(Stri
     rows
 }
 
-/// The title of a check card: Claude's verdict on one step or on the whole task.
+/// The title of a check card: Claude's verdict on one step or on the whole plan.
 pub fn check_title(result: &CheckResult) -> String {
     match (result.step, result.passed) {
         (Some(step), true) => format!("Step {} looks right", step + 1),
         (Some(step), false) => format!("Step {} needs changes", step + 1),
-        (None, true) => "The task meets its \"done when\" criteria".into(),
+        (None, true) => "The plan’s “done when” criteria are met".into(),
         (None, false) => "Not done yet".into(),
     }
 }
@@ -181,6 +182,21 @@ pub fn ellipsize(text: &str, max: usize) -> String {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
         None => text.to_owned(),
     }
+}
+
+/// How many characters of a background job's name its stop button's accessible name keeps.
+pub const STOP_NAME_CHARS: usize = 40;
+
+/// Pure: the accessible name of the stop button of the background job named `name` (a
+/// workflow's or subagent's title, or a shell's command): "Stop " and the name on one
+/// line, each run of white space as one space, cut to 40 characters with "…"; "Stop"
+/// alone when the name is blank.
+pub fn stop_label(name: &str) -> String {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return "Stop".to_owned();
+    }
+    format!("Stop {}", ellipsize(&name, STOP_NAME_CHARS))
 }
 
 /// One task in the task menu: its title, cut to 40 characters with "…", then where it
@@ -268,6 +284,16 @@ pub fn hover_after(
     }
 }
 
+/// The parts to list under a block, once each, in the block's order.
+pub fn listed_parts(parts: &[BlockPart]) -> Vec<(&str, &str)> {
+    let mut seen = HashSet::new();
+    parts
+        .iter()
+        .filter(|part| seen.insert(part.part.as_str()))
+        .map(|part| (part.part.as_str(), part.explanation.as_str()))
+        .collect()
+}
+
 /// The 1-based number of the first line of `text` that contains `anchor` (trimmed), so
 /// "Open file" can put the cursor where a step's code goes. `None` for an empty anchor or
 /// when no line contains it.
@@ -308,7 +334,7 @@ pub enum Reveal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevealPlan {
     pub reveal: Reveal,
-    /// The status bar text and whether it is an error.
+    /// The notice to show, and whether it is an error.
     pub message: Option<(String, bool)>,
 }
 
@@ -470,8 +496,8 @@ mod tests {
     fn task_menu_name_names_the_menu_the_task_and_its_phase() {
         let cases = [
             (
-                Some(("New task", Phase::Discuss, false)),
-                "Task menu: New task (Discuss)",
+                Some(("New conversation", Phase::Discuss, false)),
+                "Task menu: New conversation (Discuss)",
             ),
             (
                 Some(("Add a --json flag to the CLI", Phase::Plan, false)),
@@ -532,6 +558,30 @@ mod tests {
             format!("{}…", "é".repeat(40))
         );
         assert_eq!(ellipsize(&"é".repeat(40), 40), "é".repeat(40));
+    }
+
+    #[test]
+    fn stop_label_names_the_job() {
+        assert_eq!(stop_label("Fix the parser"), "Stop Fix the parser");
+    }
+
+    #[test]
+    fn stop_label_puts_a_command_on_one_line() {
+        assert_eq!(
+            stop_label("cargo test\n    --workspace"),
+            "Stop cargo test --workspace"
+        );
+    }
+
+    #[test]
+    fn stop_label_cuts_a_long_name() {
+        let title = "a".repeat(60);
+        assert_eq!(stop_label(&title), format!("Stop {}…", "a".repeat(40)));
+    }
+
+    #[test]
+    fn stop_label_without_a_name() {
+        assert_eq!(stop_label("  \n "), "Stop");
     }
 
     #[test]
@@ -983,7 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn check_title_names_the_step_or_the_task_and_the_verdict() {
+    fn check_title_names_the_step_or_the_plan_and_the_verdict() {
         let result = |step, passed| CheckResult {
             step,
             passed,
@@ -994,7 +1044,7 @@ mod tests {
         assert_eq!(check_title(&result(Some(2), false)), "Step 3 needs changes");
         assert_eq!(
             check_title(&result(None, true)),
-            "The task meets its \"done when\" criteria"
+            "The plan’s “done when” criteria are met"
         );
         assert_eq!(check_title(&result(None, false)), "Not done yet");
     }
@@ -1376,6 +1426,17 @@ mod tests {
             Some("main")
         ));
         assert!(!host_branch_replaces(None, None, shop, Some("main")));
+    }
+
+    #[test]
+    fn listed_parts_drop_repeats() {
+        let part = |part: &str, explanation: &str| BlockPart {
+            part: part.to_owned(),
+            explanation: explanation.to_owned(),
+            spans: Vec::new(),
+        };
+        let parts = [part("let", "a"), part("x", "b"), part("let", "a")];
+        assert_eq!(listed_parts(&parts), [("let", "a"), ("x", "b")]);
     }
 
     #[test]

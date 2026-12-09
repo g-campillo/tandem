@@ -1,4 +1,4 @@
-//! Format Document (⇧⌥F) and Format on Save (⌘S): the language server's formatting of the
+//! Format Buffer (⇧⌥F) and Format on Save (⌘S): the language server's formatting of the
 //! whole file, applied to the buffer as one undo step with the cursor kept on its text.
 //! A save formats first only when Settings → Editor → Format on save is on and the file's
 //! language server can format; a formatter that fails or is slow never stops the save.
@@ -55,7 +55,7 @@ fn can_format(manager: &LanguageManager) -> bool {
 }
 
 impl Workspace {
-    /// Format Document (⇧⌥F): asks the language server of the active file to format it and
+    /// Format Buffer (⇧⌥F): asks the language server of the active file to format it and
     /// applies the result to the buffer as one undo step. The view stays where it is and
     /// the cursor stays on its text.
     pub(in crate::workspace) fn format_document(
@@ -63,10 +63,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An earlier Format Document still waiting for the server must not apply later.
+        // An earlier Format Buffer still waiting for the server must not apply later.
         self.ide.formatting = None;
         let Some(target) = self.active_ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let Some(manager) = self.format_manager(&target, cx) else {
@@ -75,7 +75,7 @@ impl Workspace {
         let text = target.editor.read(cx).text().to_string();
         let reply = self.request_formatting(&target, manager, text.clone(), cx);
         let (editor, name) = (target.editor.downgrade(), target.relative);
-        self.message("Formatting…", false, cx);
+        self.progress("Formatting…", cx);
         self.ide.formatting = Some(cx.spawn_in(window, async move |view, cx| {
             let reply = reply.await;
             view.update_in(cx, |view, window, cx| {
@@ -99,13 +99,13 @@ impl Workspace {
         } else {
             match &target.manager {
                 None => {
-                    "Turn on language tools for this file's language in Settings → Language tools."
+                    "Turn on language tools for this file’s language in Settings → Language tools."
                 }
                 Some(manager) if manager.health().state != "ready" => {
-                    "Format Document needs a running language server for this file."
+                    "Format Buffer needs a running language server for this file."
                 }
                 Some(manager) if !manager.capabilities().has(FORMATTING_PROVIDER) => {
-                    "This file's language server does not format files."
+                    "This file’s language server does not format files."
                 }
                 Some(manager) => return Some(manager.clone()),
             }
@@ -154,9 +154,7 @@ impl Workspace {
         let value = match reply {
             Ok(Some(value)) => value,
             Ok(None) => return self.message(STALE, false, cx),
-            Err(error) => {
-                return self.message(format!("Could not format {name}: {error:#}"), true, cx);
-            }
+            Err(error) => return self.fail(&failures::format_failed(name), error, cx),
         };
         let cursor = {
             let state = editor.read(cx);
@@ -171,14 +169,11 @@ impl Workspace {
                 if self.ide_replace(&editor, &edit, window, cx) {
                     self.message(format!("Formatted {name}."), false, cx);
                 } else {
-                    let message = format!("{name} can't be changed now, so it was not formatted.");
+                    let message = format!("{name} can’t be changed now, so it wasn’t formatted.");
                     self.message(message, false, cx);
                 }
             }
-            Err(error) => {
-                let message = format!("Could not format {name}: {error:#}");
-                self.message(message, true, cx);
-            }
+            Err(error) => self.fail(&failures::format_failed(name), error, cx),
         }
     }
 

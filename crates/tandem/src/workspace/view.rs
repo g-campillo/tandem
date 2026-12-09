@@ -1,18 +1,20 @@
 use super::chrome::file_icon_image;
-use super::chrome_logic::{file_icon, tab_labels, tab_name, tooltip};
+use super::chrome_logic::{file_icon, tab_labels, tab_name, tooltip, tree_footer};
 use super::commands::shortcut;
 use super::fonts::FaceStyle;
 use super::pane_logic::{pane_geometry, row_width, terminal_columns};
+use super::panels::note;
 use super::*;
 use crate::appearance::{
-    PANEL_CORNER_INSET, PANEL_INSET, RADIUS_PANEL_INNER, compact_button, compact_button_in,
-    glass_panel, interface_text, navigation_button, palette, path_button, path_button_in,
-    row_height, tree_button,
+    PANEL_CORNER_INSET, PANEL_INSET, RADIUS_CONTROL, RADIUS_PANEL_INNER, TextRole, compact_button,
+    compact_button_in, glass_panel, interface_text, navigation_button, palette, panel_metadata,
+    path_button, path_button_in, row_height, selected_text, tree_button,
 };
-use crate::scrolling::{VerticalOnly as _, side_scroll};
+use crate::confirm::{Confirm, open_confirm};
+use crate::scrolling::{side_scroll, vertical_scroll};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{Editor, Input};
+use gpui_kit::component::input::{Editor, GoToDefinition, Input};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use tandem_core::layout::{Pane, PaneSide};
@@ -21,8 +23,16 @@ impl Workspace {
     fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx.theme().mode);
         let face = self.look.fonts.explorer.clone();
-        let rows = self.navigation(cx);
-        let files = rows
+        let tree = self.navigation(cx);
+        // Under the rows: how many the cap hides, or that the query matches nothing.
+        let footer = tree_footer(
+            tree.rows.len(),
+            tree.total,
+            &self.query.read(cx).text().to_string(),
+        )
+        .map(|text| panel_metadata(note(text), cx).px_2().py_1());
+        let files = tree
+            .rows
             .into_iter()
             .map(|(path, label, depth, directory)| {
                 let expanded = self.expanded.contains(&path);
@@ -120,9 +130,9 @@ impl Workspace {
                             .font_semibold()
                             .text_color(p.secondary_foreground)
                             .child(match self.sidebar {
-                                Sidebar::Files => "EXPLORER",
-                                Sidebar::Search => "SEARCH",
-                                Sidebar::New => "NEW FILE",
+                                Sidebar::Files => "Explorer",
+                                Sidebar::Search => "Search",
+                                Sidebar::New => "New file",
                             }),
                     )
                     .child(
@@ -130,8 +140,8 @@ impl Workspace {
                             .icon(Lucide::FilePlus)
                             .ghost()
                             .xsmall()
-                            .accessibility_label("New File")
-                            .tooltip(tooltip("New File", shortcut("New File")))
+                            .accessibility_label("New file…")
+                            .tooltip(tooltip("New file…", shortcut("New File…")))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_sidebar(Sidebar::New, window, cx)
                             })),
@@ -141,11 +151,11 @@ impl Workspace {
                             .icon(Lucide::RefreshCw)
                             .ghost()
                             .xsmall()
-                            .accessibility_label("Refresh Files")
-                            .tooltip("Refresh Files")
+                            .accessibility_label("Refresh files")
+                            .tooltip("Refresh files")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.disk_events.store(true, Ordering::Relaxed);
-                                this.message("Refreshing project files…", false, cx);
+                                this.progress("Refreshing project files…", cx);
                             })),
                     ),
             )
@@ -169,7 +179,7 @@ impl Workspace {
                         compact_button_in(
                             Button::new("submit-query"),
                             if self.sidebar == Sidebar::New {
-                                "Create File"
+                                "Create file"
                             } else {
                                 "Search"
                             },
@@ -181,15 +191,19 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .id("file-list")
+                vertical_scroll("file-list")
+                    .aria_label(match self.sidebar {
+                        Sidebar::Search => "Search results",
+                        Sidebar::Files | Sidebar::New => "Files",
+                    })
                     .v_flex()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .vertical_only()
                     .p_1()
-                    .when(self.sidebar == Sidebar::Files, |d| d.children(files))
+                    .when(self.sidebar == Sidebar::Files, |d| {
+                        d.children(files).children(footer)
+                    })
                     .when(self.sidebar == Sidebar::Search, |d| d.children(hits)),
             )
             .children(self.outline_section(cx))
@@ -229,24 +243,23 @@ impl Workspace {
                 let path = tab.document.path.clone();
                 let label = labels[index].clone();
                 let selected_path = path.clone();
+                let (foreground, weight) = selected_text(active, &p);
                 let button = Button::new(SharedString::from(format!("tab:{path}")))
                     .custom(
                         ButtonCustomVariant::new(cx)
                             .color(Hsla::transparent_black())
-                            .foreground(if active {
-                                p.selected_foreground
-                            } else {
-                                p.foreground
-                            })
+                            .foreground(foreground)
                             .hover(Hsla::transparent_black())
                             .active(Hsla::transparent_black()),
                     )
+                    .selected(active)
+                    .font_weight(weight)
                     .small()
                     .h(px(row_height(24., size)))
                     .icon(file_icon_image(file_icon(&path)))
                     .accessibility_label(tab_name(&path, dirty, tab.saving))
                     .tooltip(path.clone())
-                    .child(interface_text(0., cx).child(label.clone()))
+                    .child(interface_text(TextRole::Body, cx).child(label.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this
                             .tabs
@@ -312,9 +325,10 @@ impl Workspace {
                     .items_center()
                     .flex_none()
                     .h(px(row_height(26., size)))
+                    .when(index > 0, |tab| tab.ml_1())
                     .px_1()
                     .gap_1()
-                    .rounded(px(6.))
+                    .rounded(px(RADIUS_CONTROL))
                     .when(active, |tab| tab.bg(p.selected))
                     .when(!active, |tab| tab.hover(|style| style.bg(p.hover())))
                     .child(button)
@@ -325,9 +339,9 @@ impl Workspace {
         let open = self.active.is_some();
         let comparing = self.diff.is_some();
         let compare_label = if comparing {
-            "Back to Code"
+            "Back to code"
         } else {
-            "Compare with Disk"
+            "Compare with disk"
         };
         let actions = div()
             .h_flex()
@@ -352,6 +366,7 @@ impl Workspace {
                     .xsmall()
                     .disabled(!open)
                     .selected(comparing)
+                    .toggled(comparing)
                     .accessibility_label(compare_label)
                     .tooltip(tooltip(compare_label, shortcut("Compare with Disk")))
                     .on_click(cx.listener(|this, _, window, cx| this.show_diff(window, cx))),
@@ -365,20 +380,19 @@ impl Workspace {
             .min_w_0()
             .child(
                 // Full height, so a bar for many tabs runs along the bar's bottom edge.
+                // The tabs are the area's own children, so the active one can be scrolled
+                // into view.
                 side_scroll("tab-list")
                     .bar_over_content()
+                    // Each tab is a Tab stop already.
+                    .keyboard(false)
+                    .center_children()
+                    .reveal(self.active)
                     .h_full()
                     .flex_1()
                     .min_w_0()
                     .px_2()
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_1()
-                            .flex_none()
-                            .children(tabs),
-                    ),
+                    .children(tabs),
             )
             .child(actions)
             .into_any_element()
@@ -403,9 +417,9 @@ impl Workspace {
         // Claude edits the files on disk during a takeover, so no buffer may change meanwhile.
         let takeover_running = self.takeover_running();
         let notice = if conflict {
-            "Disk changed · Your draft is preserved. Use Changes to compare or Save Copy (⇧⌘S)."
+            "Disk changed · Your draft is kept. Compare with disk (⇧⌘D), use the disk version, or Save copy… (⇧⌘S)."
         } else if read_only {
-            "Read-only file · Save Copy (⇧⌘S) keeps your changes."
+            "Read-only file · Save copy… (⇧⌘S) keeps your changes."
         } else {
             "Recovered unsaved draft · Review before saving."
         };
@@ -428,25 +442,28 @@ impl Workspace {
                     .into_any_element()
                 })
                 .collect::<Vec<_>>();
-        let empty = div()
-            .id("welcome-content")
+        // The outer padding leaves the focus ring room inside the clipped editor area; the
+        // content's padding makes up the rest of its inset.
+        let empty = vertical_scroll("welcome-content")
+            .aria_label("Welcome")
             .size_full()
             .min_w_0()
             .min_h_0()
-            .vertical_only()
+            .p_1()
             .child(
-                interface_text(0., cx)
+                interface_text(TextRole::Body, cx)
                     .v_flex()
                     .w_full()
                     .min_h(relative(1.0))
                     .min_w_0()
+                    .flex_shrink_0()
                     .justify_center()
                     .items_center()
                     .gap_4()
-                    .p_6()
+                    .p_5()
                     .text_color(p.secondary_foreground)
                     .child(
-                        interface_text(3., cx)
+                        interface_text(TextRole::Title, cx)
                             .font_semibold()
                             .text_color(p.foreground)
                             .child(if self.project.is_some() {
@@ -457,15 +474,18 @@ impl Workspace {
                     )
                     .when(self.project.is_none(), |d| {
                         d.child(
-                            compact_button(Button::new("welcome-open-folder"), "Open Folder…", cx)
+                            compact_button(Button::new("welcome-open-folder"), "Open folder…", cx)
                                 .icon(IconName::FolderOpen)
                                 .primary()
+                                .disabled(self.loading)
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(OpenProject), cx)
                                 }),
                         )
                     })
-                    .child("⌘P opens files · ⌘N creates a file · ⌘S saves")
+                    .when(self.project.is_some(), |d| {
+                        d.child("⌘P opens files · ⌘N creates a file · ⌘S saves")
+                    })
                     .children(recent),
             );
         let ide = editor
@@ -500,52 +520,16 @@ impl Workspace {
                         .px_2()
                         .pb_2()
                         .child(
-                            compact_button(Button::new("use-disk"), "Use Disk Version", cx)
+                            compact_button(Button::new("use-disk"), "Use disk version", cx)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.use_disk(window, cx)),
                                 ),
                         )
                         .child(
-                            compact_button(
-                                Button::new("save-conflict-copy"),
-                                "Save Draft Copy…",
-                                cx,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.save_copy(window, cx)),
-                            ),
-                        ),
-                )
-            })
-            .when(self.close_pending, |d| {
-                d.child(
-                    div()
-                        .h_flex()
-                        .flex_wrap()
-                        .p_2()
-                        .gap_2()
-                        .bg(p.warning_surface)
-                        .text_color(p.warning)
-                        .face(&self.look.fonts.interface)
-                        .child("Unsaved changes")
-                        .child(
-                            compact_button(
-                                Button::new("keep-draft-close"),
-                                "Keep Draft & Close",
-                                cx,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.close_file(true, window, cx)
-                                }),
-                            ),
-                        )
-                        .child(
-                            compact_button(Button::new("cancel-close"), "Keep Editing", cx)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_pending = false;
-                                    cx.notify();
-                                })),
+                            compact_button(Button::new("save-conflict-copy"), "Save copy…", cx)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.save_copy(window, cx)),
+                                ),
                         ),
                 )
             })
@@ -617,6 +601,39 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Stop terminal: ends the terminal and hides the Terminal tab. While the terminal runs
+    /// a command, it asks first.
+    fn stop_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminal.as_ref().map(Entity::entity_id) else {
+            return;
+        };
+        if !self.terminal_busy(cx) {
+            return self.end_terminal(terminal, cx);
+        }
+        let workspace = cx.entity().downgrade();
+        open_confirm(
+            Confirm::stop_terminal(),
+            move |_, cx| {
+                let _ = workspace.update(cx, |workspace, cx| workspace.end_terminal(terminal, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Ends the terminal `terminal` when it is still the Code view's terminal, and hides
+    /// the Terminal tab.
+    fn end_terminal(&mut self, terminal: EntityId, cx: &mut Context<Self>) {
+        if self.terminal.as_ref().map(Entity::entity_id) != Some(terminal) {
+            return;
+        }
+        self.terminal = None;
+        if self.bottom == Some(BottomTab::Terminal) {
+            self.bottom = None;
+        }
+        cx.notify();
+    }
+
     /// The Terminal and Problems tabs below the editor, while one of them is shown.
     fn bottom_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let bottom = self.bottom?;
@@ -641,7 +658,7 @@ impl Workspace {
                 navigation_button(
                     compact_button(
                         Button::new("bottom-problems"),
-                        format!("Problems ({})", self.dev.problems.len()),
+                        format!("Problems ({})", self.dev.problem_severities.len()),
                         cx,
                     )
                     .icon(IconName::TriangleAlert),
@@ -660,15 +677,11 @@ impl Workspace {
                         .icon(Lucide::Trash)
                         .ghost()
                         .xsmall()
-                        .tooltip("Stop Terminal")
-                        .accessibility_label("Stop Terminal")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.terminal = None;
-                            if this.bottom == Some(BottomTab::Terminal) {
-                                this.bottom = None;
-                            }
-                            cx.notify();
-                        })),
+                        .tooltip("Stop terminal")
+                        .accessibility_label("Stop terminal")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.stop_terminal(window, cx)),
+                        ),
                 )
             })
             .child(
@@ -676,8 +689,8 @@ impl Workspace {
                     .icon(IconName::Close)
                     .ghost()
                     .xsmall()
-                    .accessibility_label("Hide Panel")
-                    .tooltip(tooltip("Hide Panel", shortcut("Toggle Panel")))
+                    .accessibility_label("Hide panel")
+                    .tooltip(tooltip("Hide panel", shortcut("Toggle Panel")))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.toggle_bottom_panel(window, cx)),
                     ),
@@ -688,11 +701,10 @@ impl Workspace {
                 .clone()
                 .map(|terminal| terminal.into_any_element()),
             BottomTab::Problems => Some(
-                div()
-                    .id("bottom-problems-content")
+                vertical_scroll("bottom-problems-content")
+                    .aria_label("Problems")
                     .min_w_0()
                     .max_h(px(240.))
-                    .vertical_only()
                     .p_3()
                     .child(self.problems_panel(cx))
                     .into_any_element(),
@@ -750,6 +762,16 @@ impl Render for Workspace {
         div()
             .id("workspace")
             .key_context("Workspace")
+            .capture_action({
+                let asked = self.dev.definition_asked.clone();
+                move |_: &GoToDefinition, _: &mut Window, cx: &mut App| {
+                    asked.set(true);
+                    // The editor asks synchronously while the action is dispatched; this clears
+                    // the flag when it asked nothing (no provider), so a later hover can't take it.
+                    let reset = asked.clone();
+                    cx.defer(move |_| reset.set(false));
+                }
+            })
             .v_flex()
             .size_full()
             .bg(p.chrome())
@@ -757,43 +779,6 @@ impl Render for Workspace {
             // Everything inside inherits the interface font unless it sets its own.
             .face(&self.look.fonts.interface)
             .child(self.title_bar(cx))
-            .when(self.show_recent, |d| {
-                d.child(
-                    div()
-                        .id("recent-projects-list")
-                        .v_flex()
-                        .min_w_0()
-                        .min_h_0()
-                        .max_h(relative(0.25))
-                        .flex_shrink_0()
-                        .vertical_only()
-                        .p_2()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(p.border)
-                        .bg(p.surface)
-                        .child(
-                            interface_text(3., cx)
-                                .font_semibold()
-                                .child("Recent projects"),
-                        )
-                        .children(self.recent.iter().take(8).enumerate().map(|(index, root)| {
-                            let path = PathBuf::from(root);
-                            navigation_button(
-                                path_button(Button::new(("recent-list", index)), root.clone(), cx),
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.show_recent = false;
-                                    cx.emit(WorkspaceEvent::OpenFolder(path.clone()));
-                                    cx.notify();
-                                },
-                            ))
-                        })),
-                )
-            })
             .child(
                 div()
                     .h_flex()

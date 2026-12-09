@@ -227,9 +227,9 @@ const BLINK: Duration = Duration::from_millis(500);
 
 /// Whether the cursor is drawn `elapsed` after its blink last restarted (on focus, a key
 /// press or new output). Without focus it is always drawn; with focus it is on for the
-/// first 500 ms, off for the next 500 ms, and so on.
-fn cursor_on(focused: bool, elapsed: Duration) -> bool {
-    !focused || (elapsed.as_nanos() / BLINK.as_nanos()).is_multiple_of(2)
+/// first 500 ms, off for the next 500 ms, and so on. Under Reduce motion it never blinks.
+fn cursor_on(focused: bool, reduce_motion: bool, elapsed: Duration) -> bool {
+    !focused || reduce_motion || (elapsed.as_nanos() / BLINK.as_nanos()).is_multiple_of(2)
 }
 
 /// How long after `elapsed` a blinking cursor next turns on or off: more than zero and
@@ -549,11 +549,11 @@ const fn hex(value: u32) -> Rgb {
 }
 
 /// The 16 ANSI colours in Tandem's dark look: black, red, green, yellow, blue, magenta, cyan
-/// and white, then their bright variants. Each has a contrast of at least 3:1 against the
-/// dark terminal panel (#1E1E1E), and red to white at least 4.5:1. Black is a visible grey
-/// because zsh-syntax-highlighting draws comments in black.
+/// and white, then their bright variants. Each has a contrast of at least 4.5:1 on the panel
+/// and on the glass behind it. Black is a visible grey because zsh-syntax-highlighting draws
+/// comments in black.
 const ANSI_DARK: [Rgb; 16] = [
-    hex(0x707070),
+    hex(0x8B8B8B),
     hex(0xFF7B72),
     hex(0x3FB950),
     hex(0xD29922),
@@ -561,7 +561,7 @@ const ANSI_DARK: [Rgb; 16] = [
     hex(0xBC8CFF),
     hex(0x39C5CF),
     hex(0xC8C8C8),
-    hex(0x8C8C8C),
+    hex(0xA0A0A0),
     hex(0xFFA198),
     hex(0x56D364),
     hex(0xE3B341),
@@ -572,26 +572,25 @@ const ANSI_DARK: [Rgb; 16] = [
 ];
 
 /// The 16 ANSI colours in Tandem's light look, in the order of `ANSI_DARK`. Each has a
-/// contrast of at least 3:1 against the light terminal panel (#F2F2F2), and red to white at
-/// least 4.5:1. White is a mid grey, for the same reason black is a grey in the dark look:
-/// programs draw text in it.
+/// contrast of at least 4.5:1 on the panel and on the glass behind it. White is a mid grey,
+/// for the same reason black is a grey in the dark look: programs draw text in it.
 const ANSI_LIGHT: [Rgb; 16] = [
     hex(0x1F1F1F),
-    hex(0xCF222E),
+    hex(0xCE222E),
     hex(0x116329),
     hex(0x4D2D00),
-    hex(0x0969DA),
+    hex(0x0966D5),
     hex(0x7C4AD9),
-    hex(0x17767D),
-    hex(0x6B6B6B),
-    hex(0x595959),
+    hex(0x17757C),
+    hex(0x5E5E5E),
+    hex(0x474747),
     hex(0xA40E26),
-    hex(0x1A7F37),
+    hex(0x197A35),
     hex(0x633C01),
-    hex(0x1A7AE6),
-    hex(0x8A5CE8),
-    hex(0x2B8299),
-    hex(0x808080),
+    hex(0x1669C6),
+    hex(0x7A51CD),
+    hex(0x267387),
+    hex(0x6A6A6A),
 ];
 
 /// Entry `index` of the xterm 256-colour palette in the dark or light look: the 16 ANSI
@@ -914,9 +913,16 @@ impl TerminalView {
     }
 
     /// Shows the cursor at once and blinks it from now on, while the terminal is focused.
-    /// Without focus it does nothing: the cursor is a steady hollow block then.
+    /// Without focus it does nothing: the cursor is a steady hollow block then. Under
+    /// Reduce motion it stops the blink, and the cursor stays on.
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         if !self.focused {
+            return;
+        }
+        // A steady cursor needs no timer.
+        if cx.reduce_motion() {
+            self.blink = None;
+            cx.notify();
             return;
         }
         let origin = Instant::now();
@@ -962,7 +968,11 @@ impl TerminalView {
     fn cursor_overlay(&self, cell_width: f32, line_height: f32, cx: &App) -> Option<Div> {
         let cursor = self.cursor.as_ref()?;
         let look = cursor_look(cursor.shape, self.focused)?;
-        if !cursor_on(self.focused, self.blink_origin.elapsed()) {
+        if !cursor_on(
+            self.focused,
+            cx.reduce_motion(),
+            self.blink_origin.elapsed(),
+        ) {
             return None;
         }
         let rect = cursor_rect(look, cursor, cell_width, line_height);
@@ -1075,6 +1085,11 @@ impl Render for TerminalView {
             )
         });
         let cursor = self.cursor_overlay(cell, line, cx);
+        let ring = if self.focus.is_focused(window) {
+            cx.theme().ring
+        } else {
+            Hsla::transparent_black()
+        };
         div()
             .id("human-terminal")
             .role(Role::Group)
@@ -1101,7 +1116,14 @@ impl Render for TerminalView {
                 root.h(px(view_height(&self.font))).flex_shrink_0()
             })
             .overflow_hidden()
-            .p_2()
+            // The view clips what lies outside it, so the toolkit's focus ring, drawn outside
+            // the edge, would not show. A border inside the edge carries the focus instead,
+            // transparent without it so nothing moves. The padding gives up the border's
+            // pixel, so the content keeps the inset the panel's sizing counts on.
+            .border_1()
+            .border_color(ring)
+            .rounded(cx.theme().radius_lg)
+            .p(window.rem_size() * 0.5 - px(1.))
             .text_color(cx.theme().foreground)
             .child(
                 div()

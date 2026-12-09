@@ -1,7 +1,9 @@
 //! Go to Type Definition and Go to Implementation (⌘F12): the language server of the active
 //! file finds the places of the symbol at the cursor. One place opens its file at its line;
-//! several are listed in the navigation results of the Problems panel.
+//! several are listed in the navigation results of the Problems panel. Show Hover (⌘K ⌘I)
+//! opens the editor's tooltip for the symbol at the cursor.
 use super::*;
+use crate::workspace::hover::HoverSource;
 use crate::workspace::tools::Navigation;
 use lsp_types::Range as LspRange;
 use tandem_lsp::LanguageStamp;
@@ -32,6 +34,7 @@ fn navigation_rows(locations: &[(PathBuf, LspRange)], root: &Path, title: &str) 
                 label: format!("{path}:{line}  {title}"),
                 path,
                 line,
+                severity: None,
             })
         })
         .take(MAX_RESULTS)
@@ -39,7 +42,7 @@ fn navigation_rows(locations: &[(PathBuf, LspRange)], root: &Path, title: &str) 
 }
 
 /// The language server of the target's file when it is ready and offers `capability`;
-/// otherwise what the status line says instead, where `title` names what is looked for.
+/// otherwise the notice that says why, where `title` names what is looked for.
 fn lookup_manager(
     target: &IdeTarget,
     capability: &str,
@@ -48,7 +51,7 @@ fn lookup_manager(
     let manager = target
         .manager
         .as_ref()
-        .ok_or("Turn on language tools for this file's language in Settings → Language tools.")?;
+        .ok_or("Turn on language tools for this file’s language in Settings → Language tools.")?;
     if manager.health().state != "ready" {
         return Err(format!(
             "Finding the {title} needs a running language server for this file."
@@ -56,8 +59,24 @@ fn lookup_manager(
     }
     if !manager.capabilities().has(capability) {
         return Err(format!(
-            "This file's language server does not find {title}s."
+            "This file’s language server does not find {title}s."
         ));
+    }
+    Ok(manager.clone())
+}
+
+/// The language server of the target's file when it is ready and describes symbols on
+/// hover; otherwise what the notification says instead.
+fn hover_manager(target: &IdeTarget) -> Result<LanguageManager, &'static str> {
+    let manager = target
+        .manager
+        .as_ref()
+        .ok_or("Turn on language tools for this file’s language in Settings → Language tools.")?;
+    if manager.health().state != "ready" {
+        return Err("Hover information needs a running language server for this file.");
+    }
+    if !manager.capabilities().has("hoverProvider") {
+        return Err("This file’s language server does not offer hover information.");
     }
     Ok(manager.clone())
 }
@@ -74,8 +93,8 @@ impl Workspace {
     /// Asks the language server of the active file for the `method` places of the symbol
     /// at the cursor (`textDocument/typeDefinition` or `textDocument/implementation`, which
     /// a server offers with `capability`). One place opens its file at its line; several
-    /// are listed in the Problems panel; none, or no server that finds them, is said in the
-    /// status line, where `title` names what was looked for.
+    /// are listed in the Problems panel; none, or no server that finds them, is said in a
+    /// notice, where `title` names what was looked for.
     pub(in crate::workspace) fn go_to_locations(
         &mut self,
         method: &'static str,
@@ -87,7 +106,7 @@ impl Workspace {
         // An earlier lookup still waiting for the server must not jump later.
         self.ide.navigating = None;
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let manager = match lookup_manager(&target, capability, title) {
@@ -131,6 +150,47 @@ impl Workspace {
         }));
     }
 
+    /// Show Hover (⌘K ⌘I): opens the editor's tooltip for the symbol at the cursor of the
+    /// active file, as resting the pointer on it would. It says so when there is no symbol
+    /// there or the language server has nothing to show for it.
+    pub(in crate::workspace) fn show_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.ide_target() else {
+            self.message(OPEN_FILE_FIRST, false, cx);
+            return;
+        };
+        let manager = match hover_manager(&target) {
+            Ok(manager) => manager,
+            Err(refusal) => {
+                self.message(refusal, false, cx);
+                return;
+            }
+        };
+        self.sync_language(cx);
+        let (text, cursor) = {
+            let state = target.editor.read(cx);
+            (Arc::<str>::from(state.text().to_string()), state.cursor())
+        };
+        let source = HoverSource {
+            manager,
+            file: target.file,
+            instance: target.instance,
+            language: target.language,
+            editor: target.editor.downgrade(),
+            tip: self.hover.downgrade(),
+        };
+        let shown = source.show_at_caret(text, cursor, window, cx);
+        cx.spawn(async move |view, cx| {
+            let shown = shown.await;
+            view.update(cx, |view, cx| match shown {
+                Ok(true) => {}
+                Ok(false) => view.message("No information for this symbol.", false, cx),
+                Err(error) => view.fail(failures::SYMBOL_INFO, error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Opens the one place the server found, lists several in the Problems panel or says
     /// that there is none, while the same project is open and the cursor of the editor the
     /// lookup was asked from is still on screen where it was.
@@ -155,7 +215,7 @@ impl Workspace {
         };
         let title = lookup.title;
         match reply {
-            Err(error) => self.message(format!("Could not find the {title}: {error:#}"), true, cx),
+            Err(error) => self.fail(&failures::find_failed(title), error, cx),
             Ok(None) => self.message(STALE, false, cx),
             Ok(Some((stamp, places))) => {
                 let mut rows = navigation_rows(&places, &root, title);

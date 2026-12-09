@@ -22,8 +22,8 @@ const NO_CHECK: &str = "No check is running.";
 const ALREADY_REPORTED: &str = "A verdict was already reported for this turn.";
 const BUILDING: &str = "You are building this. Claude guides each step.";
 const NO_GUIDANCE: &str =
-    "Claude did not show guidance for this step. Use \"Guide me through this step\" to try again.";
-const NO_VERDICT: &str = "Claude did not give a verdict. Use \"Check my work\" again.";
+    "Claude did not show guidance for this step. Use “Guide me through this step” to try again.";
+const NO_VERDICT: &str = "Claude did not give a verdict. Use “Check my work” again.";
 const TASK_COMPLETE: &str = "Task complete.";
 /// `src/cli.rs` before step 1, 7 lines: line 4 is `pub struct Args {`, line 6
 /// `    pub name: String,`.
@@ -1220,11 +1220,11 @@ fn a_restart_shows_the_same_step_and_guidance_without_a_turn() {
     harness.finish();
 }
 
-// ----- Finishing a task: Commit, Commit & push, Close task -----
+// ----- Finishing a task: Commit, Commit & push, Close conversation -----
 
-const TASK_CLOSED: &str = "Task closed.";
+const TASK_CLOSED: &str = "Conversation closed.";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
-const NO_PLAN_TO_COMMIT: &str = "Cannot commit: this task has no plan.";
+const NO_PLAN_TO_COMMIT: &str = "Can’t commit: this conversation has no plan.";
 
 /// Makes the harness's project a git work tree on branch `main`.
 fn make_git_repository(harness: &Harness) {

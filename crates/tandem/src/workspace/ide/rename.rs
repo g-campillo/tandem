@@ -2,7 +2,8 @@
 //! asks the language server to rename the symbol everywhere and applies its edits to the
 //! buffers, which stay unsaved; Escape, or leaving the box, cancels.
 use super::*;
-use crate::appearance::{RADIUS_CONTROL, palette, row_height, ui_fonts};
+use crate::appearance::{RADIUS_CONTROL, palette, popup_surface, row_height, ui_fonts};
+use crate::workspace::chrome_logic::count;
 use crate::workspace::fonts::FaceStyle as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -15,7 +16,7 @@ const BOX_WIDTH: f32 = 280.;
 const GAP: f32 = 2.;
 /// The box keeps this far from the window's edges.
 const EDGE: f32 = 8.;
-const CANT_RENAME: &str = "This symbol can't be renamed.";
+const CANT_RENAME: &str = "This symbol can’t be renamed.";
 const NO_SYMBOL: &str = "Put the cursor on a symbol to rename it.";
 const STALE: &str = "The code changed before the language server answered. Try again.";
 
@@ -45,7 +46,7 @@ impl Workspace {
         // An earlier Rename Symbol still waiting for the server must not open its box later.
         self.ide.renaming = None;
         let Some(target) = self.ide_target() else {
-            self.message("Open a file to use this command.", false, cx);
+            self.message(OPEN_FILE_FIRST, false, cx);
             return;
         };
         let Some(manager) = self.rename_manager(&target, cx) else {
@@ -106,13 +107,13 @@ impl Workspace {
         } else {
             match &target.manager {
                 None => {
-                    "Turn on language tools for this file's language in Settings → Language tools."
+                    "Turn on language tools for this file’s language in Settings → Language tools."
                 }
                 Some(manager) if manager.health().state != "ready" => {
                     "Rename Symbol needs a running language server for this file."
                 }
                 Some(manager) if !manager.capabilities().has("renameProvider") => {
-                    "This file's language server does not offer Rename Symbol."
+                    "This file’s language server does not offer Rename Symbol."
                 }
                 Some(manager) => return Some(manager.clone()),
             }
@@ -241,7 +242,7 @@ impl Workspace {
                 Ok(manager.is_current(&reply.stamp).then_some(reply.value))
             }
         });
-        self.message("Renaming…", false, cx);
+        self.progress("Renaming…", cx);
         let weak = cx.entity().downgrade();
         self.ide.renaming = Some(window.spawn(cx, async move |cx| {
             let reply = reply.await;
@@ -265,7 +266,7 @@ impl Workspace {
         let files = match reply {
             Ok(Some(value)) => workspace_edit(&value).map_err(|refusal| refusal.to_string()),
             Ok(None) => Err(STALE.to_string()),
-            Err(error) => Err(format!("Could not rename: {error:#}")),
+            Err(error) => return self.fail(failures::RENAME, error, cx),
         };
         match files {
             Err(message) => self.message(message, true, cx),
@@ -276,7 +277,8 @@ impl Workspace {
                 self.apply_file_edits(files, window, cx, move |view, applied, cx| match applied {
                     Ok(changed) => view.message(
                         format!(
-                            "Renamed to {name} in {changed} file(s). Review and save the changes."
+                            "Renamed to {name} in {}. Review and save the changes.",
+                            count(changed, "file", "files")
                         ),
                         false,
                         cx,
@@ -364,29 +366,27 @@ pub(super) fn rename_box(
         .h(px(row_height(24., face.size)))
         .line_height(px(face.line_height()))
         .aria_label(format!("New name for {}", rename.old));
-    let card = div()
-        .occlude()
-        .w(px(BOX_WIDTH))
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .p(px(4.))
-        .rounded(px(RADIUS_CONTROL))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.surface)
-        .shadow_lg()
-        .face(&interface)
-        .text_color(p.foreground)
-        .child(input)
-        .child(
-            div()
-                .px(px(4.))
-                .pb(px(2.))
-                .face_sized(&interface, interface.size - 2.)
-                .text_color(p.secondary_foreground)
-                .child("Enter to rename · Escape to cancel"),
-        );
+    let card = popup_surface(
+        div()
+            .occlude()
+            .w(px(BOX_WIDTH))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(4.)),
+        RADIUS_CONTROL,
+        cx,
+    )
+    .face(&interface)
+    .child(input)
+    .child(
+        div()
+            .px(px(4.))
+            .pb(px(2.))
+            .face_sized(&interface, interface.size - 2.)
+            .text_color(p.secondary_foreground)
+            .child("Enter to rename · Escape to cancel"),
+    );
     let placed = anchored()
         .anchor(Anchor::TopLeft)
         .offset(point(px(0.), px(GAP)))

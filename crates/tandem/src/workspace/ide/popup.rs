@@ -4,9 +4,10 @@ use super::Workspace;
 use super::complete::{CompletionState, ROW_HEIGHT, VISIBLE_ROWS};
 use super::icons::completion_icon;
 use crate::appearance::{
-    RADIUS_CONTROL, card_line_height, palette, popup_code_size, row_height, ui_fonts,
+    RADIUS_CONTROL, RADIUS_SMALL, card_line_height, palette, popup_code_size, popup_surface,
+    row_height, selected_text, ui_fonts,
 };
-use crate::scrolling::VerticalOnly as _;
+use crate::scrolling::vertical_scroll;
 use crate::workspace::fonts::{Face, FaceStyle as _};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -49,10 +50,11 @@ pub(super) fn completion_list(
         .map(|(index, row)| {
             let candidate = &list.candidates[row.candidate];
             let selected = index == list.selected;
-            let (text, muted) = if selected {
-                (p.selected_foreground, p.selected_foreground.opacity(0.75))
+            let (text, weight) = selected_text(selected, &p);
+            let muted = if selected {
+                p.selected_foreground.opacity(0.75)
             } else {
-                (p.foreground, p.secondary_foreground)
+                p.secondary_foreground
             };
             let matched = HighlightStyle {
                 color: Some(p.accent),
@@ -63,13 +65,15 @@ pub(super) fn completion_list(
                 .with_highlights(row.matches.iter().map(|range| (range.clone(), matched)));
             div()
                 .id(("completion-row", index))
+                .role(Role::ListBoxOption)
+                .aria_selected(selected)
                 .h(px(height))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .px(px(6.))
-                .rounded(px(4.))
+                .rounded(px(RADIUS_SMALL))
                 .text_color(text)
                 .when(selected, |row| row.bg(p.selected))
                 .child(
@@ -87,6 +91,7 @@ pub(super) fn completion_list(
                         .max_w(px(LIST_WIDTH * 0.6))
                         .truncate()
                         .face(face)
+                        .font_weight(weight)
                         .when(candidate.deprecated, |label| label.line_through())
                         .child(label),
                 )
@@ -116,25 +121,24 @@ pub(super) fn completion_list(
                     }),
                 )
         });
-    let card = div()
-        .id(("completion-list", list.serial))
-        .occlude()
-        .w(px(LIST_WIDTH))
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .p(px(4.))
-        .rounded(px(RADIUS_CONTROL))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.surface)
-        .shadow_lg()
-        .face(&interface)
-        .children(rows)
-        .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
-            cx.stop_propagation();
-            view.scroll_completion(event.delta.pixel_delta(px(height)).y, px(height), cx);
-        }));
+    let card = popup_surface(
+        div()
+            .id(("completion-list", list.serial))
+            .occlude()
+            .w(px(LIST_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .p(px(4.)),
+        RADIUS_CONTROL,
+        cx,
+    )
+    .face(&interface)
+    .children(rows)
+    .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+        cx.stop_propagation();
+        view.scroll_completion(event.delta.pixel_delta(px(height)).y, px(height), cx);
+    }));
     let selected = list
         .ranked
         .get(list.selected)
@@ -210,29 +214,25 @@ fn details(
             .inline_code_style(StyleRefinement::default().face_family(editor))
             .selectable(true)
     });
-    Some(
-        div()
-            .id(id("details"))
-            .occlude()
+    // The editor's keys drive the details, so the area is no Tab stop. The box around it
+    // keeps presses and the wheel from the editor under it.
+    let details = popup_surface(
+        vertical_scroll(id("details"))
+            .keyboard(false)
             .w(px(DETAILS_WIDTH))
             .max_h(px(DETAILS_MAX_HEIGHT))
-            .vertical_only()
             .flex()
             .flex_col()
             .gap_2()
-            .p(px(10.))
-            .rounded(px(RADIUS_CONTROL))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .shadow_lg()
-            .face(interface)
-            .line_height(px(card_line_height(interface.size)))
-            .text_color(p.foreground)
-            .children(detail)
-            .children(documentation)
-            .into_any_element(),
+            .p(px(10.)),
+        RADIUS_CONTROL,
+        cx,
     )
+    .face(interface)
+    .line_height(px(card_line_height(interface.size)))
+    .children(detail)
+    .children(documentation);
+    Some(div().occlude().child(details).into_any_element())
 }
 
 /// An entry's documentation as Markdown: Markdown as it is, plain text in a code block so

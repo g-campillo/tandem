@@ -7,7 +7,7 @@
 use crate::client::{HelperClient, Received};
 use crate::gate::{self, GateTicket, HANDOVER_STOPS_WORK};
 use crate::guided::{self, TurnProgress};
-use crate::install::{Launch, sign_in_hint};
+use crate::install::{Launch, retry_helps, sign_in_hint};
 use crate::prompts::{self, cut};
 use crate::protocol::{
     Event, HelloData, HostRequest, Incoming, JobOutputData, NameData, OpenSession, Outgoing,
@@ -21,7 +21,7 @@ use crate::state::{
     Progress, QueuedMessage, Signal, SubagentEntry, TurnKind, UserMessage,
 };
 use crate::takeover;
-use crate::view::{claude_works, waits_for_user};
+use crate::view::{NOT_CONNECTED, claude_works, waits_for_user};
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use tandem_core::attachment::{MAX_ATTACHMENTS, TOO_MANY};
 use tandem_core::chat::{
     ActivityKind, Builder, ChatItem, ChatPrefs, ChatTask, DEFAULT_MODEL, ItemKind, Mode,
-    NEW_TASK_TITLE, PermissionMode, Phase, Plan, TaskSummary, ToolResult, WhileWorking,
+    PermissionMode, Phase, Plan, TaskSummary, ToolResult, WhileWorking, is_untitled,
 };
 use tandem_core::{Project, Store, new_id, normalized_relative, now_ms};
 
@@ -54,12 +54,11 @@ const NAME_SOURCE_CHARS: usize = 2_000;
 const OFFLINE_REASON: &str = "Claude is switched off for this run.";
 const OFFLINE_HINT: &str = "Unset TANDEM_CLAUDE_OFFLINE and restart Tandem.";
 const PROTOCOL_HINT: &str = "Reinstall Tandem, or run npm ci in the helper folder.";
-const NOT_CONNECTED: &str = "Claude is not connected.";
 const HELPER_STOPPED: &str = "The Claude helper stopped.";
 const HELPER_TIMED_OUT: &str = "The Claude helper did not answer in time.";
 const CLOSING: &str = "Tandem is closing.";
 const UNEXPECTED_REPLY: &str = "The Claude helper sent a reply Tandem does not understand.";
-const STOPPED_UNEXPECTEDLY: &str = "Claude stopped unexpectedly.";
+pub(crate) const STOPPED_UNEXPECTEDLY: &str = "Claude stopped unexpectedly.";
 const TURN_FAILED: &str = "Claude could not finish this turn.";
 const STOPPED_NOTICE: &str = "Stopped.";
 const STALE_MODEL: &str = "The saved model is no longer available; using Default.";
@@ -77,12 +76,11 @@ const OUTPUT_UNREADABLE: &str = "The output could not be read.";
 const COMMIT: &str = "Commit the changes";
 const COMMIT_AND_PUSH: &str = "Commit and push the changes";
 const NOT_A_REPOSITORY: &str = "This project is not in a git repository.";
-const NO_PLAN_TO_COMMIT: &str = "Cannot commit: this task has no plan.";
-const TASK_CLOSED: &str = "Task closed.";
+const NO_PLAN_TO_COMMIT: &str = "Can’t commit: this conversation has no plan.";
+const TASK_CLOSED: &str = "Conversation closed.";
 /// The banner for a guided command (a step's guidance, "Check my work", a takeover) in a
 /// conversation where Claude builds.
-pub(crate) const CLAUDE_BUILDS: &str =
-    "Claude builds in this conversation. Set Who builds to Me to use the plan and its steps.";
+pub(crate) const CLAUDE_BUILDS: &str = "Claude builds in this conversation. Choose I build under Who builds to use the plan and its steps.";
 /// The answer to `propose_plan` during an agent turn.
 const AGENT_NO_PLAN: &str =
     "Claude builds in this conversation, so there is no plan to propose. Do the work directly.";
@@ -289,6 +287,7 @@ fn run(
                 state.connection = Connection::Unavailable {
                     reason: format!("{error:#}"),
                     hint: String::new(),
+                    can_retry: false,
                 }
             });
             while let Ok(inbound) = inbox.recv() {
@@ -458,6 +457,11 @@ pub(crate) struct Controller {
     standing: Option<(Policy, PermissionMode)>,
     /// The id of the next message queued while Claude works.
     next_queued: u64,
+}
+
+/// A banner for a failure: what didn't happen, then the error and its causes.
+pub(crate) fn failure(summary: &str, error: impl std::fmt::Display) -> String {
+    format!("{summary} Details: {error:#}")
 }
 
 impl Controller {
@@ -646,6 +650,7 @@ impl Controller {
                 state.connection = Connection::Unavailable {
                     reason: OFFLINE_REASON.into(),
                     hint: OFFLINE_HINT.into(),
+                    can_retry: false,
                 }
             });
             return;
@@ -659,6 +664,7 @@ impl Controller {
                         state.connection = Connection::Unavailable {
                             reason: format!("{error:#}"),
                             hint: String::new(),
+                            can_retry: retry_helps(&error),
                         }
                     });
                     return;
@@ -709,6 +715,7 @@ impl Controller {
                 state.connection = Connection::Unavailable {
                     reason,
                     hint: PROTOCOL_HINT.into(),
+                    can_retry: false,
                 }
             });
             return;
@@ -1331,7 +1338,10 @@ impl Controller {
         };
         *slot = Some(result);
         if let Err(error) = self.with_store(|store| store.update_chat_item(item_id, &kind)) {
-            self.set_banner(format!("Could not save the chat: {error:#}"));
+            self.set_banner(failure(
+                "Couldn’t save the chat, so its latest messages may be missing after a restart.",
+                &error,
+            ));
         }
         self.update(|state| {
             if let Some(item) = state.items.iter_mut().find(|item| item.id == item_id) {
@@ -1602,7 +1612,10 @@ impl Controller {
         if let Some(kind) = &decided
             && let Err(error) = self.with_store(|store| store.update_chat_item(item_id, kind))
         {
-            self.set_banner(format!("Could not save the chat: {error:#}"));
+            self.set_banner(failure(
+                "Couldn’t save the chat, so its latest messages may be missing after a restart.",
+                &error,
+            ));
         }
         self.update(|state| {
             if let Some(kind) = decided
@@ -1670,7 +1683,7 @@ impl Controller {
         let problem = if !matches!(state.connection, Connection::Ready { .. }) {
             Some(NOT_CONNECTED)
         } else if state.task.is_none() {
-            Some("There is no task to send this to.")
+            Some("There is no conversation to send this to.")
         } else if text.is_empty() && message.attachments.is_empty() {
             Some("Type a message.")
         } else if text.chars().count() > MAX_MESSAGE_CHARS {
@@ -1730,7 +1743,7 @@ impl Controller {
         });
         let mut naming = None;
         // Files sent alone leave the task to be named by the first message with text.
-        if task.title == NEW_TASK_TITLE && !text.is_empty() {
+        if is_untitled(&task.title) && !text.is_empty() {
             task.title = title_from(text.lines().next().unwrap_or(text));
             naming = Some(PendingName {
                 task: task.id.clone(),
@@ -1887,7 +1900,10 @@ impl Controller {
         match renamed {
             Ok(Some(tasks)) => self.update(|state| state.tasks = tasks),
             Ok(None) => {}
-            Err(error) => self.set_banner(format!("Could not save the task: {error:#}")),
+            Err(error) => self.set_banner(failure(
+                "Couldn’t save this conversation’s progress.",
+                &error,
+            )),
         }
     }
 
@@ -1925,8 +1941,8 @@ impl Controller {
         self.start_turn(TurnKind::Chat, prompt, Policy::Guided);
     }
 
-    /// "Close task" on the Task complete card: marks the finished task closed, which takes
-    /// the card away. The task stays selected and its chat usable. Works without Claude.
+    /// "Close conversation" on the Task complete card: marks the finished task closed, which
+    /// takes the card away. The task stays selected and its chat usable. Works without Claude.
     fn close_task(&mut self) {
         let state = self.snapshot();
         let Some(task) = state
@@ -2061,7 +2077,7 @@ impl Controller {
         });
         match created {
             Ok((task, tasks)) => self.switch_task(task, Vec::new(), tasks),
-            Err(error) => self.set_banner(format!("Could not create a task: {error:#}")),
+            Err(error) => self.set_banner(failure("Couldn’t start a new conversation.", &error)),
         }
     }
 
@@ -2078,7 +2094,7 @@ impl Controller {
         });
         match loaded {
             Ok((task, items, tasks)) => self.switch_task(task, items, tasks),
-            Err(error) => self.set_banner(format!("Could not open that task: {error:#}")),
+            Err(error) => self.set_banner(failure("Couldn’t open that conversation.", &error)),
         }
     }
 
@@ -2331,7 +2347,12 @@ impl Controller {
         self.update(|state| {
             match saved {
                 Ok(tasks) => state.tasks = tasks,
-                Err(error) => state.banner = Some(format!("Could not save the task: {error:#}")),
+                Err(error) => {
+                    state.banner = Some(failure(
+                        "Couldn’t save this conversation’s progress.",
+                        &error,
+                    ))
+                }
             }
             state.task = Some(task);
         });
@@ -2339,7 +2360,10 @@ impl Controller {
 
     pub(crate) fn save_prefs(&self, prefs: &ChatPrefs) {
         if let Err(error) = self.with_store(|store| store.save_chat_prefs(prefs)) {
-            self.set_banner(format!("Could not save the preferences: {error:#}"));
+            self.set_banner(failure(
+                "Couldn’t save the chat settings, so they reset at the next launch.",
+                &error,
+            ));
         }
     }
 
@@ -2349,7 +2373,10 @@ impl Controller {
         match self.with_store(|store| store.append_chat_item(&task_id, &kind)) {
             Ok(item) => Some(item),
             Err(error) => {
-                self.set_banner(format!("Could not save the chat: {error:#}"));
+                self.set_banner(failure(
+                    "Couldn’t save the chat, so its latest messages may be missing after a restart.",
+                    &error,
+                ));
                 None
             }
         }
@@ -2424,5 +2451,20 @@ mod tests {
         for (builder, policy) in cases {
             assert_eq!(standing_policy(builder), policy, "{builder:?}");
         }
+    }
+
+    #[test]
+    fn failure_banners_put_the_summary_first() {
+        assert_eq!(
+            failure("Couldn’t save the chat.", anyhow::anyhow!("disk full")),
+            "Couldn’t save the chat. Details: disk full"
+        );
+        assert_eq!(
+            failure(
+                "Couldn’t save the chat.",
+                anyhow::anyhow!("disk full").context("write failed")
+            ),
+            "Couldn’t save the chat. Details: write failed: disk full"
+        );
     }
 }

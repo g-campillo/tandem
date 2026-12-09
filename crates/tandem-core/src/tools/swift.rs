@@ -195,7 +195,7 @@ impl XcodeSetup {
                 }
             }
             Ok(_) => bail!(
-                "{} changed after Tandem checked the project. Choose Recheck Installed Tools.",
+                "{} changed after Tandem checked the project. Choose Recheck installed tools.",
                 self.path.display()
             ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -312,7 +312,7 @@ fn xcode_plan(
         return (
             vec![ToolNote {
                 text: format!(
-                    "{gone}Install xcode-build-server, then choose Recheck Installed Tools. Until then SourceKit-LSP reads each Swift file on its own and reports types from other files as missing."
+                    "{gone}Install xcode-build-server, then choose Recheck installed tools. Until then SourceKit-LSP reads each Swift file on its own and reports types from other files as missing."
                 ),
                 command: Some("brew install xcode-build-server".into()),
             }],
@@ -324,7 +324,7 @@ fn xcode_plan(
         return (
             vec![ToolNote {
                 text: format!(
-                    "{gone}Build {container} once in Xcode or with xcodebuild, then choose Recheck Installed Tools. Until then SourceKit-LSP reads each Swift file on its own and reports types from other files as missing."
+                    "{gone}Build {container} once in Xcode or with xcodebuild, then choose Recheck installed tools. Until then SourceKit-LSP reads each Swift file on its own and reports types from other files as missing."
                 ),
                 command: None,
             }],
@@ -992,7 +992,7 @@ mod tests {
         assert_eq!(
             tools.notes,
             vec![ToolNote {
-                text: "Install xcode-build-server, then choose Recheck Installed Tools. Until then SourceKit-LSP reads each Swift file on its own and reports types from other files as missing.".into(),
+                text: "Install xcode-build-server, then choose Recheck installed tools. Until then SourceKit-LSP reads each Swift file on its own and reports types from other files as missing.".into(),
                 command: Some("brew install xcode-build-server".into()),
             }]
         );
@@ -1007,7 +1007,7 @@ mod tests {
         assert_eq!(
             tools.notes,
             vec![ToolNote {
-                text: "Build My App.xcodeproj once in Xcode or with xcodebuild, then choose Recheck Installed Tools. Until then SourceKit-LSP reads each Swift file on its own and reports types from other files as missing.".into(),
+                text: "Build My App.xcodeproj once in Xcode or with xcodebuild, then choose Recheck installed tools. Until then SourceKit-LSP reads each Swift file on its own and reports types from other files as missing.".into(),
                 command: None,
             }]
         );

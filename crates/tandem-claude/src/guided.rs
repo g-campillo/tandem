@@ -4,7 +4,7 @@
 //! `report_check` tools and every finished turn here. A takeover of the remaining steps
 //! also ends with `report_check` (see `takeover.rs`).
 
-use crate::companion::{CLAUDE_BUILDS, Controller};
+use crate::companion::{CLAUDE_BUILDS, Controller, failure};
 use crate::prompts;
 use crate::protocol::{Policy, TurnStatus};
 use crate::state::{ChatState, Connection, HostAnswer, HostQuestion, TurnKind};
@@ -26,8 +26,8 @@ const NO_EXPLANATION: &str = "Explain the verdict in explanation.";
 const VERDICT_SHOWN: &str = "The verdict is on screen. Finish with one short sentence.";
 const TASK_COMPLETE: &str = "Task complete.";
 const NO_GUIDANCE: &str =
-    "Claude did not show guidance for this step. Use \"Guide me through this step\" to try again.";
-const NO_VERDICT: &str = "Claude did not give a verdict. Use \"Check my work\" again.";
+    "Claude did not show guidance for this step. Use “Guide me through this step” to try again.";
+const NO_VERDICT: &str = "Claude did not give a verdict. Use “Check my work” again.";
 
 /// What the running turn achieved, and the turn Tandem starts by itself when it completes.
 #[derive(Default)]
@@ -113,7 +113,7 @@ pub(crate) fn stored_guidance(
 }
 
 pub(crate) fn guidance_load_error(error: &anyhow::Error) -> String {
-    format!("Could not load the step guidance: {error:#}")
+    failure("Couldn’t load the step’s guidance.", error)
 }
 
 /// Every step of the plan is finished.
@@ -256,7 +256,7 @@ impl Controller {
         if let Err(error) =
             self.with_store(|store| store.delete_chat_guidance(&task.id, task.current_step, level))
         {
-            self.set_banner(format!("Could not forget the old guidance: {error:#}"));
+            self.set_banner(failure("Couldn’t clear the step’s old guidance.", &error));
         }
         self.start_guidance_turn();
     }
@@ -377,7 +377,7 @@ impl Controller {
             Err(error) => return (false, format!("{error:#}")),
         }
         if let Err(error) = self.with_store(|store| store.save_chat_guidance(&task.id, &guidance)) {
-            self.set_banner(format!("Could not save the step guidance: {error:#}"));
+            self.set_banner(failure("Couldn’t save the step’s guidance.", &error));
         }
         self.progress.guidance_shown = true;
         // The level may have changed while Claude worked; the card shows the current one.
