@@ -109,8 +109,9 @@ mod imp {
             return false;
         };
         // SAFETY: this runs on the main thread. `+[NSApplication sharedApplication]` takes no
-        // arguments and returns the shared instance; `mainMenu` and `servicesMenu` take none
-        // and return an NSMenu or nil.
+        // arguments and returns the shared instance, the live NSApplication `services_menu`
+        // needs; `mainMenu` takes none and returns an NSMenu or nil; `servicesMenu` and
+        // `setServicesMenu:` are sent by `services_menu`.
         unsafe {
             let app: *mut AnyObject = msg_send![class, sharedApplication];
             if app.is_null() {
@@ -120,14 +121,46 @@ mod imp {
             if menu.is_null() {
                 return false;
             }
-            let services: *mut AnyObject = msg_send![app, servicesMenu];
+            let services = services_menu(app);
             stop_autoenable(menu, services);
         }
         true
     }
 
+    /// The Services menu as an NSMenu, or null when there is none. gpui-pre registers the
+    /// Services item, an NSMenuItem, with `setServicesMenu:`, which wants the item's NSMenu,
+    /// so AppKit neither fills that menu nor reports it back. This hands AppKit the submenu
+    /// instead, after each `set_menus`, and returns it.
+    ///
+    /// # Safety
+    /// `app` is the live shared NSApplication and this runs on the main thread.
+    unsafe fn services_menu(app: *mut AnyObject) -> *mut AnyObject {
+        // SAFETY: `servicesMenu` takes no arguments and returns an object or nil;
+        // `isKindOfClass:` takes a class and returns a BOOL; `submenu` returns an NSMenu or
+        // nil; `setServicesMenu:` takes an NSMenu and returns nothing.
+        unsafe {
+            let services: *mut AnyObject = msg_send![app, servicesMenu];
+            let Some(item_class) = AnyClass::get(c"NSMenuItem") else {
+                return services;
+            };
+            if services.is_null() {
+                return services;
+            }
+            let is_item: bool = msg_send![services, isKindOfClass: item_class];
+            if !is_item {
+                return services;
+            }
+            let submenu: *mut AnyObject = msg_send![services, submenu];
+            if !submenu.is_null() {
+                let _: () = msg_send![app, setServicesMenu: submenu];
+            }
+            submenu
+        }
+    }
+
     /// Turns off `menu`'s auto-enabling, and that of each of its submenus, except the
-    /// Services menu `services`, whose items AppKit enables for the current selection.
+    /// Services menu `services`, which AppKit fills and enables for the current selection
+    /// itself.
     ///
     /// # Safety
     /// `menu` is a live NSMenu and this runs on the main thread.
