@@ -41,8 +41,31 @@ pub(crate) struct SettingsPageKey(pub usize);
 
 impl Global for SettingsPageKey {}
 
-/// The index of the About page in `settings_view`'s pages.
-const ABOUT_PAGE: usize = 5;
+/// A page of Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Claude,
+    Appearance,
+    Fonts,
+    Editor,
+    LanguageTools,
+    About,
+}
+
+/// The sidebar's pages, top to bottom.
+const PAGES: [Page; 6] = [
+    Page::Claude,
+    Page::Appearance,
+    Page::Fonts,
+    Page::Editor,
+    Page::LanguageTools,
+    Page::About,
+];
+
+/// Pure: where `page` is in the sidebar, for `SelectIndex`.
+fn page_index(page: Page) -> usize {
+    PAGES.iter().position(|listed| *listed == page).unwrap_or(0)
+}
 
 /// The titles of Behaviour's settings.
 const USE_MY_SETUP: &str = "Use my Claude Code setup";
@@ -857,22 +880,21 @@ impl Workspace {
         Settings::new(("settings", key))
             .when(key > 0, |settings| {
                 settings.default_selected_index(SelectIndex {
-                    page_ix: ABOUT_PAGE,
+                    page_ix: page_index(Page::About),
                     group_ix: None,
                 })
             })
             .with_group_variant(GroupBoxVariant::Outline)
             .sidebar_width(px(rem_px(13.75, rem)))
             .sidebar_size_range(px(rem_px(10.625, rem))..px(rem_px(20., rem)))
-            .pages([
-                self.claude_page(cx),
-                self.appearance_page(cx),
-                self.fonts_page(cx),
-                self.editor_page(cx),
-                self.language_page(cx),
-                // At `ABOUT_PAGE`, where About Tandem opens Settings.
-                self.about_page(cx),
-            ])
+            .pages(PAGES.map(|page| match page {
+                Page::Claude => self.claude_page(cx),
+                Page::Appearance => self.appearance_page(cx),
+                Page::Fonts => self.fonts_page(cx),
+                Page::Editor => self.editor_page(cx),
+                Page::LanguageTools => self.language_page(cx),
+                Page::About => self.about_page(cx),
+            }))
             .into_any_element()
     }
 
@@ -1139,10 +1161,11 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Choice, RUNTIME_KEYWORDS, SetupLines, busy_note, choice_index, code_row, connection_status,
-        line_row, no_conversation_note, no_folder_behaviour_row, no_folder_help_level_row,
-        notice_row, offers_reconnect, radio_arrow, radio_label, release_line, saved_prefs_lines,
-        setup_lines, sign_in_row, text_row, wide_item,
+        Choice, PAGES, Page, RUNTIME_KEYWORDS, SetupLines, busy_note, choice_index, code_row,
+        connection_status, line_row, no_conversation_note, no_folder_behaviour_row,
+        no_folder_help_level_row, notice_row, offers_reconnect, page_index, radio_arrow,
+        radio_label, release_line, saved_prefs_lines, setup_lines, sign_in_row, text_row,
+        wide_item,
     };
     use anyhow::anyhow;
     use gpui_kit::IntoElement;
@@ -1493,5 +1516,13 @@ mod tests {
     fn release_line_is_absent_without_a_manifest() {
         let resources = tempfile::tempdir().unwrap();
         assert_eq!(release_line(resources.path()), None);
+    }
+
+    #[test]
+    fn each_page_has_its_own_index_and_about_is_last() {
+        for (index, page) in PAGES.iter().enumerate() {
+            assert_eq!(page_index(*page), index, "{page:?}");
+        }
+        assert_eq!(page_index(Page::About), PAGES.len() - 1);
     }
 }
