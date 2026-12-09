@@ -345,13 +345,7 @@ impl Workspace {
             }
             SavePlan::Save { save, close } => {
                 if let Err(error) = self.close_empty_new_tabs(&close, window, cx) {
-                    self.message(
-                        format!(
-                            "Could not forget the drafts of the empty new files, so Claude did not start: {error:#}"
-                        ),
-                        true,
-                        cx,
-                    );
+                    self.fail(failures::CLOSE_EMPTY_FILES, error, cx);
                     return None;
                 }
                 for path in &save {
@@ -461,11 +455,7 @@ impl Workspace {
                 // Give the unsent message back.
                 self.restore_chat_draft(message, window, cx);
             }
-            self.message(
-                "Could not save every file, so Claude did not start. Your drafts are kept.",
-                true,
-                cx,
-            );
+            self.message(failures::SAVE_BEFORE_CLAUDE, true, cx);
             return;
         }
         match pending {

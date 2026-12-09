@@ -548,7 +548,7 @@ impl Workspace {
                 view.checkpoint_inflight = false;
                 match result {
                     Ok(()) => view.checkpointed = view.checkpointed.max(generation),
-                    Err(error) => view.message(format!("Draft backup failed: {error:#}"), true, cx),
+                    Err(error) => view.fail(failures::BACK_UP_DRAFTS, error, cx),
                 }
                 cx.notify();
             });
@@ -626,50 +626,137 @@ impl Workspace {
         let store = self.store.clone();
         let operation = cx.background_spawn(async move { load_project(path, store) });
         let weak = cx.entity().downgrade();
-        window.spawn(cx, async move |cx| {
-            let result = operation.await;
-            let _ = weak.update_in(cx, |view, window, cx| {
-                if view.epoch != epoch { return; } view.loading = false;
-                match result {
-                    Err(error) => view.fail(failures::OPEN_PROJECT, error, cx),
-                    Ok(loaded) => {
-                        if view.project.as_ref().is_some_and(|current| current.root == loaded.project.root) {
-                            view.index = loaded.index;
-                            view.go_to_line(None, window, cx);
-                            view.message("Project already open; existing tabs and undo history kept.", false, cx);
-                            return;
-                        }
-                        // Capture any edit that arrived between the initial
-                        // checkpoint and the loading-state render.
-                        if let Err(error) = view.flush(cx) {
-                            view.message(format!("Project switch stopped; drafts could not be preserved: {error:#}"), true, cx);
-                            return;
-                        }
-                        view.stop_language(cx);
-                        view.clear_chat_host(cx);
-                        view.tabs.clear(); view.active = None; view.diff = None; view.branch = None;
-                        view.terminal = None; view.bottom = None; view._watcher = None;
-                        view.project = Some(loaded.project.clone()); view.index = loaded.index;
-                        view.dev.reset(loaded.tools, window, cx);
-                        view.host_conversations(cx);
-                        view.expanded.clear(); view.search_hits.clear();
-                        view.set_sidebar(Sidebar::Files, window, cx);
-                        for document in loaded.documents { view.add_tab(document, window, cx); }
-                        view.active = loaded.state.active.and_then(|path| view.tabs.iter().position(|t| t.document.path == path)).or_else(|| (!view.tabs.is_empty()).then_some(0));
-                        let signal = view.disk_events.clone(); let source_generation=view.source_generation.clone(); let watched_root = loaded.project.root.clone();
-                        if let Ok(mut watcher) = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                            if let Ok(event) = event && event.paths.iter().any(|path| !path.strip_prefix(&watched_root).unwrap_or(path).components().any(|part| matches!(part.as_os_str().to_str(), Some("target" | ".git" | "node_modules" | ".tandem-local")))) { source_generation.fetch_add(1,Ordering::Relaxed); signal.store(true, Ordering::Relaxed); }
-                        }) && watcher.watch(&loaded.project.root, notify::RecursiveMode::Recursive).is_ok() { view._watcher = Some(watcher); }
-                        view.recent.retain(|root| root != loaded.project.key()); view.recent.insert(0, loaded.project.key().into()); view.recent.truncate(12);
-                        let recovered = view.tabs.iter().filter(|t| t.document.recovered).count();
-                        view.last_index = Instant::now(); view.go_to_line(None, window, cx); view.changed(cx);
-                        if !loaded.warnings.is_empty() { view.message(loaded.warnings.join(" · "), true, cx); } else if recovered > 0 { view.message(format!("Recovered {}. Project files were not changed.", chrome_logic::count(recovered, "unsaved draft", "unsaved drafts")), false, cx); } else { view.progress(format!("{} file{} · local editing ready", view.index.files.len(), if view.index.files.len() == 1 { "" } else { "s" }), cx); }
-                        view.discover_tools(cx);
+        window
+            .spawn(cx, async move |cx| {
+                let result = operation.await;
+                let _ = weak.update_in(cx, |view, window, cx| {
+                    if view.epoch != epoch {
+                        return;
                     }
-                }
-            });
-            let _ = weak.update_in(cx, |view, window, cx| view.run_after_load(window, cx));
-        }).detach();
+                    view.loading = false;
+                    match result {
+                        Err(error) => view.fail(failures::OPEN_PROJECT, error, cx),
+                        Ok(loaded) => {
+                            if view
+                                .project
+                                .as_ref()
+                                .is_some_and(|current| current.root == loaded.project.root)
+                            {
+                                view.index = loaded.index;
+                                view.go_to_line(None, window, cx);
+                                view.message(
+                                    "Project already open; existing tabs and undo history kept.",
+                                    false,
+                                    cx,
+                                );
+                                return;
+                            }
+                            // Capture any edit that arrived between the initial
+                            // checkpoint and the loading-state render.
+                            if let Err(error) = view.flush(cx) {
+                                view.fail(failures::KEEP_DRAFTS_SWITCH, error, cx);
+                                return;
+                            }
+                            view.stop_language(cx);
+                            view.clear_chat_host(cx);
+                            view.tabs.clear();
+                            view.active = None;
+                            view.diff = None;
+                            view.branch = None;
+                            view.terminal = None;
+                            view.bottom = None;
+                            view._watcher = None;
+                            view.project = Some(loaded.project.clone());
+                            view.index = loaded.index;
+                            view.dev.reset(loaded.tools, window, cx);
+                            view.host_conversations(cx);
+                            view.expanded.clear();
+                            view.search_hits.clear();
+                            view.set_sidebar(Sidebar::Files, window, cx);
+                            for document in loaded.documents {
+                                view.add_tab(document, window, cx);
+                            }
+                            view.active = loaded
+                                .state
+                                .active
+                                .and_then(|path| {
+                                    view.tabs.iter().position(|t| t.document.path == path)
+                                })
+                                .or_else(|| (!view.tabs.is_empty()).then_some(0));
+                            let signal = view.disk_events.clone();
+                            let source_generation = view.source_generation.clone();
+                            let watched_root = loaded.project.root.clone();
+                            if let Ok(mut watcher) = notify::recommended_watcher(
+                                move |event: notify::Result<notify::Event>| {
+                                    if let Ok(event) = event
+                                        && event.paths.iter().any(|path| {
+                                            !path
+                                                .strip_prefix(&watched_root)
+                                                .unwrap_or(path)
+                                                .components()
+                                                .any(|part| {
+                                                    matches!(
+                                                        part.as_os_str().to_str(),
+                                                        Some(
+                                                            "target"
+                                                                | ".git"
+                                                                | "node_modules"
+                                                                | ".tandem-local"
+                                                        )
+                                                    )
+                                                })
+                                        })
+                                    {
+                                        source_generation.fetch_add(1, Ordering::Relaxed);
+                                        signal.store(true, Ordering::Relaxed);
+                                    }
+                                },
+                            ) && watcher
+                                .watch(&loaded.project.root, notify::RecursiveMode::Recursive)
+                                .is_ok()
+                            {
+                                view._watcher = Some(watcher);
+                            }
+                            view.recent.retain(|root| root != loaded.project.key());
+                            view.recent.insert(0, loaded.project.key().into());
+                            view.recent.truncate(12);
+                            let recovered =
+                                view.tabs.iter().filter(|t| t.document.recovered).count();
+                            view.last_index = Instant::now();
+                            view.go_to_line(None, window, cx);
+                            view.changed(cx);
+                            if !loaded.warnings.is_empty() {
+                                view.message(loaded.warnings.join(" · "), true, cx);
+                            } else if recovered > 0 {
+                                view.message(
+                                    format!(
+                                        "Recovered {}. Project files were not changed.",
+                                        chrome_logic::count(
+                                            recovered,
+                                            "unsaved draft",
+                                            "unsaved drafts"
+                                        )
+                                    ),
+                                    false,
+                                    cx,
+                                );
+                            } else {
+                                view.progress(
+                                    format!(
+                                        "{} file{} · local editing ready",
+                                        view.index.files.len(),
+                                        if view.index.files.len() == 1 { "" } else { "s" }
+                                    ),
+                                    cx,
+                                );
+                            }
+                            view.discover_tools(cx);
+                        }
+                    }
+                });
+                let _ = weak.update_in(cx, |view, window, cx| view.run_after_load(window, cx));
+            })
+            .detach();
     }
 
     fn add_tab(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
@@ -855,7 +942,8 @@ impl Workspace {
                     }
                     Err(error) => {
                         tab.document.conflict |= conflict;
-                        view.message(format!("Save stopped: {error:#}"), true, cx);
+                        let name = tab.document.path.clone();
+                        view.fail(&failures::save_failed(&name), error, cx);
                     }
                 }
             });
@@ -933,7 +1021,7 @@ impl Workspace {
                             false,
                             cx,
                         ),
-                        Err(error) => view.message(format!("Copy not saved: {error:#}"), true, cx),
+                        Err(error) => view.fail(failures::SAVE_COPY, error, cx),
                     }
                 });
             })

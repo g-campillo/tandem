@@ -511,10 +511,7 @@ impl Workspace {
                             CommandReach::OwnFile => own_file_edits(files, &request.file),
                         }),
                     Ok(None) => Err(STALE.to_string()),
-                    Err(error) => Err(format!(
-                        "The language server could not run {}: {error:#}",
-                        command.title
-                    )),
+                    Err(error) => return view.fail(command_failure(request.asked), error, cx),
                 };
                 match files {
                     Ok(files) => view.apply_then_run(request, files, None, before, window, cx),
@@ -569,6 +566,15 @@ fn applied_message(asked: Asked, changed: usize) -> Option<String> {
         (Asked::OrganizeImports, _) => "Organized the imports.".to_string(),
     };
     Some(message)
+}
+
+/// The summary when the language server fails to run the command of what `asked` for.
+fn command_failure(asked: Asked) -> &'static str {
+    match asked {
+        Asked::QuickFix => failures::APPLY_FIX,
+        Asked::OrganizeImports => failures::ORGANIZE_IMPORTS,
+        Asked::Completion => failures::COMPLETION_EXTRAS,
+    }
 }
 
 /// Whether `action` must be resolved before it is applied: it has no edit yet, carries
@@ -653,9 +659,10 @@ mod tests {
     // Explicit imports: `super::*` would bring in GPUI's `test` macro through `gpui_kit::*`
     // and shadow Rust's `#[test]`.
     use super::{
-        Asked, ImportsPlan, NO_ORGANIZE, applied_message, command_params, imports_plan,
-        lsp_diagnostic, needs_resolve, own_file_edits, range_diagnostics,
+        Asked, ImportsPlan, NO_ORGANIZE, applied_message, command_failure, command_params,
+        imports_plan, lsp_diagnostic, needs_resolve, own_file_edits, range_diagnostics,
     };
+    use crate::failures;
     use gpui_kit::component::highlighter::{Diagnostic, DiagnosticEntry, DiagnosticSeverity};
     use lsp_types::{CodeAction, CodeActionKind, NumberOrString, Position, Range, TextEdit};
     use serde_json::json;
@@ -841,6 +848,19 @@ mod tests {
             Some("The imports are already organized.")
         );
         assert_eq!(applied_message(Asked::Completion, 2), None);
+    }
+
+    #[test]
+    fn command_failures_say_what_did_not_happen() {
+        assert_eq!(command_failure(Asked::QuickFix), failures::APPLY_FIX);
+        assert_eq!(
+            command_failure(Asked::OrganizeImports),
+            failures::ORGANIZE_IMPORTS
+        );
+        assert_eq!(
+            command_failure(Asked::Completion),
+            failures::COMPLETION_EXTRAS
+        );
     }
 
     fn organize_action() -> CodeAction {

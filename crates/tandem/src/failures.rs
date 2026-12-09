@@ -37,6 +37,21 @@ pub(crate) const KEEP_DRAFTS_RELOAD: &str =
     "Couldn’t keep your unsaved changes for recovery, so the file wasn’t reloaded.";
 /// The drafts couldn't be kept, so closing every saved tab (⌘K ⌘W) didn't close any.
 pub(crate) const KEEP_DRAFTS_CLOSE_ALL: &str = "Couldn’t keep your unsaved changes for recovery, so no file was closed. Save your files, then try again.";
+/// The drafts weren't backed up for recovery. The backup runs again every half second
+/// while there are unsaved changes, and the notification replaces itself.
+pub(crate) const BACK_UP_DRAFTS: &str =
+    "Couldn’t back up your unsaved changes for recovery. Tandem keeps trying.";
+/// Save Copy… failed; the draft stays in its tab.
+pub(crate) const SAVE_COPY: &str = "Couldn’t save a copy. Your draft is unchanged.";
+/// The empty new files didn't close before a takeover, so Claude didn't start.
+pub(crate) const CLOSE_EMPTY_FILES: &str =
+    "Couldn’t close the empty new files, so Claude didn’t start.";
+/// A file didn't save before Claude was to start (its own failure showed already).
+pub(crate) const SAVE_BEFORE_CLAUDE: &str =
+    "Couldn’t save every file, so Claude didn’t start. Your changes are kept.";
+/// The language server failed to run the command of an accepted completion.
+pub(crate) const COMPLETION_EXTRAS: &str =
+    "Couldn’t finish the completion, so its extra changes, such as an import, weren’t made.";
 /// The appearance wasn't saved. The next change saves it again.
 pub(crate) const SAVE_APPEARANCE: &str =
     "Couldn’t save the appearance. Tandem tries again at your next change.";
@@ -125,6 +140,11 @@ pub(crate) const ALL: &[&str] = &[
     READ_SNIPPETS,
     CALL_HIERARCHY,
     RENAME,
+    BACK_UP_DRAFTS,
+    SAVE_COPY,
+    CLOSE_EMPTY_FILES,
+    SAVE_BEFORE_CLAUDE,
+    COMPLETION_EXTRAS,
 ];
 
 /// A file of the last session that didn't open again when its project opened.
@@ -143,6 +163,11 @@ pub(crate) fn format_failed(name: &str) -> String {
     format!("Couldn’t format {name}.")
 }
 
+/// Saving the file `name` failed.
+pub(crate) fn save_failed(name: &str) -> String {
+    format!("Couldn’t save {name}.")
+}
+
 /// Expanding a function `name` in the call hierarchy failed in the language server.
 pub(crate) fn calls_failed(name: &str) -> String {
     format!("Couldn’t list the calls of {name}.")
@@ -159,7 +184,9 @@ pub(crate) fn note_parts(text: &str, detail: Option<&str>) -> (Option<String>, S
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL, calls_failed, find_failed, format_failed, note_parts, restore_failed};
+    use super::{
+        ALL, calls_failed, find_failed, format_failed, note_parts, restore_failed, save_failed,
+    };
     use std::collections::HashSet;
 
     #[test]
@@ -195,6 +222,7 @@ mod tests {
         assert_eq!(find_failed("definition"), "Couldn’t find the definition.");
         assert_eq!(format_failed("main.rs"), "Couldn’t format main.rs.");
         assert_eq!(calls_failed("run"), "Couldn’t list the calls of run.");
+        assert_eq!(save_failed("src/main.rs"), "Couldn’t save src/main.rs.");
     }
 
     #[test]
