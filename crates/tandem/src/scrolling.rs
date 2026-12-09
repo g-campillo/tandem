@@ -126,12 +126,22 @@ fn keyboard_scroll(
         })
 }
 
-/// Pure: the room a [`VerticalScroll`] keeps at the right of its rows for its scroll bar,
-/// so that no row lies under the bar's track, which takes every press inside it while the
-/// bar shows: the track's whole width while the content is taller than the area (`tall`),
-/// and none otherwise. The theme gives the track no width of its own.
-fn bar_room(tall: bool) -> Pixels {
-    if tall { Scrollbar::width() } else { px(0.) }
+/// Pure: the room a scroll area keeps along an edge for its scroll bar, so that no row
+/// lies under the bar's track, which takes every press inside it while the bar shows:
+/// the track's whole width while the content overflows across that edge (`overflows`),
+/// none otherwise. The theme gives the track no width of its own.
+fn bar_room(overflows: bool) -> Pixels {
+    if overflows {
+        Scrollbar::width()
+    } else {
+        px(0.)
+    }
+}
+
+/// Pure: the room a [`ScrollBlock`] keeps at the right and at the bottom of its content,
+/// for the bars of content that overflows as `overflow` says (taller, wider).
+fn block_room(overflow: (bool, bool)) -> (Pixels, Pixels) {
+    (bar_room(overflow.0), bar_room(overflow.1))
 }
 
 /// Content that scrolls up and down only, with a scroll bar whenever it is taller than the
@@ -330,10 +340,6 @@ impl ParentElement for SideScroll {
     }
 }
 
-/// The strip kept under wide content for the scroll bar's thumb, so the thumb does not
-/// cover the last line: the toolkit draws it 4 px from the edge, up to 8 px thick.
-const BAR_SPACE: f32 = 12.;
-
 impl RenderOnce for SideScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let handle = window
@@ -364,7 +370,7 @@ impl RenderOnce for SideScroll {
             .when(self.center, |area| area.items_center())
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
-            .when(wide && self.strip, |area| area.pb(px(BAR_SPACE)))
+            .when(self.strip, |area| area.pb(bar_room(wide)))
             .children(self.children);
         let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
@@ -465,7 +471,7 @@ impl RenderOnce for ScrollBlock {
         // The bars and the strips kept for them follow which ways the content overflowed
         // when last laid out.
         let drawn = overflow(&handle);
-        let (tall, wide) = drawn;
+        let (right, bottom) = block_room(drawn);
         let area = div()
             .id(self.id.clone())
             .track_scroll(&handle)
@@ -481,8 +487,8 @@ impl RenderOnce for ScrollBlock {
                 div()
                     .flex_none()
                     .min_w_full()
-                    .when(tall, |content| content.pr(px(BAR_SPACE)))
-                    .when(wide, |content| content.pb(px(BAR_SPACE)))
+                    .pr(right)
+                    .pb(bottom)
                     .children(self.children),
             );
         let focus = self.keyboard.then(|| area_focus(&self.id, window, cx));
@@ -546,7 +552,7 @@ pub fn overflow_watch(handle: ScrollHandle, drawn: (bool, bool)) -> impl IntoEle
 
 #[cfg(test)]
 mod tests {
-    use super::{bar_room, offset_for_key, reveal_needed, scroll_axes, scroll_for_key};
+    use super::{bar_room, block_room, offset_for_key, reveal_needed, scroll_axes, scroll_for_key};
     use gpui_kit::component::scroll::Scrollbar;
     use gpui_kit::{Axis, point, px, size};
 
@@ -695,6 +701,17 @@ mod tests {
     fn rows_keep_clear_of_the_whole_bar_track_only_while_the_bar_shows() {
         assert_eq!(bar_room(true), Scrollbar::width());
         assert_eq!(bar_room(false), px(0.));
+    }
+
+    #[test]
+    fn a_block_keeps_room_for_each_bar_it_shows() {
+        assert_eq!(block_room((true, false)), (Scrollbar::width(), px(0.)));
+        assert_eq!(block_room((false, true)), (px(0.), Scrollbar::width()));
+        assert_eq!(
+            block_room((true, true)),
+            (Scrollbar::width(), Scrollbar::width())
+        );
+        assert_eq!(block_room((false, false)), (px(0.), px(0.)));
     }
 
     #[test]
