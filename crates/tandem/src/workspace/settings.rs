@@ -237,6 +237,20 @@ fn connection_status(connection: &Connection) -> String {
     status
 }
 
+/// Pure: whether Settings offers Reconnect for `connection`: in every state but two. While
+/// Claude is connected it restarts the session (for example after editing CLAUDE.md). It is
+/// not offered while Claude starts, nor when only a restart or a reinstall helps.
+fn offers_reconnect(connection: &Connection) -> bool {
+    !matches!(
+        connection,
+        Connection::Starting
+            | Connection::Unavailable {
+                can_retry: false,
+                ..
+            }
+    )
+}
+
 /// A page of Settings with its sidebar icon and a heading larger than its rows.
 pub(super) fn settings_page(title: &'static str, icon: Lucide) -> SettingPage {
     SettingPage::new(title).icon(Icon::new(icon)).header_style(
@@ -878,7 +892,8 @@ impl Workspace {
         };
         let weak = cx.entity().downgrade();
         let busy = state.turn.is_some();
-        let mut account_items = vec![
+        let status = connection_status(&state.connection);
+        let connection = if offers_reconnect(&state.connection) {
             SettingItem::new(
                 "Connection",
                 busy_action_field(
@@ -892,9 +907,11 @@ impl Workspace {
                     },
                 ),
             )
-            .description(busy_note(&connection_status(&state.connection), busy))
-            .keywords(ACCOUNT_KEYWORDS.iter().copied()),
-        ];
+            .description(busy_note(&status, busy))
+        } else {
+            SettingItem::new("Connection", no_field()).description(status)
+        };
+        let mut account_items = vec![connection.keywords(ACCOUNT_KEYWORDS.iter().copied())];
         if let Some(command) = view::connection_notice(&state.connection)
             .and_then(|notice| notice.command)
             .map(SharedString::from)
@@ -1124,8 +1141,8 @@ mod tests {
     use super::{
         Choice, RUNTIME_KEYWORDS, SetupLines, busy_note, choice_index, code_row, connection_status,
         line_row, no_conversation_note, no_folder_behaviour_row, no_folder_help_level_row,
-        notice_row, radio_arrow, radio_label, release_line, saved_prefs_lines, setup_lines,
-        sign_in_row, text_row, wide_item,
+        notice_row, offers_reconnect, radio_arrow, radio_label, release_line, saved_prefs_lines,
+        setup_lines, sign_in_row, text_row, wide_item,
     };
     use anyhow::anyhow;
     use gpui_kit::IntoElement;
@@ -1418,6 +1435,35 @@ mod tests {
             }),
             "Claude is unavailable. Claude is switched off for this run. Unset TANDEM_CLAUDE_OFFLINE and restart Tandem."
         );
+    }
+
+    #[test]
+    fn reconnect_shows_only_where_it_can_help() {
+        let unavailable = |can_retry| Connection::Unavailable {
+            reason: "r".into(),
+            hint: String::new(),
+            can_retry,
+        };
+        for connection in [Connection::Starting, unavailable(false)] {
+            assert!(!offers_reconnect(&connection), "{connection:?}");
+        }
+        for connection in [
+            Connection::Ready {
+                subscription: "Max".into(),
+                claude_code: "2.1.0".into(),
+            },
+            Connection::Suspended,
+            unavailable(true),
+            Connection::SignedOut {
+                hint: "claude auth login".into(),
+            },
+            Connection::Refused { reason: "r".into() },
+            Connection::Failed {
+                message: "m".into(),
+            },
+        ] {
+            assert!(offers_reconnect(&connection), "{connection:?}");
+        }
     }
 
     #[test]
