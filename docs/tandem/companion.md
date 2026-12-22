@@ -364,9 +364,9 @@ crates/tandem-claude          Companion controller on its own thread
    │  wire protocol v1: newline-delimited JSON over stdio
    ▼
 crates/tandem-claude/helper   Node helper (plain JavaScript ES modules, no build step)
-   │  @anthropic-ai/claude-agent-sdk 0.3.334
+   │  @anthropic-ai/claude-agent-sdk 0.3.346
    ▼
-Claude Code 2.1.334 (bundled with the SDK) → your Claude subscription
+Claude Code 2.1.346 (bundled with the SDK) → your Claude subscription
 ```
 
 **The window.** Each window has one `Shell`, which shows the Agents view or the Code view, and one `ConversationView`, the chat that both views show. The Code view is the project's `Workspace`, the editor, which the Shell makes the first time that it shows the project's Code view.
